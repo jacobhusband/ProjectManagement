@@ -1,9 +1,6 @@
 """CAD scripts must leave the user's own AutoCAD settings as they found them.
 
-Core Console runs without /isolate, so it reads and saves the same AutoCAD profile as
-the user's AutoCAD. A script that sets a profile-backed variable (SECURELOAD, CMDDIA,
-FILEDIA, PROXYNOTICE, BACKGROUNDPLOT, ...) and never sets it back changes the user's
-AutoCAD. A new user reported their settings changing after trying the app.
+Batch tools and live fixtures must use isolated AutoCAD profiles, including on timeout.
 """
 import re
 import shutil
@@ -26,6 +23,16 @@ UNRESTORED_DIALOG_SETTINGS = ("CMDDIA", "FILEDIA", "PROXYNOTICE", "DYNMODE")
 
 
 class CadProfileSettingsTests(unittest.TestCase):
+    def test_core_launches_use_isolated_profiles(self):
+        for name in CAD_SCRIPTS:
+            text = (SCRIPTS / name).read_text(encoding="utf-8")
+            launches = [line for line in text.splitlines()
+                        if re.search(r'/i\s+.*?/s\s+', line, re.IGNORECASE)]
+            self.assertTrue(launches, name)
+            for line in launches:
+                self.assertIn("/isolate", line, name)
+            self.assertIn("Invoke-WithAcadIsolation {", text, name)
+
     def test_scripts_do_not_change_dialog_settings(self):
         for name in CAD_SCRIPTS:
             text = (SCRIPTS / name).read_text(encoding="utf-8")

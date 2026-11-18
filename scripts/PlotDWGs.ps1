@@ -1314,20 +1314,22 @@ function Invoke-CorePlotAttempt {
       }
     }
 
-    Push-Location -LiteralPath $env:TEMP
-    try {
-      $plotOutput = @(& $acadCore /i "$DwgPath" /s "$scriptFile" 2>&1)
-      $acadExitCode = $LASTEXITCODE
-    }
-    finally {
-      Pop-Location
-    }
-    if ($plotOutput.Count -gt 0) {
-      $plotOutput | Out-File -LiteralPath $LogFile -Append
-    }
-    return [pscustomobject]@{
-      Output = @($plotOutput)
-      ExitCode = $acadExitCode
+    Invoke-WithAcadIsolation { param($profileName, $profileDir)
+      Push-Location -LiteralPath $env:TEMP
+      try {
+        $plotOutput = @(& $acadCore /i "$DwgPath" /s "$scriptFile" /isolate $profileName $profileDir 2>&1)
+        $acadExitCode = $LASTEXITCODE
+      }
+      finally {
+        Pop-Location
+      }
+      if ($plotOutput.Count -gt 0) {
+        $plotOutput | Out-File -LiteralPath $LogFile -Append
+      }
+      return [pscustomobject]@{
+        Output = @($plotOutput)
+        ExitCode = $acadExitCode
+      }
     }
   }
   finally {
@@ -1426,7 +1428,9 @@ function Invoke-FastOlePreflightBatch {
 
     $env:ACIES_XLS_PREFLIGHT_FILES = $listFile
     $env:ACIES_XLS_PREFLIGHT_OUT = $outFile
-    & $acadCore /s "$scrFile" 2>&1 | Out-Null
+    Invoke-WithAcadIsolation { param($profileName, $profileDir)
+      & $acadCore /s "$scrFile" /isolate $profileName $profileDir 2>&1 | Out-Null
+    }
     Remove-Item Env:\ACIES_XLS_PREFLIGHT_FILES,Env:\ACIES_XLS_PREFLIGHT_OUT -ErrorAction SilentlyContinue
 
     if ((Test-Path -LiteralPath "$outFile.ready" -PathType Leaf) -and (Test-Path -LiteralPath $outFile -PathType Leaf)) {

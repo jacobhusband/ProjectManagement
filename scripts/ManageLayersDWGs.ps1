@@ -303,9 +303,9 @@ if (-not [string]::IsNullOrWhiteSpace($inputFolder)) {
 if (-not (Test-Path $ToolDir)) { New-Item -ItemType Directory -Path $ToolDir | Out-Null }
 
 function Stop-ProcessTree {
-  param([int]$Pid)
-  try { & taskkill /PID $Pid /T /F | Out-Null } catch {
-    try { Stop-Process -Id $Pid -Force -ErrorAction SilentlyContinue } catch {}
+  param([int]$ProcessId)
+  try { & taskkill /PID $ProcessId /T /F | Out-Null } catch {
+    try { Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue } catch {}
   }
 }
 
@@ -318,28 +318,31 @@ function Invoke-AcadCore {
     [int]$TimeoutSeconds = 180
   )
 
-  $p = Start-Process -FilePath $acadCore `
-    -ArgumentList "/i `"$DwgPath`" /s `"$ScriptPath`"" `
-    -PassThru -NoNewWindow `
-    -RedirectStandardOutput $OutLog `
-    -RedirectStandardError  $ErrLog
+  Invoke-WithAcadIsolation { param($profileName, $profileDir)
+    $p = Start-Process -FilePath $acadCore `
+      -ArgumentList "/i `"$DwgPath`" /s `"$ScriptPath`" /isolate $profileName `"$profileDir`"" `
+      -PassThru -NoNewWindow `
+      -RedirectStandardOutput $OutLog `
+      -RedirectStandardError  $ErrLog
 
-  if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-    Stop-ProcessTree -Pid $p.Id
-    return @{ TimedOut = $true; ExitCode = $null; Pid = $p.Id }
-  }
-  $null = $p.WaitForExit()
-  try { $p.Refresh() } catch {}
-  $exitCode = $null
-  try {
-    if ($p.HasExited) {
-      $exitCode = $p.ExitCode
+    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+      Stop-ProcessTree -ProcessId $p.Id
+      return @{ TimedOut = $true; ExitCode = $null; Pid = $p.Id }
     }
-  }
-  catch {
+    $null = $p.WaitForExit()
+    try { $p.Refresh() } catch {}
     $exitCode = $null
+    try {
+      if ($p.HasExited) {
+        $exitCode = $p.ExitCode
+      }
+    }
+    catch {
+      $exitCode = $null
+    }
+    return @{ TimedOut = $false; ExitCode = $exitCode; Pid = $p.Id }
   }
-  return @{ TimedOut = $false; ExitCode = $exitCode; Pid = $p.Id }
+
 }
 
 function Get-TextFileLineCount {

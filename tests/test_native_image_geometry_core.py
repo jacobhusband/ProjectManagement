@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import unittest
 
+from cad_core_fixture import run_core
+
 from PIL import Image, ImageDraw
 import clean_drawings as clean
 
@@ -18,7 +20,7 @@ class NativeImageGeometryTests(unittest.TestCase):
         args = [os.environ['ACIES_TEST_CORE']]
         if drawing:
             args += ['/i', str(drawing)]
-        result = subprocess.run(args + ['/s', str(script)], cwd=root, capture_output=True, timeout=90,
+        result = run_core(args + ['/s', str(script)], cwd=root, capture_output=True, timeout=90,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         (root / 'fixture.log').write_bytes(result.stdout + result.stderr)
         self.assertEqual(0, result.returncode)

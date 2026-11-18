@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+from cad_core_fixture import run_core
 import zipfile
 
 # The CAD scripts skip their file pickers when this is set, so no dialog can open during tests.
@@ -22,7 +24,7 @@ class PrepareXrefsCoreTests(unittest.TestCase):
         args = [os.environ['ACIES_TEST_CORE']]
         if drawing:
             args += ['/i', str(drawing)]
-        result = subprocess.run(args + ['/s', str(script)], cwd=folder, capture_output=True,
+        result = run_core(args + ['/s', str(script)], cwd=folder, capture_output=True,
                                 timeout=90, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         self.assertEqual(0, result.returncode, result.stdout[-4000:])
         return result.stdout.decode('utf-16-le', errors='replace')

@@ -223,30 +223,34 @@ def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda me
                       '(setvar "SECURELOAD" aciesCleanSecure)\n'
                       'ACIESCLEANJOB\n_.QUIT\n_Y\n', encoding=script_encoding)
     env = dict(os.environ, ACIES_CLEAN_JOB=str(request))
-    with (folder / 'worker.log').open('wb') as log:
-        process = subprocess.Popen([str(acad), '/i', str(drawing), '/s', str(script)],
+    with tempfile.TemporaryDirectory(prefix='acies-core-') as profile, (folder / 'worker.log').open('wb') as log:
+        process = subprocess.Popen([str(acad), '/i', str(drawing), '/s', str(script), '/l', 'en-US',
+                                    '/isolate', 'AciesCore' + token, profile],
                                    cwd=str(folder), env=env, stdout=log, stderr=subprocess.STDOUT,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        started = time.monotonic()
-        while True:
-            remaining = timeout - (time.monotonic() - started)
-            if remaining <= 0:
-                process.kill()
-                process.wait()
-                raise RuntimeError(f'AutoCAD worker timed out; log: {folder / "worker.log"}')
-            try:
-                code = process.wait(timeout=min(5, remaining))
-                break
-            except subprocess.TimeoutExpired:
-                elapsed = int(time.monotonic() - started)
-                stage = {'scan': 'reference inspection', 'prepare': 'reference preparation',
-                         'validate-titleblock': 'titleblock boundary check',
-                         'plot-review': 'review PDF plotting', 'remove-titleblock-marks': 'titleblock stamp/signature removal',
-                         'embed-media': 'PDF and image conversion', 'verify-media': 'embedded content validation',
-                         'titleblock': 'titleblock cleanup', 'sheet': 'sheet cleanup',
-                         'verify': 'saved drawing validation', 'strip-proxies': 'proxy object removal',
-                         'verify-proxies': 'proxy removal validation'}.get(job['Operation'], job['Operation'])
-                notify(f'AutoCAD {stage}: running ({elapsed}s elapsed)…')
+        try:
+            started = time.monotonic()
+            while True:
+                remaining = timeout - (time.monotonic() - started)
+                if remaining <= 0:
+                    raise RuntimeError(f'AutoCAD worker timed out; log: {folder / "worker.log"}')
+                try:
+                    code = process.wait(timeout=min(5, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    elapsed = int(time.monotonic() - started)
+                    stage = {'scan': 'reference inspection', 'prepare': 'reference preparation',
+                             'validate-titleblock': 'titleblock boundary check',
+                             'plot-review': 'review PDF plotting', 'remove-titleblock-marks': 'titleblock stamp/signature removal',
+                             'embed-media': 'PDF and image conversion', 'verify-media': 'embedded content validation',
+                             'titleblock': 'titleblock cleanup', 'sheet': 'sheet cleanup',
+                             'verify': 'saved drawing validation', 'strip-proxies': 'proxy object removal',
+                             'verify-proxies': 'proxy removal validation'}.get(job['Operation'], job['Operation'])
+                    notify(f'AutoCAD {stage}: running ({elapsed}s elapsed)…')
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
     if not result.is_file():
         raise RuntimeError(f'Worker returned no result (exit {code}). Update the plugin; log: {folder / "worker.log"}')
     response = json.loads(result.read_text(encoding='utf-8-sig'))

@@ -605,39 +605,42 @@ function Invoke-AcadCoreScript {
 
   # accoreconsole blocks forever on any unanswered prompt, which would freeze
   # the whole tool with no error surfaced, so run it through a killable process.
-  $psi = New-Object System.Diagnostics.ProcessStartInfo
-  $psi.FileName = $AcadCorePath
-  $psi.Arguments = ('/i "{0}" /s "{1}"' -f $DwgPath, $ScriptPath)
-  $psi.UseShellExecute = $false
-  $psi.RedirectStandardOutput = $true
-  $psi.RedirectStandardError = $true
-  $psi.CreateNoWindow = $true
-  foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] }
+  Invoke-WithAcadIsolation { param($profileName, $profileDir)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $AcadCorePath
+    $psi.Arguments = ('/i "{0}" /s "{1}" /isolate {2} "{3}"' -f $DwgPath, $ScriptPath, $profileName, $profileDir)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] }
 
-  $proc = [System.Diagnostics.Process]::Start($psi)
-  $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-  $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
 
-  $timedOut = $false
-  if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
-    $timedOut = $true
-    try { $proc.Kill() } catch {}
-    $proc.WaitForExit()
+    $timedOut = $false
+    if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+      $timedOut = $true
+      try { $proc.Kill() } catch {}
+      $proc.WaitForExit()
+    }
+
+    # Stderr is merged into the output so the Python wrapper can catch errors.
+    # accoreconsole emits UTF-16 output; strip embedded NULs so pattern matching works.
+    $raw = ($stdoutTask.Result + "`n" + $stderrTask.Result) -replace "`0", ''
+    $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
+    if ($timedOut) {
+      $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($DwgPath)) and was terminated."
+    }
+    $exitCode = if ($timedOut) { -1 } else { $proc.ExitCode }
+    foreach ($line in $output) { Write-Host $line }
+    return [pscustomobject]@{
+      ExitCode = $exitCode
+      Output = $output
+    }
   }
 
-  # Stderr is merged into the output so the Python wrapper can catch errors.
-  # accoreconsole emits UTF-16 output; strip embedded NULs so pattern matching works.
-  $raw = ($stdoutTask.Result + "`n" + $stderrTask.Result) -replace "`0", ''
-  $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
-  if ($timedOut) {
-    $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($DwgPath)) and was terminated."
-  }
-  $exitCode = if ($timedOut) { -1 } else { $proc.ExitCode }
-  foreach ($line in $output) { Write-Host $line }
-  return [pscustomobject]@{
-    ExitCode = $exitCode
-    Output = $output
-  }
 }
 
 function Invoke-AcadCoreScriptBatch {

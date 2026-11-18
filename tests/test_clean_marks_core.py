@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from cad_core_fixture import run_core
+
 import clean_drawings as clean
 
 
@@ -37,7 +39,7 @@ _.QUIT
 _Y
 ''')
             core = os.environ['ACIES_TEST_CORE']
-            result = subprocess.run([core, '/s', str(fixture)], cwd=root, capture_output=True, timeout=90,
+            result = run_core([core, '/s', str(fixture)], cwd=root, capture_output=True, timeout=90,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode)
             original = drawing.read_bytes()
@@ -55,7 +57,7 @@ _Y
 _.QUIT
 _Y
 ''')
-            result = subprocess.run([core, '/i', str(output), '/s', str(probe)], cwd=root,
+            result = run_core([core, '/i', str(output), '/s', str(probe)], cwd=root,
                                     capture_output=True, timeout=90,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode)
@@ -78,7 +80,7 @@ _Y
 _.QUIT
 _Y
 ''')
-            result = subprocess.run([os.environ['ACIES_TEST_CORE'], '/s', str(script)], cwd=root, capture_output=True, timeout=90,
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(script)], cwd=root, capture_output=True, timeout=90,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode)
             original = drawing.read_bytes()

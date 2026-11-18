@@ -203,7 +203,9 @@ try {
       Write-Host "PROGRESS: Could not read $([IO.Path]::GetFileName($dwg)): $_"
       continue
     }
-    & $AcadCore /i "$scanCopy" /s "$scrPath" 2>&1 | Out-Null
+    Invoke-WithAcadIsolation { param($profileName, $profileDir)
+      & $AcadCore /i "$scanCopy" /s "$scrPath" /isolate $profileName $profileDir 2>&1 | Out-Null
+    }
     Remove-Item -LiteralPath $scanCopy -Force -ErrorAction SilentlyContinue
 
     $refs = @()

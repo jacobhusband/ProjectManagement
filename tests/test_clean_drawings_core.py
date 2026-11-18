@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+from cad_core_fixture import run_core
 from PIL import Image
 import pymupdf as fitz
 
@@ -56,7 +58,7 @@ _.QUIT
 _Y
 ''', encoding='utf-8')
             for script, inputs in [(fixture, []), (probe, ['/i', str(drawing)])]:
-                result = subprocess.run([os.environ['ACIES_TEST_CORE'], *inputs, '/s', str(script)],
+                result = run_core([os.environ['ACIES_TEST_CORE'], *inputs, '/s', str(script)],
                                         cwd=root, capture_output=True, timeout=90,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.assertEqual(0, result.returncode, result.stdout[-3000:])
@@ -89,7 +91,7 @@ _Y
 _.QUIT
 _Y
 ''', encoding='utf-8')
-            result = subprocess.run([os.environ['ACIES_TEST_CORE'], '/s', str(fixture)],
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(fixture)],
                                     cwd=root, capture_output=True, timeout=60,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode, result.stdout[-3000:])
@@ -107,7 +109,7 @@ _Y
 _.QUIT
 _Y
 ''', encoding='utf-8')
-            result = subprocess.run([os.environ['ACIES_TEST_CORE'], '/i', str(output), '/s', str(probe)],
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/i', str(output), '/s', str(probe)],
                                     cwd=root, capture_output=True, timeout=60,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode, result.stdout[-3000:])
@@ -135,7 +137,7 @@ _Y
 _.QUIT
 _Y
 ''', encoding='utf-8')
-            result = subprocess.run([os.environ['ACIES_TEST_CORE'], '/s', str(script)],
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(script)],
                                     cwd=root, capture_output=True, timeout=60,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             self.assertEqual(0, result.returncode)
@@ -179,7 +181,7 @@ _Y
             for index, text in enumerate(scripts):
                 script = root / f'make-{index}.scr'
                 script.write_text(text, encoding='utf-8')
-                result = subprocess.run([os.environ['ACIES_TEST_CORE'], '/s', str(script)],
+                result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(script)],
                                         cwd=root, capture_output=True, timeout=60,
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.assertEqual(0, result.returncode)

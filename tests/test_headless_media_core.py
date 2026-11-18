@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from cad_core_fixture import run_core
+
 import pymupdf
 import clean_drawings as clean
 
@@ -26,7 +28,7 @@ class HeadlessMediaTests(unittest.TestCase):
                 script.write_text(text + '\n_.QUIT\n_Y\n')
                 args = [os.environ['ACIES_TEST_CORE']]
                 if input_dwg: args += ['/i', str(input_dwg)]
-                result = subprocess.run(args + ['/s', str(script)], cwd=root, capture_output=True, timeout=90,
+                result = run_core(args + ['/s', str(script)], cwd=root, capture_output=True, timeout=90,
                                         env=dict(os.environ, ACIES_EMBED_PROBE_DIR=str(root)),
                                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 self.assertEqual(0, result.returncode, result.stdout.decode('utf-16-le', errors='replace')[-3000:])

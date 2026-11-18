@@ -8,12 +8,25 @@
 # finds AutoCAD on any drive and any future release. The Program Files scan covers
 # installs whose registry entries are missing.
 
-# Core Console runs without /isolate, so it reads and saves the same AutoCAD profile as the
-# user's own AutoCAD. Profile-backed settings (SECURELOAD, CMDDIA, FILEDIA, PROXYNOTICE,
-# BACKGROUNDPLOT, ...) changed by a script stay changed in the user's AutoCAD afterwards.
-# Scripts must not set those settings unless they put them back, and must put them back
-# right after the step that needs them: a run stopped on timeout skips anything later.
-#
+# Core Console can save profile-backed settings even when a script is interrupted.
+function Invoke-WithAcadIsolation {
+  param([Parameter(Mandatory = $true)][scriptblock]$Action)
+
+  $name = 'AciesCore' + [guid]::NewGuid().ToString('N')
+  $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+  $folder = Join-Path $temp $name
+  try {
+    & $Action $name $folder
+  }
+  finally {
+    if ((Test-Path -LiteralPath $folder) -and
+        ([IO.Path]::GetDirectoryName($folder) -eq $temp.TrimEnd('\')) -and
+        ([IO.Path]::GetFileName($folder) -match '^AciesCore[0-9a-f]{32}$')) {
+      Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 # Returns .scr lines that lower SECURELOAD only for -LoadLines (LOAD/NETLOAD of the tool's
 # own files from the temp folder) and then restore the user's value.
 function Get-AcadTrustedLoadScriptLines {
