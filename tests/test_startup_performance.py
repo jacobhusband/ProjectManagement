@@ -162,6 +162,23 @@ class PageStartupMarkupTests(unittest.TestCase):
         draw = SCRIPT_JS[SCRIPT_JS.index("function renderStatsChart("):]
         self.assertLess(draw.index("if (!window.Chart) {"), draw.index("new Chart("))
 
+    def test_heavy_feature_bundles_load_on_demand(self):
+        for asset in (
+            "project-pages-editor/dist/project-pages-editor.js",
+            "project-pages-editor/dist/project-pages-editor-project-pages-editor.css",
+            "panel_schedule_ai_ui.js",
+            "panel_schedule_ai.css",
+            "symbol_counter_ui.js",
+            "symbol_counter.css",
+            "panel_schedule_export_ui.js",
+            "panel_schedule_export.css",
+        ):
+            with self.subTest(asset=asset):
+                self.assertNotIn(f'src="{asset}', INDEX_HTML)
+                self.assertNotIn(f'href="{asset}', INDEX_HTML)
+                self.assertIn(asset, SCRIPT_JS)
+                self.assertTrue((REPO_ROOT / asset).is_file(), asset)
+
     def test_policy_allows_scripts_from_the_app_only(self):
         policy = re.search(
             r'<meta http-equiv="Content-Security-Policy" content="([^"]+)"', INDEX_HTML

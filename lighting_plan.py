@@ -42,10 +42,11 @@ def _text(value: Any) -> str:
 def _lookup(mapping: Mapping[str, Any], *names: str, default: Any = None) -> Any:
     if not isinstance(mapping, Mapping):
         return default
-    lowered = {str(key).lower(): value for key, value in mapping.items()}
     for name in names:
         if name in mapping:
             return mapping[name]
+    lowered = {str(key).lower(): value for key, value in mapping.items()}
+    for name in names:
         lowered_name = name.lower()
         if lowered_name in lowered:
             return lowered[lowered_name]
@@ -419,10 +420,17 @@ def analyze_lighting_plan(
     if not normalized["fixtures"]:
         warn("drawing.no_fixtures", "No light fixture blocks were found in the scan.")
 
+    room_bounds = []
+    for room in valid_rooms:
+        pts = room["boundary"]
+        xs = [pt["x"] for pt in pts]
+        ys = [pt["y"] for pt in pts]
+        room_bounds.append((min(xs) - 1e-6, max(xs) + 1e-6, min(ys) - 1e-6, max(ys) + 1e-6, room))
+
     seen_fixture_ids = set()
     analyzed_fixtures = []
     for fixture in normalized["fixtures"]:
-        fixture = deepcopy(fixture)
+        fixture = dict(fixture)
         fixture_id = fixture["id"]
         if fixture_id in seen_fixture_ids:
             warn(
@@ -445,8 +453,12 @@ def analyze_lighting_plan(
                 entity_id=fixture_id,
             )
         else:
+            px, py = position["x"], position["y"]
             containing_rooms = [
-                room for room in valid_rooms if point_in_polygon(position, room["boundary"])
+                room
+                for min_x, max_x, min_y, max_y, room in room_bounds
+                if min_x <= px <= max_x and min_y <= py <= max_y
+                and point_in_polygon(position, room["boundary"])
             ]
 
         selected_room = min(containing_rooms, key=lambda room: room["area"]) if containing_rooms else None

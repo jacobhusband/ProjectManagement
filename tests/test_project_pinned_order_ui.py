@@ -141,7 +141,7 @@ class ProjectPinnedDeliverablesUiTests(unittest.TestCase):
             'if (targetKey === "pinned" && sourceColumnKey === "pinned") {',
             "const moved = movePinnedDeliverableToTarget(",
             "dropPosition !== \"after\"",
-            "await save();",
+            "await save({ skipWorkItemSync: true });",
             "renderProjectsPreservingExpandedDeliverables();",
         ):
             self.assertIn(expected, drop_block)

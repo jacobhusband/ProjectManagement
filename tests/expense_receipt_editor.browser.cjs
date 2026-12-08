@@ -26,7 +26,8 @@ const extract = name => {
     await page.addScriptTag({ content: `
       let currentTimesheetWeek = new Date(2026, 9, 5);
       let timesheetDb = { weeks: {}, expenses: {} };
-      const saves = [], openedFiles = [], messages = [];
+      const saves = [], openedFiles = [], messages = [], droppedUploads = [];
+      const debouncedSaveTimesheets = () => saveTimesheets({ silent: true });
       const toast = message => messages.push(message);
       const normalizeIsoTimestamp = value => value;
       let failSave = false, holdSave = false, releaseSave, releaseSlowPreview;
@@ -54,6 +55,13 @@ const extract = name => {
         resolve_expense_attachment_path: async file => ({ status: 'success', path: file }),
         open_path: async file => { openedFiles.push(file); return { status: 'success' }; },
         select_expense_images: async () => ({ status: 'success', paths: ['new-receipt.png'] }),
+        get_expense_receipt_dates: async paths => ({ status: 'success', receipts: paths.map(path => ({ path, date: '2026-10-06', dateSource: 'photo' })) }),
+        save_expense_receipt: async (upload, context) => {
+          droppedUploads.push({ ...upload, context });
+          const fromPhoto = upload.name === 'IMG_0001.JPG';
+          return { status: 'success', path: 'C:/receipts/' + upload.name, filename: upload.name,
+            date: fromPhoto ? '2026-10-05' : '2026-10-09', dateSource: fromPhoto ? 'photo' : 'file' };
+        },
         save_timesheets: async data => {
           if (failSave) return { status: 'error', message: 'Disk unavailable' };
           const snapshot = structuredClone(data);
@@ -62,7 +70,9 @@ const extract = name => {
           return { status: 'success' };
         },
       } };
-      ${['el', 'getWeekStartDate', 'formatWeekKey', 'showDialog', 'closeDlg', 'getDeclarativeClickAction', 'handleDeclarativeClick', 'saveTimesheets'].map(extract).join('\n')}
+      let appChoiceDialogQueue = Promise.resolve();
+      const createId = prefix => prefix + '-' + Math.random().toString(36).slice(2);
+      ${['el', 'chooseAction', 'confirmAction', 'getWeekStartDate', 'formatWeekKey', 'showDialog', 'closeDlg', 'getDeclarativeClickAction', 'handleDeclarativeClick', 'saveTimesheets'].map(extract).join('\n')}
       ${source.slice(source.indexOf('// ===================== EXPENSE SHEET FUNCTIONS'), source.indexOf('function createIcon('))}
       document.addEventListener('click', handleDeclarativeClick, true);
       initExpenseEntryEditor(); initImagePreviewDialog();
@@ -269,13 +279,67 @@ const extract = name => {
     assert.equal(await page.evaluate(() => getWeekExpenses('2026-10-04')[0].images.length), 5);
     assert.equal(await dlg.isVisible(), false, 'failed attachment saves do not open the editor');
 
-    // Attaching images takes the user directly to the first newly attached receipt.
+    // The sheet lives in the Timesheets tab, which the bare harness leaves hidden; show it so rows can take focus.
+    await page.evaluate(() => {
+      for (let node = document.getElementById('expenseSheetContainer'); node && node !== document.body; node = node.parentElement) {
+        node.hidden = false;
+        if (getComputedStyle(node).display === 'none') node.style.display = 'block';
+      }
+    });
+
+    // Browsing for receipts adds one dated line per receipt and puts the cursor in its description.
     await page.evaluate(() => { failSave = false; return addExpenseImages(0); });
-    await waitImage();
-    assert.equal(await dlg.isVisible(), true);
-    assert.equal(await page.locator('#expenseReceiptFilename').textContent(), 'new-receipt.png');
-    assert.equal(await page.locator('#expenseReceiptPosition').textContent(), '6 of 6');
-    await close();
+    assert.equal(await dlg.isVisible(), false, 'picked receipts go straight onto the sheet');
+    const picked = await page.evaluate(() => {
+      const project = getWeekExpenses('2026-10-04')[0];
+      const entry = project.entries.at(-1);
+      return { images: project.images.length, entry, image: project.images.find(image => image.id === entry.receiptId) };
+    });
+    assert.equal(picked.images, 6);
+    assert.equal(picked.image.path, 'new-receipt.png');
+    assert.equal(picked.entry.date, '2026-10-06');
+    assert.equal(picked.entry.dateSource, 'photo');
+    assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('expense-description-input')
+      && document.activeElement.closest('tr').dataset.entryId === getWeekExpenses('2026-10-04')[0].entries.at(-1).id), true);
+    assert.equal(await page.locator('.expense-project').first().locator('.expense-row-receipt-btn').count(), 1);
+    assert.equal(await page.locator('.expense-project').first().locator('.expense-images-grid .expense-image-thumb').count(), 5,
+      'receipts tied to a line are not repeated under Other attachments');
+
+    // Dropping photos onto a project saves each one, fills its date, and sorts the new lines by date.
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['b'], 'IMG_0002.JPG', { type: 'image/jpeg', lastModified: Date.UTC(2026, 9, 9, 18) }));
+      dt.items.add(new File(['a'], 'IMG_0001.JPG', { type: 'image/jpeg' }));
+      dt.items.add(new File(['x'], 'notes.txt', { type: 'text/plain' }));
+      const card = document.querySelectorAll('.expense-project')[1];
+      for (const type of ['dragenter', 'dragover', 'drop']) {
+        card.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      }
+    });
+    await page.waitForFunction(() => getWeekExpenses('2026-10-04')[1].images.length === 2);
+    const dropped = await page.evaluate(() => getWeekExpenses('2026-10-04')[1]);
+    assert.deepEqual(dropped.entries.slice(1).map(entry => [entry.date, entry.dateSource]),
+      [['2026-10-05', 'photo'], ['2026-10-09', 'file']]);
+    assert.deepEqual(await page.evaluate(() => droppedUploads.map(upload => upload.name)), ['IMG_0002.JPG', 'IMG_0001.JPG']);
+    assert.ok(await page.evaluate(() => messages.at(-1).includes('Added 2 receipts') && messages.at(-1).includes('Skipped 1 file')));
+    assert.equal(await page.locator('.expense-project').nth(1).locator('input.is-file-date').count(), 1,
+      'a date taken from the file rather than the photo is highlighted for checking');
+    assert.equal(await page.locator('.expense-project').nth(1).locator('input.is-auto-date').count(), 1);
+    await page.locator('.expense-project').nth(1).locator('.expense-description-input').nth(1).fill('Parking at site');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('14');
+    assert.equal(await page.evaluate(() => getWeekExpenses('2026-10-04')[1].entries[1].expense), 14);
+
+    if (process.env.EXPENSE_EDITOR_SCREENSHOT_DIR) {
+      await page.locator('.expense-sheet-section').screenshot({ path: path.join(process.env.EXPENSE_EDITOR_SCREENSHOT_DIR, 'expense-sheet-dropped.png') });
+    }
+
+    // Removing a receipt line removes its receipt too.
+    // The app asks in its own dialog before removing the receipt.
+    await page.evaluate(() => { window.__removal = removeExpenseEntry(1, 1); });
+    await page.locator('dialog.app-choice-dialog').getByRole('button', { name: 'Remove' }).click();
+    await page.evaluate(() => window.__removal);
+    assert.equal(await page.evaluate(() => getWeekExpenses('2026-10-04')[1].images.length), 1);
 
     assert.deepEqual(errors, []);
     console.log('Expense receipt editor: edit/add, totals, persistence, drafts, navigation, save failures, zoom/pan, PDF/missing previews, keyboard and responsive checks passed.');

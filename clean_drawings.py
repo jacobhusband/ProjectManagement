@@ -41,28 +41,39 @@ def _file_hash(path):
     return digest.hexdigest()
 
 
-def _inside(path, root):
+def _inside(path, root, resolved_root=None):
     try:
-        Path(path).resolve().relative_to(Path(root).resolve())
+        target_root = resolved_root if resolved_root is not None else Path(root).resolve()
+        Path(path).resolve().relative_to(target_root)
         return True
     except ValueError:
         return False
+
+
+def _find_titleblock_candidates(root):
+    xrefs = [p for p in root.iterdir() if p.is_dir() and p.name.lower() in ('xref', 'xrefs')]
+    candidates = sorted(
+        p for folder in xrefs for p in folder.rglob('*')
+        if p.is_file() and p.suffix.lower() == '.dwg' and _inside(p, root, resolved_root=root)
+    )
+    candidates.sort(key=lambda p: (not _titleblock_name(p), str(p)))
+    return candidates
 
 
 def discover(project, notify=lambda message: None):
     notify('Finding electrical drawings and titleblock candidates…')
     root = Path(project).resolve(strict=True)
     electrical = next((p for p in root.iterdir() if p.is_dir() and p.name.lower() == 'electrical'), None)
-    xrefs = [p for p in root.iterdir() if p.is_dir() and p.name.lower() in ('xref', 'xrefs')]
     drawings = sorted(p for p in electrical.glob('*') if p.is_file() and p.suffix.lower() == '.dwg') if electrical else []
-    candidates = sorted(p for folder in xrefs for p in folder.rglob('*')
-                        if p.is_file() and p.suffix.lower() == '.dwg' and _inside(p, root))
-    candidates.sort(key=lambda p: (not _titleblock_name(p), str(p)))
+    candidates = _find_titleblock_candidates(root)
     pdfs = []
     notify('Finding published PDFs and checksets…')
     for folder in [root / 'PDF', (electrical / 'Checkset') if electrical else root / 'Electrical' / 'Checkset']:
         if folder.is_dir():
-            pdfs.extend(p for p in folder.rglob('*') if p.is_file() and p.suffix.lower() == '.pdf' and _inside(p, root))
+            pdfs.extend(
+                p for p in folder.rglob('*')
+                if p.is_file() and p.suffix.lower() == '.pdf' and _inside(p, root, resolved_root=root)
+            )
     sizes = []
     for pdf in sorted(pdfs, key=lambda p: p.stat().st_mtime, reverse=True)[:25]:
         notify(f'Reading PDF sheet sizes: {pdf.name}')
@@ -318,7 +329,7 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         notify(f'Checking titleblock geometry and boundary: {titleblock.name}')
         worker(acad, dll, seed, {'Operation': 'validate-titleblock', 'Width': width, 'Height': height}, workspace)
         notify('Inspecting drawings and required XREFs…')
-        catalog = [str(root / p) for p in discover(root)['titleblocks']]
+        catalog = [str(p) for p in _find_titleblock_candidates(root)]
         scan = worker(acad, dll, seed, {'Operation': 'scan', 'Files': [str(titleblock), *map(str, drawings)], 'Catalog': catalog}, workspace)
         if scan.get('media'):
             raise RuntimeError('Headless embedding is not supported for these attachment types. No drawings were cleaned.\n' + '\n'.join(scan['media'][:12]))

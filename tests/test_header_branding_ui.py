@@ -59,6 +59,23 @@ class HeaderBrandingUiTests(unittest.TestCase):
 
         self.assertIn("('assets\\\\acies.png', 'assets')", spec)
 
+    def test_window_icon_is_packaged_and_passed_to_pywebview(self):
+        # main.py hands this icon to webview.start(); the frozen build must ship it.
+        self.assertIn("('assets\\\\acies.ico', 'assets')", SPEC_PATH.read_text(encoding="utf-8"))
+        main_source = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("APP_ICON_FILE_NAME = 'acies.ico'", main_source)
+        self.assertIn("webview.start(icon=", main_source)
+        self.assertIn("SetCurrentProcessExplicitAppUserModelID", main_source)
+
+    def test_window_icon_is_square_with_taskbar_sizes(self):
+        from PIL import Image
+
+        icon = Image.open(REPO_ROOT / "assets" / "acies.ico")
+        sizes = icon.info["sizes"]
+        self.assertTrue(all(w == h for w, h in sizes))
+        for size in (16, 24, 32, 48, 256):
+            self.assertIn((size, size), sizes)
+
 
 if __name__ == "__main__":
     unittest.main()

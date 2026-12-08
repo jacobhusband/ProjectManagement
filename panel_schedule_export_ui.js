@@ -297,7 +297,6 @@
       const fresh = adopt(await extract(paths), state.files);
       state.files.push(...fresh);
       const failed = fresh.filter((file) => file.error).length;
-      renderAll();
       if (failed) setStatus(`${failed} workbook${failed === 1 ? "" : "s"} could not be read.`, true);
     } catch (error) {
       setStatus(error?.message || "Failed to read workbooks.", true);

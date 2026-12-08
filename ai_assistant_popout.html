@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" class="ai-popout-root">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Same policy as index.html: scripts only from the app's own files. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: file: https:; media-src 'self' data: blob: file:; connect-src 'self'; frame-src 'self' file:; object-src 'none'; base-uri 'none'" />
+    <title>ACIES Assistant</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" data-async-stylesheet>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;700&family=Barlow+Condensed:wght@400;500;600&display=swap" rel="stylesheet" media="print" data-async-stylesheet>
+    <!-- Applies the saved light/dark theme before first paint. -->
+    <script src="app-bootstrap.js?v=20260929-fast-start"></script>
+    <link rel="stylesheet" href="styles.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="modern-workspace.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261208-attach" />
+</head>
+
+<!-- The AI Assistant in its own window. ai_assistant_ui.js copies the panel's
+     markup from index.html (#aiAssistantDrawer) so both windows stay identical,
+     then takes over the chats the main window handed off. -->
+<body class="ai-popout-body">
+    <div id="aiPopoutLoading" class="ai-popout-loading" role="status">Loading assistant…</div>
+    <script src="ai_assistant_ui.js?v=20261208-attach"></script>
+</body>
+
+</html>

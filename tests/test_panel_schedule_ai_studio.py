@@ -769,8 +769,8 @@ class PanelScheduleAiStudioTests(unittest.TestCase):
         self.assertIn('data-bucket="directory"', html)
         self.assertIn('data-bucket="main_breaker"', html)
         self.assertIn('data-bucket="full_panel"', html)
-        self.assertIn("panel_schedule_ai.css", html)
-        self.assertIn("panel_schedule_ai_ui.js", html)
+        self.assertIn("panel_schedule_ai.css", main_script)
+        self.assertIn("panel_schedule_ai_ui.js", main_script)
         # Ensure zero inline onclick handlers in new dialog markup
         dlg_start = html.index('<dialog id="panelStudioDlg"')
         dlg_end = html.index("</dialog>", dlg_start)

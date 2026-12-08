@@ -136,10 +136,11 @@ class SymbolCounterUiContractTests(unittest.TestCase):
         script = (project_root / "symbol_counter_ui.js").read_text(encoding="utf-8")
         css = (project_root / "symbol_counter.css").read_text(encoding="utf-8")
 
+        main_script = (project_root / "script.js").read_text(encoding="utf-8")
         self.assertIn('id="toolSymbolCounter"', html)
         self.assertIn('id="symbolCounterDlg"', html)
         self.assertIn('id="symbolCounterClearAllBtn"', html)
-        self.assertIn('src="symbol_counter_ui.js', html)
+        self.assertIn("symbol_counter_ui.js", main_script)
         self.assertIn("prepare_symbol_count_documents", script)
         self.assertIn("count_pdf_symbols", script)
         self.assertIn("export_symbol_count_results", script)

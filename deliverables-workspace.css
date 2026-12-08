@@ -8,7 +8,7 @@ body[data-projects-view-mode="card"] #projects-panel > .panel.stack { border: 0;
 #projects-panel .kanban-column__label { font: 500 13px/1.5 var(--modern-font); letter-spacing: 0; text-transform: none; }
 #projects-panel .kanban-column__count { font: 400 12px/1.5 var(--modern-font); }
 #projects-panel .kanban-column__cards { padding: 12px; gap: 12px; }
-#projects-panel .plate-card.deliverable-card-new { border: 1px solid var(--modern-line); border-radius: 7px; background: var(--modern-card); padding: 16px; box-shadow: none; }
+#projects-panel .plate-card.deliverable-card-new { border: 1px solid var(--modern-line); border-radius: 7px; background: var(--modern-card); padding: 16px; box-shadow: none; content-visibility: auto; contain-intrinsic-size: auto 156px; }
 #projects-panel .plate-card.deliverable-card-new { min-height: 0; height: auto; }
 #projects-panel .plate-card .plate-project { flex: 0 0 auto; min-height: 0; }
 #projects-panel .plate-card > .corner { display: none; }
@@ -117,4 +117,113 @@ body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls >
   body[data-projects-view-mode] #projects-panel .projects-board-heading { padding: 20px 16px 8px; }
   #projects-panel .projects-header-actions { grid-column: 1 / -1; grid-row: 3; margin-top: 16px; }
   body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls { padding: 18px 16px; }
+}
+/* Compact board cards: about 104 px instead of 160 px, so about half again as many
+   fit on screen. The foot carries folder, due date and notes on one row. */
+body[data-projects-view-mode="card"] #projects-panel .kanban-column__cards { gap: 8px; }
+body[data-projects-view-mode="card"] #projects-panel .plate-card.deliverable-card-new { padding: 12px 14px; contain-intrinsic-size: auto 104px; }
+body[data-projects-view-mode="card"] #projects-panel .plate-head { gap: 8px; align-items: flex-start; }
+body[data-projects-view-mode="card"] #projects-panel .plate-title { font: 600 15px/1.3 var(--font-main); letter-spacing: -0.01em; margin-top: 2px; }
+body[data-projects-view-mode="card"] #projects-panel .plate-project { font: 400 12px/1.4 var(--font-main); color: var(--board-muted); margin: 2px 0 0; min-height: 0; }
+body[data-projects-view-mode="card"] #projects-panel .plate-foot { margin-top: 8px; gap: 10px; flex-wrap: nowrap; }
+body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due { display: inline-flex; align-items: baseline; gap: 6px; padding: 0; min-width: 0; }
+body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due .reg-kick { margin: 0; }
+body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due .reg-val { font: 500 12px/1.4 var(--font-main); }
+body[data-projects-view-mode="card"] #projects-panel .plate-notes.is-empty { gap: 0; }
+body[data-projects-view-mode="card"] #projects-panel .plate-project { display: flex; align-items: center; gap: 6px; }
+body[data-projects-view-mode="card"] #projects-panel .plate-project-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body[data-projects-view-mode="card"] #projects-panel .plate-project .work-locally-badge { flex: 0 0 auto; }
+/* List view: details panel for the selected row (wide windows only). */
+#projects-panel .projects-list-split { display: flex; align-items: flex-start; min-width: 0; }
+#projects-panel .projects-list-split > .projects-table { flex: 1 1 auto; min-width: 0; }
+#projects-panel .projects-row-detail { display: none; }
+@media (min-width: 1200px) {
+  #projects-panel .projects-row-detail:not([hidden]) {
+    display: flex; flex-direction: column; gap: 18px; flex: 0 0 320px; box-sizing: border-box;
+    position: sticky; top: 92px; max-height: calc(100vh - 92px - 72px); overflow-y: auto;
+    padding: 18px 20px 20px; border-left: 1px solid var(--modern-line); background: var(--modern-ground);
+    font: 400 13px/1.5 var(--modern-font); color: var(--text);
+  }
+}
+:is(#projects-panel, .deliverable-quick-popover) .prd-header { display: flex; align-items: flex-start; gap: 8px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-heading { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-title { margin: 0; font: 600 16px/1.35 var(--modern-font); color: var(--text); overflow-wrap: anywhere; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-project { align-self: flex-start; max-width: 100%; padding: 0; border: 0; background: none; color: var(--modern-muted); font: 400 12px/1.5 var(--modern-font); text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-project:hover { color: var(--text); text-decoration: underline; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-close { flex: none; width: 28px; height: 28px; font-size: 18px; line-height: 1; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-section { display: flex; flex-direction: column; gap: 8px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-label { margin: 0; font: 500 12px/1.4 var(--modern-font); color: var(--modern-muted); letter-spacing: 0; text-transform: none; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-due { display: flex; align-items: baseline; gap: 8px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-due-date { font-weight: 600; font-variant-numeric: tabular-nums; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-due-context { color: var(--modern-muted); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-due.is-late .prd-due-context { color: var(--danger); font-weight: 600; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-spacer { flex: 1 1 auto; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-inline-btn { align-self: flex-start; min-height: 28px; padding: 2px 10px; font-size: 12px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-statuses { display: flex; flex-wrap: wrap; gap: 6px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-status { min-height: 28px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--modern-line); background: var(--modern-card); color: var(--text); font: 400 12px/1.4 var(--modern-font); cursor: pointer; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-status:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--modern-line)); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-status.is-checked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--modern-card)); font-weight: 600; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-notes { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-note { padding: 6px 10px; border-radius: 6px; background: var(--modern-card); overflow-wrap: anywhere; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-note.is-pinned { box-shadow: inset 2px 0 0 var(--accent); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-empty { margin: 0; color: var(--modern-muted); font-size: 12px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-actions { display: flex; flex-direction: column; gap: 6px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-action { justify-content: flex-start; text-align: left; min-height: 32px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-all { display: flex; align-items: center; gap: 8px; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-all > span { flex: 1 1 auto; }
+:is(#projects-panel, .deliverable-quick-popover) .prd-kbd { font: 500 11px/1 var(--modern-font); padding: 3px 6px; border-radius: 4px; border: 1px solid var(--modern-line); color: var(--modern-muted); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-danger { margin-top: auto; padding-top: 14px; border-top: 1px solid var(--modern-line); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-delete { width: 100%; min-height: 32px; border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent); background: transparent; color: var(--danger); }
+:is(#projects-panel, .deliverable-quick-popover) .prd-delete:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
+/* Project page: quick edit popover for a deliverable chip. */
+.deliverable-quick-popover {
+  position: fixed; z-index: 1200; width: 320px; max-width: calc(100vw - 16px); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 16px; padding: 16px 18px 18px;
+  border: 1px solid var(--modern-line); border-radius: 8px; background: var(--modern-ground);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28); color: var(--text); font: 400 13px/1.5 var(--modern-font);
+}
+.deliverable-quick-popover .prd-title { font-size: 15px; }
+
+/* One-row Projects toolbar (about 70 px instead of 170 px): title, search, list
+   filters, view controls, icon actions, then New project. */
+#projects-panel .projects-board-heading[hidden],
+body[data-projects-view-mode] #projects-panel .projects-board-heading[hidden] { display: none; }
+#projects-panel .projects-filter-controls.projects-toolbar,
+body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls.projects-toolbar { flex-wrap: nowrap; align-items: center; justify-content: flex-start; gap: 10px; padding: 18px 28px; }
+#projects-panel .projects-toolbar > #projectsWorkspaceTitle { order: -1; flex: none; margin: 0 8px 0 0; font: 500 22px/1.2 var(--modern-font); letter-spacing: -0.02em; color: var(--text); }
+#projects-panel .projects-toolbar > .nav-search,
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar > .nav-search { flex: 1 1 240px; min-width: 160px; max-width: none; }
+#projects-panel .projects-toolbar .nav-search input { height: 34px; }
+#projects-panel .projects-toolbar .projects-filter-row { flex: none; flex-wrap: nowrap; align-items: center; width: auto; }
+#projects-panel .projects-toolbar .projects-filter-group { flex: none; }
+#projects-panel .projects-toolbar .projects-filter-dropdown { width: auto; }
+#projects-panel .projects-toolbar .projects-filter-trigger { height: 34px; }
+/* The trigger reads "All dates" or "All statuses"; the label stays for screen readers. */
+#projects-panel .projects-toolbar .filter-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#projects-panel .projects-filter-controls.projects-toolbar > .toolbar-actions { flex: none; flex-wrap: nowrap; align-items: center; gap: 8px; margin-left: auto; }
+#projects-panel .projects-toolbar .projects-attention-btn { height: 34px; }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-toolbar-icon { width: 34px; height: 34px; border: 1px solid var(--modern-line); border-radius: 6px; background: transparent; color: var(--modern-muted); }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-toolbar-icon:hover { color: var(--text); border-color: var(--accent); background: var(--hover-overlay); }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-toolbar-icon.is-active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--modern-ground)); border-color: color-mix(in srgb, var(--accent) 55%, var(--modern-line)); }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-new-btn { display: inline-flex; align-items: center; gap: 6px; width: auto; height: 34px; padding: 0 14px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--btn-text-on-accent); font: 600 13px/1 var(--modern-font); white-space: nowrap; }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-new-btn:hover { background: color-mix(in srgb, var(--accent) 88%, #000); border-color: color-mix(in srgb, var(--accent) 88%, #000); color: var(--btn-text-on-accent); }
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Narrower windows: title and buttons on the first row, search and filters below.
+   List view carries two filters, so it needs the second row sooner than Board. */
+@media (max-width: 1180px) {
+  body:not([data-projects-view-mode="card"]) #projects-panel .projects-filter-controls.projects-toolbar { flex-wrap: wrap; row-gap: 12px; }
+  body:not([data-projects-view-mode="card"]) #projects-panel .projects-toolbar::before { content: ""; order: 4; flex: 0 0 100%; height: 0; }
+  #projects-panel .projects-toolbar > .nav-search { order: 5; }
+  #projects-panel .projects-toolbar > .projects-filter-row { order: 6; }
+}
+@media (max-width: 960px) {
+  #projects-panel .projects-filter-controls.projects-toolbar,
+  body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls.projects-toolbar { flex-wrap: wrap; row-gap: 12px; }
+  #projects-panel .projects-toolbar::before { content: ""; order: 4; flex: 0 0 100%; height: 0; }
+}
+@media (max-width: 700px) {
+  #projects-panel .projects-filter-controls.projects-toolbar,
+  body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls.projects-toolbar { padding: 14px 16px; }
+  #projects-panel .projects-filter-controls.projects-toolbar > .toolbar-actions { flex-wrap: wrap; margin-left: 0; }
+  #projects-panel .projects-toolbar > .projects-filter-row { width: 100%; }
 }

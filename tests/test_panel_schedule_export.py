@@ -235,10 +235,11 @@ class TestAppWiring(unittest.TestCase):
         script = (root / "panel_schedule_export_ui.js").read_text(encoding="utf-8")
         main = (root / "main.py").read_text(encoding="utf-8")
 
+        main_script = (root / "script.js").read_text(encoding="utf-8")
         self.assertIn('id="toolPanelScheduleExport"', html)
         self.assertIn('id="panelExportDlg"', html)
-        self.assertIn('href="panel_schedule_export.css', html)
-        self.assertIn('src="panel_schedule_export_ui.js', html)
+        self.assertIn("panel_schedule_export.css", main_script)
+        self.assertIn("panel_schedule_export_ui.js", main_script)
         for element_id in re.findall(r'byId\("(\w+)"\)', script):
             self.assertIn(f'id="{element_id}"', html, element_id)
         self.assertIn("def export_panel_schedule_files(", main)

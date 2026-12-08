@@ -6,7 +6,7 @@
   --modern-ground: color-mix(in srgb, var(--bg) 96%, var(--accent));
   --modern-card: color-mix(in srgb, var(--bg-secondary) 92%, var(--text) 8%);
   --modern-line: color-mix(in srgb, var(--text) 13%, var(--modern-ground));
-  --modern-muted: color-mix(in srgb, var(--text) 65%, var(--modern-ground));
+  --modern-muted: color-mix(in srgb, var(--text) 74%, var(--modern-ground));
 }
 
 /* Native action disclosures: compact chrome, readable labels, original buttons. */
@@ -157,6 +157,7 @@ body[data-active-tab="projects"] #activityTray .activity-tray-list { max-height:
 #activityTray .activity-card-progress-bar { background: var(--accent); }
 #activityTray .activity-card[data-status="warning"] .activity-card-progress-bar { background: var(--warning); }
 #activityTray .activity-card[data-status="error"] .activity-card-progress-bar { background: var(--danger); }
+#activityTray .activity-card[data-status="error"] .activity-card-percent { color: color-mix(in srgb, var(--danger) 70%, var(--text)); }
 #activityTray .activity-card[data-status="queued"] .activity-card-progress-bar,
 #activityTray .activity-card[data-status="cancelled"] .activity-card-progress-bar { background: var(--modern-muted); }
 :is(#activityTray, #activityHistoryDlg) .activity-card-action,
@@ -256,6 +257,8 @@ body[data-projects-view-mode="list"] #projects-panel .reg-kick {
   margin: 0;
   padding: 16px 24px 20px;
   background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   box-shadow: none;
   border: 0;
   border-bottom: 1px solid var(--modern-line);
@@ -305,6 +308,8 @@ body[data-projects-view-mode="list"] #projects-panel .reg-kick {
   padding: 20px;
   min-width: 0;
   min-height: 196px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 196px;
 }
 #notes-panel .global-page-card:hover { background: var(--modern-card); }
 #notes-panel .global-page-card > .corner { display: none; }
@@ -357,13 +362,20 @@ body[data-projects-view-mode="list"] #projects-panel .reg-kick {
 }
 #tools-panel .tool-card .tool-card-header { font: 500 14px/1.5 var(--modern-font); }
 #tools-panel .tl-caption {
-  font: 400 11px/1.5 var(--modern-font);
+  font: 400 12px/1.5 var(--modern-font);
   color: var(--modern-muted);
   letter-spacing: 0;
   text-transform: none;
   margin-top: 4px;
   white-space: normal;
 }
+#tools-panel .tool-card-context {
+  margin-top: 6px;
+  font: 500 12px/1.4 var(--modern-font);
+  color: var(--modern-muted);
+}
+#tools-panel .tool-card-context:empty { display: none; }
+#tools-panel .tool-card-context.is-failed { color: color-mix(in srgb, var(--danger) 70%, var(--text)); }
 #tools-panel .tool-card .tool-card-settings,
 #tools-panel .tool-card .tool-card-help {
   border-color: transparent;
@@ -377,10 +389,48 @@ body[data-projects-view-mode="list"] #projects-panel .reg-kick {
 #tools-panel .tl-plugin-row .reg-val { font-family: var(--modern-font); font-weight: 400; letter-spacing: 0; }
 
 /* Timesheets: preserve all seven days, editable fields, totals and expenses. */
+#timesheets-panel .timesheet-page-header {
+  margin-bottom: 16px;
+}
+#timesheets-panel .timesheet-page-header .modern-page-heading {
+  margin-bottom: 0;
+}
+#timesheets-panel .timesheet-subtabs,
+#timesheets-panel .timesheet-bank-filters {
+  border: 0;
+  border-radius: 6px;
+  padding: 3px;
+  background: var(--modern-card);
+}
+#timesheets-panel .timesheet-subtab-btn,
+#timesheets-panel .timesheet-bank-filter-btn {
+  border: 0;
+  border-radius: 4px;
+  font: 500 12px/1.4 var(--modern-font);
+  padding: 6px 12px;
+}
+#timesheets-panel .timesheet-subtab-btn.active,
+#timesheets-panel .timesheet-bank-filter-btn.active {
+  background: var(--modern-line);
+  color: var(--text);
+  box-shadow: none;
+}
+#timesheets-panel .timesheet-bank-toolbar {
+  border-bottom-color: var(--modern-line);
+  margin: 0 0 12px;
+  padding: 0 0 18px;
+}
+#timesheets-panel .timesheet-bank-summary-chip {
+  background: var(--modern-card);
+  border-color: var(--modern-line);
+  border-radius: 6px;
+}
 #timesheets-panel .panel-toolbar {
   margin: 0 0 24px;
   padding: 0 0 18px;
   background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: 0;
   border-bottom: 1px solid var(--modern-line);
   box-shadow: none;
@@ -519,6 +569,8 @@ body:has(#appLoader:not(.hidden)) .cmd-dock { display: none; }
 .modern-menu-panel,
 .projects-filter-menu {
   background: var(--workspace-overlay-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: 1px solid var(--workspace-overlay-border);
   border-radius: 16px;
   padding: 8px;
@@ -713,4 +765,95 @@ body:has(#appLoader:not(.hidden)) .cmd-dock { display: none; }
   body.scratchpad-open .app-header { margin-right: 0; }
   body.scratchpad-open .cmd-dock { right: 0; }
   .scratchpad-panel { width: min(420px, calc(100vw - 24px)); bottom: calc(var(--modern-command-height, 52px) + 12px); }
+}
+/* Runs on: names the project a tool card will act on. */
+#tools-panel .tools-runs-on { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin: -12px 0 28px; padding: 12px 16px; border: 1px solid var(--modern-line); border-radius: 8px; background: var(--modern-card); }
+#tools-panel .tools-runs-on.has-target { border-color: color-mix(in srgb, var(--accent) 45%, var(--modern-line)); }
+#tools-panel .tools-runs-on__label { font: 600 11px/1.4 var(--modern-font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--modern-muted); }
+#tools-panel .tools-runs-on__target { flex: 1 1 260px; min-width: 0; }
+#tools-panel .tools-runs-on__name { font: 600 14px/1.4 var(--modern-font); color: var(--text); overflow-wrap: anywhere; }
+#tools-panel .tools-runs-on:not(.has-target) .tools-runs-on__name { font-weight: 500; color: var(--modern-muted); }
+#tools-panel .tools-runs-on__detail { font: 400 12px/1.5 var(--modern-font); color: var(--modern-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tools-panel .tools-runs-on__actions { display: flex; gap: 8px; }
+#tools-panel .tools-runs-on [hidden] { display: none !important; }
+/* Project strip on project pages: who, where, tools and open deliverables. */
+#pageView .page-project-strip { flex: 0 0 auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 24px; border-bottom: 1px solid var(--modern-line); background: var(--modern-ground); font-family: var(--modern-font); }
+#pageView .page-project-strip[hidden] { display: none; }
+#pageView .pps-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+#pageView .pps-identity { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+#pageView .pps-name { font: 600 14px/1.4 var(--modern-font); color: var(--text); overflow-wrap: anywhere; }
+#pageView .pps-meta { font: 400 12px/1.4 var(--modern-font); color: var(--modern-muted); }
+#pageView .pps-chips { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+#pageView .pps-chip { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 12px/1.4 var(--modern-font); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--modern-line); background: var(--modern-card); color: var(--text); }
+#pageView button.pps-chip { cursor: pointer; }
+#pageView button.pps-chip:hover:not(:disabled) { border-color: var(--accent); }
+#pageView button.pps-chip:disabled { color: var(--modern-muted); cursor: default; }
+#pageView .pps-chip.is-local { border-color: color-mix(in srgb, var(--accent) 45%, var(--modern-line)); color: var(--accent-hover); }
+#pageView .pps-spacer { flex: 1 1 auto; }
+#pageView .pps-actions { display: flex; gap: 8px; }
+#pageView .pps-deliverables { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#pageView .pps-label, #pageView .pps-more { font: 500 12px/1.4 var(--modern-font); color: var(--modern-muted); }
+#pageView .pps-deliverable { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--modern-line); background: var(--modern-card); color: var(--text); font: 400 12px/1.4 var(--modern-font); cursor: pointer; }
+#pageView .pps-deliverable:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--modern-line)); }
+#pageView .pps-deliverable.is-selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+#pageView .pps-deliverable-name { font-weight: 600; }
+#pageView .pps-deliverable-due { color: var(--modern-muted); font-variant-numeric: tabular-nums; }
+#pageView .pps-deliverable.is-late .pps-deliverable-due { color: var(--danger); font-weight: 600; }
+#pageView .pps-deliverable-status { color: var(--modern-muted); }
+#pageView .pps-toggle { display: none; }
+@media (max-width: 900px) {
+  /* One wrapping line: name, then folder, tools and the Open toggle together. */
+  #pageView .page-project-strip { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 16px; gap: 8px; }
+  #pageView .pps-row { display: contents; }
+  #pageView .pps-identity { flex: 1 1 100%; }
+  #pageView .pps-deliverables.is-expanded { flex: 1 1 100%; }
+  #pageView .pps-spacer { display: none; }
+  #pageView .pps-deliverables:has(.pps-toggle) .pps-label { display: none; }
+  #pageView .pps-toggle { display: inline-flex; min-height: 30px; padding: 2px 10px; font-size: 12px; }
+  #pageView .pps-toggle::after { content: ""; width: 6px; height: 6px; margin-left: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); }
+  #pageView .pps-toggle[aria-expanded="true"]::after { transform: translateY(1px) rotate(-135deg); }
+  #pageView .pps-deliverables:not(.is-expanded) .pps-deliverable,
+  #pageView .pps-deliverables:has(.pps-toggle):not(.is-expanded) .pps-more { display: none; }
+}
+
+/* In-app confirm dialog (chooseAction / confirmAction in script.js). */
+dialog.app-choice-dialog {
+  width: min(440px, calc(100vw - 32px));
+  border: 1px solid var(--modern-line);
+  border-radius: 8px;
+  background: var(--modern-ground);
+}
+.app-choice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 20px 16px;
+  font-family: var(--modern-font);
+}
+.app-choice-title {
+  margin: 0;
+  font: 600 16px/1.4 var(--modern-font);
+  color: var(--text);
+}
+.app-choice-message {
+  margin: 0;
+  font: 400 14px/1.5 var(--modern-font);
+  color: var(--modern-muted);
+  white-space: pre-line;
+}
+.app-choice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+.app-choice-actions .btn-danger {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--danger) 82%, #000);
+  color: #fff;
+}
+.app-choice-actions .btn-danger:hover {
+  background: color-mix(in srgb, var(--danger) 70%, #000);
+  color: #fff;
 }

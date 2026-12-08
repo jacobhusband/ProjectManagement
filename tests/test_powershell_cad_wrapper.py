@@ -125,7 +125,9 @@ class PowerShellCadWrapperTests(unittest.TestCase):
             "deliverableName:",
             "const pendingContext = consumePendingCadLaunchContext();",
             'const checklistModal = document.getElementById("checklistModal");',
-            "if (!checklistModal?.open) return null;",
+            "if (checklistModal?.open) {",
+            # Outside the workroom, Tools-tab cards run on the command line's selection.
+            "return getToolsTabSelectionLaunchContext();",
         ):
             self.assertIn(expected, text)
 

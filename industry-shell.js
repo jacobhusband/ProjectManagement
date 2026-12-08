@@ -151,18 +151,19 @@ function installPagesIndustryLayer() {
 // TOOLS — a parts catalog
 // ---------------------------------------------------------------------------
 
-// Short spec captions, the way a parts list states a part's kind rather than
-// repeating its description. The full description stays on the help mark's
-// tooltip, which script.js already builds from .tool-card-body.
+// One plain sentence per tool: what it does to the project's drawings. The
+// full description stays on the help mark's tooltip, which script.js builds
+// from .tool-card-body.
 const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
-  toolCleanDrawings: "Headless cleanup",
-  toolPublishDwgs: "Plot + combine",
-  toolManageLayers: "Layer states",
-  toolRepairXrefPaths: "Batch, per project",
-  toolCleanXrefs: "Attach / detach",
-  toolBackupDrawings: "On delivery",
-  toolCreateNarrativeTemplate: "DOCX",
-  toolCreatePlanCheckTemplate: "DOCX",
+  toolCleanXrefs: "Brings in the architect's newest backgrounds and cleans out the old XREFs.",
+  toolRepairXrefPaths: "Finds broken XREF paths across the project's drawings and fixes them.",
+  toolManageLayers: "Freezes stamps, deltas or other layers across the set before you issue it.",
+  toolPublishDwgs: "Plots each drawing's layouts and combines them into one PDF set.",
+  toolCleanDrawings: "Makes clean CAD copies with a checked titleblock, ready to send out.",
+  toolCreateNarrativeTemplate: "Starts a Narrative of Changes document from the template.",
+  toolCreatePlanCheckTemplate: "Starts a Plan Check Comments document from the template.",
+  toolBackupDrawings: "Backs up the discipline folders and XREFs to a dated Archive folder before you change them.",
+  toolWireSizer: "Sizes conductors and checks voltage drop and conduit fill.",
   toolLightingSchedule: "Preview",
   toolTitle24Compliance: "Preview",
 });
@@ -273,6 +274,8 @@ function decorateToolsPanel() {
     .forEach((card) => decorateToolCard(card));
   buildUnderConstructionPlate();
   updateToolsSectionCounts();
+  // Keep each card's last-run line under the caption added above.
+  if (typeof updateToolCardContextLines === "function") updateToolCardContextLines();
 }
 
 // --- 04 AutoCAD plugins: the release cards become a ruled version table -----
@@ -392,6 +395,23 @@ function industryTodayDayKey() {
 
 // The day columns sit at a fixed offset in both the header and each row, so
 // the header, the hour cells and the totals row can be marked from one map.
+function industryMarkDayTotals() {
+  const todayKey = industryTodayDayKey();
+  INDUSTRY_DAY_ORDER.forEach((day) => {
+    const isWeekend = INDUSTRY_WEEKEND_DAYS.includes(day);
+    const isToday = day === todayKey;
+    const totalCell = document.getElementById(
+      `total${day.charAt(0).toUpperCase()}${day.slice(1)}`
+    );
+    if (totalCell) {
+      totalCell.classList.toggle("is-weekend", isWeekend && !isToday);
+      totalCell.classList.toggle("is-today", isToday);
+      const value = Number.parseFloat(totalCell.textContent);
+      totalCell.classList.toggle("is-empty", !Number.isFinite(value) || value <= 0);
+    }
+  });
+}
+
 function industryMarkDayColumns() {
   const table = document.querySelector("#timesheets-panel .timesheet-table");
   if (!table) return;
@@ -403,33 +423,31 @@ function industryMarkDayColumns() {
   );
   if (firstDayIndex === -1) return;
 
-  INDUSTRY_DAY_ORDER.forEach((day, offset) => {
+  const dayMeta = INDUSTRY_DAY_ORDER.map((day) => {
     const isWeekend = INDUSTRY_WEEKEND_DAYS.includes(day);
     const isToday = day === todayKey;
+    return { day, isWeekend: isWeekend && !isToday, isToday };
+  });
 
+  dayMeta.forEach(({ isWeekend, isToday }, offset) => {
     const th = headCells[firstDayIndex + offset];
     if (th) {
-      th.classList.toggle("is-weekend", isWeekend && !isToday);
+      th.classList.toggle("is-weekend", isWeekend);
       th.classList.toggle("is-today", isToday);
     }
+  });
 
-    table.querySelectorAll("tbody tr.ts-entry-row").forEach((row) => {
-      const cell = row.querySelectorAll("td.ts-hour-cell")[offset];
-      if (!cell) return;
-      cell.classList.toggle("is-weekend", isWeekend && !isToday);
-      cell.classList.toggle("is-today", isToday);
-    });
-
-    const totalCell = document.getElementById(
-      `total${day.charAt(0).toUpperCase()}${day.slice(1)}`
-    );
-    if (totalCell) {
-      totalCell.classList.toggle("is-weekend", isWeekend && !isToday);
-      totalCell.classList.toggle("is-today", isToday);
-      const value = Number.parseFloat(totalCell.textContent);
-      totalCell.classList.toggle("is-empty", !Number.isFinite(value) || value <= 0);
+  // Single DOM query pass across tbody rows instead of 7 * (1 + rows) queries.
+  table.querySelectorAll("tbody tr.ts-entry-row").forEach((row) => {
+    const cells = row.querySelectorAll("td.ts-hour-cell");
+    for (let offset = 0; offset < dayMeta.length && offset < cells.length; offset += 1) {
+      const cell = cells[offset];
+      cell.classList.toggle("is-weekend", dayMeta[offset].isWeekend);
+      cell.classList.toggle("is-today", dayMeta[offset].isToday);
     }
   });
+
+  industryMarkDayTotals();
 }
 
 // "Week 37 · JH" beside the stepper — the sheet says whose week it is.
@@ -538,21 +556,27 @@ function installTimesheetsIndustryLayer() {
     updateSuggestionsTrayHead();
     return result;
   });
+  let renderingTimesheets = false;
   industryWrap("renderTimesheets", (original) => {
-    const result = original();
-    updateTimesheetWeekKicker();
-    industryMarkDayColumns();
-    return result;
+    renderingTimesheets = true;
+    try {
+      const result = original();
+      updateTimesheetWeekKicker();
+      industryMarkDayColumns();
+      return result;
+    } finally {
+      renderingTimesheets = false;
+    }
   });
-  // Totals are restated on every keystroke, so the ledger's marks follow them.
+  // Totals are restated on every keystroke; update only the 7 total cells instead of rescanning every row.
   industryWrap("updateTimesheetTotals", (original, entries) => {
     const result = original(entries);
-    industryMarkDayColumns();
+    if (!renderingTimesheets) industryMarkDayTotals();
     return result;
   });
   industryWrap("renderTimesheetEntries", (original, entries) => {
     const result = original(entries);
-    industryMarkDayColumns();
+    if (!renderingTimesheets) industryMarkDayColumns();
     return result;
   });
 }
@@ -575,17 +599,33 @@ function installShellIndustryLayer() {
 // the existing column editor is an ARIA menu of simple menuitems.
 function installModernWorkspaceMenus() {
   if (document.getElementById("boardOptionsMenu")) return;
+  // Projects gets one toolbar row: title, search, list filters, then the view
+  // controls, Statistics, Wide layout and Help as icons, and New project last.
   const heading = document.querySelector("#projects-panel .projects-board-heading");
-  if (heading && !heading.querySelector(".projects-header-actions")) {
-    const actions = el("div", { className: "toolbar-actions projects-header-actions", role: "group", "aria-label": "Project actions" });
-    for (const [id, label] of [["quickNew", "New project"], ["statsBtn", "Statistics"], ["projectsWidthToggle", "Wide layout"]]) {
-      const button = document.getElementById(id);
-      if (!button) continue;
-      button.classList.add("projects-header-action");
-      button.appendChild(el("span", { textContent: label }));
-      actions.appendChild(button);
+  const filters = document.getElementById("projectsFilterControls");
+  if (heading && filters && !filters.classList.contains("projects-toolbar")) {
+    filters.classList.add("projects-toolbar");
+    const title = document.getElementById("projectsWorkspaceTitle");
+    if (title) filters.prepend(title); // CSS order keeps it first if the search moves in later
+    heading.hidden = true;
+    const actions = document.getElementById("projectsAttentionBtn")?.parentElement;
+    const help = document.getElementById("projectsHelpBtn");
+    if (actions) {
+      for (const id of ["statsBtn", "projectsWidthToggle"]) {
+        const button = document.getElementById(id);
+        if (!button) continue;
+        button.classList.add("projects-toolbar-icon");
+        if (help?.parentElement === actions) actions.insertBefore(button, help);
+        else actions.appendChild(button);
+      }
+      help?.classList.add("projects-toolbar-icon");
+      const add = document.getElementById("quickNew");
+      if (add) {
+        add.classList.add("projects-new-btn");
+        add.appendChild(el("span", { textContent: "New project" }));
+        actions.appendChild(add);
+      }
     }
-    heading.appendChild(actions);
   }
   const menus = [];
   function group(id, label, anchor, controls) {
@@ -657,10 +697,21 @@ function installModernWorkspaceMenus() {
   });
 
   // Activity stays above the command dock, even when its action sheet expands.
+  // Scope the custom property to its actual consumers instead of :root to avoid full-document style recalcs.
   const dock = document.querySelector(".cmd-dock");
   if (dock && typeof ResizeObserver !== "undefined") {
-    const observer = new ResizeObserver(() => {
-      document.documentElement.style.setProperty("--modern-command-height", `${dock.getBoundingClientRect().height}px`);
+    let lastCommandHeight = "";
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const boxHeight = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height ?? dock.getBoundingClientRect().height;
+      const value = `${Math.round(boxHeight)}px`;
+      if (value === lastCommandHeight) return;
+      lastCommandHeight = value;
+      const tray = document.getElementById("activityTray");
+      if (tray) tray.style.setProperty("--modern-command-height", value);
+      document.querySelectorAll(".scratchpad-panel").forEach((panelEl) => {
+        panelEl.style.setProperty("--modern-command-height", value);
+      });
     });
     observer.observe(dock);
   }

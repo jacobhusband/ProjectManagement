@@ -122,7 +122,7 @@ class PageEmailAttachmentUiTests(unittest.TestCase):
         self.assertIn("context.onOpenEmail?.(attrs)", click_block)
         self.assertIn("context.onDeleteEmail?.(attrs)", click_block)
         self.assertIn('const managed = attrs.source === "saved-file";', click_block)
-        self.assertIn("if (!window.confirm(confirmation)) return;", click_block)
+        self.assertIn("if (!(await confirmInApp(confirmation, {", click_block)
         self.assertIn('node.type.name === "pageEmail" && node.attrs.raw === attrs.raw', click_block)
         self.assertIn('.setMeta("addToHistory", false)', click_block)
 
@@ -348,9 +348,9 @@ class PageEmailAttachmentUiTests(unittest.TestCase):
         self.assertIn("pageEmail", bundle)
         self.assertIn("data-email-raw", bundle)
 
-        html = INDEX_HTML_PATH.read_text(encoding="utf-8")
-        self.assertIn("project-pages-editor/dist/project-pages-editor.js?v=", html)
-        self.assertNotIn("project-pages-editor.js?v=20260708-richer-blocks-p6", html)
+        script = (REPO_ROOT / "script.js").read_text(encoding="utf-8")
+        self.assertIn("project-pages-editor/dist/project-pages-editor.js?v=", script)
+        self.assertNotIn("project-pages-editor.js?v=20260708-richer-blocks-p6", script)
 
 
 if __name__ == "__main__":

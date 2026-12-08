@@ -117,6 +117,38 @@ class DesktopOutlookScanTests(unittest.TestCase):
             result,
         )
 
+    def test_integrations_status_unpacks_desktop_outlook_availability_tuple(self):
+        fake_service = types.SimpleNamespace(
+            detect_installed_agents=lambda: [],
+            probe_codex_integration=lambda agent: {"installed": False},
+            probe_claude_integration=lambda agent: {"installed": False},
+            ANTIGRAVITY_DOCS_URL="https://example.invalid/",
+            find_acies_pdf_editor_exe=lambda: "",
+            discover_acies_skills=lambda: {"allSkills": [], "byAgent": {}, "missingSlots": 0},
+            build_codex_daily_automation_prompt=lambda app_dir: "prompt",
+        )
+        for availability, expected_message in (
+            ((False, "Classic Outlook is not installed on this machine."),
+             "Classic Outlook is not installed on this machine."),
+            ((True, ""), ""),
+        ):
+            with self.subTest(availability=availability), patch.object(
+                main_module, "local_agent_service_module", fake_service
+            ), patch.object(self.api, "_get_local_agent_service", return_value=None), patch.object(
+                self.api, "_get_desktop_outlook_availability", return_value=availability
+            ), patch.object(
+                self.api, "_find_desktop_outlook_install_path", return_value="C:/Outlook/OUTLOOK.EXE"
+            ), patch.object(self.api, "get_user_settings", return_value={}):
+                result = self.api.ai_agent_get_integrations_status()
+
+            self.assertEqual("ok", result["status"], result.get("message"))
+            self.assertEqual(availability[0], result["desktopOutlook"]["available"])
+            self.assertEqual(expected_message, result["desktopOutlook"]["message"])
+            self.assertEqual(
+                "C:/Outlook/OUTLOOK.EXE" if availability[0] else "",
+                result["desktopOutlook"]["installPath"],
+            )
+
     def test_scan_outlook_inbox_returns_desktop_unavailable_error(self):
         with patch.object(
             self.api,

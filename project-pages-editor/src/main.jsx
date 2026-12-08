@@ -31,6 +31,42 @@ import { createInsertionAnchor } from "./insertionAnchor.js";
 import { createSaveQueue } from "./saveQueue.js";
 import { selectionWouldDeleteWorkbook } from "./workbookProtection.js";
 
+// The host app's in-app dialog when it is loaded; the browser's otherwise.
+function confirmInApp(message, options = {}) {
+  if (typeof window.confirmAction === "function") return window.confirmAction(message, options);
+  return Promise.resolve(window.confirm([options.title, message].filter(Boolean).join("\n\n")));
+}
+
+// Formatting toolbar: icons with names for screen readers and tooltips.
+const FORMAT_TOOLBAR_GROUPS = [
+  [
+    { label: "Bold", hint: "Ctrl+B", mark: "bold", icon: "M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8", command: (chain) => chain.toggleBold() },
+    { label: "Italic", hint: "Ctrl+I", mark: "italic", icon: "M19 4h-9 M14 20H5 M15 4 9 20", command: (chain) => chain.toggleItalic() },
+  ],
+  [
+    { label: "Bullets", hint: "Ctrl+Shift+8", mark: "bulletList", icon: "M3 6h.01 M3 12h.01 M3 18h.01 M8 6h13 M8 12h13 M8 18h13", command: (chain) => chain.toggleBulletList() },
+    { label: "Numbered list", hint: "Ctrl+Shift+7", mark: "orderedList", icon: "M10 6h11 M10 12h11 M10 18h11 M4 6h1v4 M4 10h2 M6 18H4c0-1 2-2 2-3s-1-1.5-2-1", command: (chain) => chain.toggleOrderedList() },
+    { label: "Checklist", hint: "Ctrl+Shift+9", mark: "taskList", icon: "m3 17 2 2 4-4 M3 7l2 2 4-4 M13 6h8 M13 12h8 M13 18h8", command: (chain) => chain.toggleTaskList() },
+  ],
+  [
+    { label: "Link", mark: "link", icon: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71 M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71", command: "link" },
+  ],
+  [
+    { label: "Color", icon: "M4 20h16 M6 16l6-12 6 12 M8 12h8", command: "color" },
+    { label: "Reset text color", icon: "M6 16l6-12 6 12 M8 12h8 M3 3l18 18", command: (chain) => chain.unsetColor().unsetHighlight() },
+    { label: "Clear formatting", icon: "M4 7V4h16v3 M5 20h6 M13 4 8 20 M15 15l5 5 M20 15l-5 5", command: (chain) => chain.unsetBold().unsetItalic().unsetUnderline().unsetStrike().unsetCode().unsetColor().unsetHighlight() },
+  ],
+];
+
+function ToolbarIcon({ d }) {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"
+      fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d={d} />
+    </svg>
+  );
+}
+
 const lowlight = createLowlight();
 lowlight.register({ bash, css, javascript, json, python, sql, typescript, xml });
 
@@ -711,10 +747,11 @@ function NotesSidebar({ context, editor = null }) {
   const globalPages = Array.isArray(context.globalPages) ? context.globalPages : [];
   return (
       <aside className="notes-sidebar" aria-label="Notes navigation">
-        <div className="notes-project-summary">
-          <span className="notes-eyebrow">ACIES / {context.kind === "global" ? "Workspace" : "Project"}</span>
-          <strong>{context.project?.name || context.title || "Untitled"}</strong>
-        </div>
+        {/* Project pages name the project in the header strip above, and the
+            page title names the page, so the sidebar no longer repeats either. */}
+        {context.kind === "global" && <div className="notes-project-summary">
+          <span className="notes-eyebrow">ACIES / Workspace</span>
+        </div>}
         <input type="search" className="notes-page-filter" aria-label="Filter pages" placeholder="Filter pages…"
           value={filter} onChange={(event) => setFilter(event.target.value)} />
         <nav className="notes-page-nav" aria-label="Pages">
@@ -751,6 +788,7 @@ function NotesSidebar({ context, editor = null }) {
             <button type="button" key={page.id}
               className={`notes-nav-link ${context.globalPage?.id === page.id ? "is-active" : ""}`}
               aria-current={context.globalPage?.id === page.id ? "page" : undefined}
+              title={page.title || "Untitled"}
               onClick={() => context.onOpenGlobalPage?.(page.id)}>
               <span aria-hidden="true">▤</span><span className="notes-nav-title">{page.title || "Untitled"}</span>
             </button>
@@ -822,6 +860,8 @@ function PageEditor({ context, options }) {
   const pendingRef = useRef(new Set());
   const [pendingCount, setPendingCount] = useState(0);
   const [selectionVersion, setSelectionVersion] = useState(0);
+  const toolbarMaskRef = useRef(-1);
+  const htmlSaveTimerRef = useRef(null);
   const titleTimerRef = useRef(null);
   const suppressUpdateRef = useRef(false);
   const [slash, setSlash] = useState({ open: false, query: "", selected: 0, range: null, pos: null });
@@ -894,7 +934,7 @@ function PageEditor({ context, options }) {
         role: "textbox",
         "aria-multiline": "true",
         "aria-label": "Page content",
-        "data-placeholder": "Type here - add headings, images, links, and notes...",
+        "data-placeholder": "Type here, or press / for headings, checklists, images and more",
       },
       handleKeyDown(view, event) {
         if (colorMenu.open && event.key === "Escape") {
@@ -1040,76 +1080,95 @@ function PageEditor({ context, options }) {
     },
     onUpdate({ editor: activeEditor }) {
       if (suppressUpdateRef.current) return;
-      queueHtmlSave(activeEditor.getHTML());
+      scheduleHtmlSave(activeEditor);
       refreshMenus(activeEditor);
       scheduleWorkbookHydration();
     },
     onSelectionUpdate({ editor: activeEditor }) {
       refreshMenus(activeEditor);
-      setSelectionVersion((value) => value + 1);
+      const mask =
+        (activeEditor.isActive("bold") ? 1 : 0) |
+        (activeEditor.isActive("italic") ? 2 : 0) |
+        (activeEditor.isActive("bulletList") ? 4 : 0) |
+        (activeEditor.isActive("orderedList") ? 8 : 0) |
+        (activeEditor.isActive("taskList") ? 16 : 0);
+      if (mask !== toolbarMaskRef.current) {
+        toolbarMaskRef.current = mask;
+        setSelectionVersion((value) => value + 1);
+      }
     },
   });
 
   const hydrateImages = useCallback(async () => {
     if (!editor || !context.onGetAsset) return;
-    const imgs = Array.from(editor.view.dom.querySelectorAll("img[data-asset]"));
-    for (const img of imgs) {
-      if (img.getAttribute("src")) continue;
-      try {
-        const result = await context.onGetAsset(img.getAttribute("data-asset"));
-        if (result?.status === "success" && result.dataUrl) {
-          img.src = result.dataUrl;
-        } else {
-          img.alt = "Image unavailable";
-          img.classList.add("page-image-missing");
+    const imgs = Array.from(editor.view.dom.querySelectorAll("img[data-asset]")).filter(
+      (img) => !img.getAttribute("src")
+    );
+    await Promise.all(
+      imgs.map(async (img) => {
+        try {
+          const result = await context.onGetAsset(img.getAttribute("data-asset"));
+          if (result?.status === "success" && result.dataUrl) {
+            img.src = result.dataUrl;
+          } else {
+            img.alt = "Image unavailable";
+            img.classList.add("page-image-missing");
+          }
+        } catch (error) {
+          console.warn("Page image hydrate failed:", error);
         }
-      } catch (error) {
-        console.warn("Page image hydrate failed:", error);
-      }
-    }
+      })
+    );
   }, [context, editor]);
 
   const hydrateWorkbooks = useCallback(async () => {
     if (!editor || !context.onGetPageFileInfo) return;
-    const cards = Array.from(editor.view.dom.querySelectorAll(".page-workbook[data-page-file]"));
-    for (const card of cards) {
-      if (card.dataset.workbookHydrated === "true" || card.dataset.workbookHydrated === "pending") {
-        continue;
-      }
-      card.dataset.workbookHydrated = "pending";
-      const fileRef = card.getAttribute("data-page-file") || "";
-      const declaredStorageType = card.getAttribute("data-file-storage") || "managed";
-      const status = card.querySelector(".page-workbook-status");
-      const openButton = card.querySelector('[data-workbook-action="open"]');
-      const deleteButton = card.querySelector('[data-workbook-action="delete"]');
-      try {
-        const result = await context.onGetPageFileInfo(fileRef);
-        const available = result?.status === "success" && result.exists === true;
-        const storageType = result?.storageType || declaredStorageType;
-        card.classList.toggle("is-unavailable", !available);
-        if (status) {
-          status.textContent = available
-            ? storageType === "external"
-              ? "Linked to existing file"
-              : "Stored locally"
-            : "Unavailable on this device";
+    const cards = Array.from(editor.view.dom.querySelectorAll(".page-workbook[data-page-file]")).filter(
+      (card) =>
+        card.dataset.workbookHydrated !== "true" &&
+        card.dataset.workbookHydrated !== "pending"
+    );
+    await Promise.all(
+      cards.map(async (card) => {
+        card.dataset.workbookHydrated = "pending";
+        const fileRef = card.getAttribute("data-page-file") || "";
+        const declaredStorageType = card.getAttribute("data-file-storage") || "managed";
+        const status = card.querySelector(".page-workbook-status");
+        const openButton = card.querySelector('[data-workbook-action="open"]');
+        const deleteButton = card.querySelector('[data-workbook-action="delete"]');
+        try {
+          const result = await context.onGetPageFileInfo(fileRef);
+          const available = result?.status === "success" && result.exists === true;
+          const storageType = result?.storageType || declaredStorageType;
+          card.classList.toggle("is-unavailable", !available);
+          if (status) {
+            status.textContent = available
+              ? storageType === "external"
+                ? "Linked to existing file"
+                : "Stored locally"
+              : "Unavailable on this device";
+          }
+          if (openButton) openButton.disabled = !available;
+          if (deleteButton) deleteButton.textContent = storageType === "external" ? "Remove link" : "Delete";
+        } catch (error) {
+          card.classList.add("is-unavailable");
+          if (status) status.textContent = "Unavailable on this device";
+          if (openButton) openButton.disabled = true;
+          console.warn("Page workbook hydrate failed:", error);
+        } finally {
+          card.dataset.workbookHydrated = "true";
         }
-        if (openButton) openButton.disabled = !available;
-        if (deleteButton) deleteButton.textContent = storageType === "external" ? "Remove link" : "Delete";
-      } catch (error) {
-        card.classList.add("is-unavailable");
-        if (status) status.textContent = "Unavailable on this device";
-        if (openButton) openButton.disabled = true;
-        console.warn("Page workbook hydrate failed:", error);
-      } finally {
-        card.dataset.workbookHydrated = "true";
-      }
-    }
+      })
+    );
   }, [context, editor]);
   hydrateWorkbooksRef.current = hydrateWorkbooks;
 
   const flushSave = useCallback(async () => {
     while (pendingRef.current.size) await Promise.allSettled([...pendingRef.current]);
+    if (htmlSaveTimerRef.current) {
+      clearTimeout(htmlSaveTimerRef.current);
+      htmlSaveTimerRef.current = null;
+    }
     if (titleTimerRef.current) {
       clearTimeout(titleTimerRef.current);
       titleTimerRef.current = null;
@@ -1199,6 +1258,10 @@ function PageEditor({ context, options }) {
       if (workbookHydrationFrameRef.current !== null) {
         cancelAnimationFrame(workbookHydrationFrameRef.current);
       }
+      if (htmlSaveTimerRef.current !== null) {
+        clearTimeout(htmlSaveTimerRef.current);
+        htmlSaveTimerRef.current = null;
+      }
     },
     []
   );
@@ -1213,6 +1276,15 @@ function PageEditor({ context, options }) {
 
   function queueHtmlSave(html) {
     context.onHtmlChange?.(stripTransientPageHtml(html), { immediate: false });
+  }
+
+  function scheduleHtmlSave(activeEditor) {
+    if (htmlSaveTimerRef.current !== null) clearTimeout(htmlSaveTimerRef.current);
+    htmlSaveTimerRef.current = setTimeout(() => {
+      htmlSaveTimerRef.current = null;
+      if (!activeEditor || activeEditor.isDestroyed) return;
+      queueHtmlSave(activeEditor.getHTML());
+    }, 250);
   }
 
   function trackPending(operation) {
@@ -1654,10 +1726,12 @@ function PageEditor({ context, options }) {
 
       if (emailAction.dataset.emailAction === "remove") {
         const managed = attrs.source === "saved-file";
-        const confirmation = managed
-          ? `Remove "${label}"?\n\nThe saved copy of the message will be deleted.`
-          : `Remove "${label}"?`;
-        if (!window.confirm(confirmation)) return;
+        const confirmation = managed ? "The saved copy of the message is deleted." : "";
+        if (!(await confirmInApp(confirmation, {
+          title: `Remove "${label}"?`,
+          confirmLabel: "Remove",
+          danger: managed,
+        }))) return;
         emailAction.disabled = true;
         try {
           const result = await context.onDeleteEmail?.(attrs);
@@ -1726,9 +1800,13 @@ function PageEditor({ context, options }) {
 
       if (workbookAction.dataset.workbookAction === "delete") {
         const confirmation = external
-          ? `Remove the link to "${fileName}"?\n\nThe original file will not be deleted.`
-          : `Permanently delete "${fileName}"?`;
-        if (!window.confirm(confirmation)) return;
+          ? "The original file is not deleted."
+          : "It cannot be undone.";
+        if (!(await confirmInApp(confirmation, {
+          title: external ? `Remove the link to "${fileName}"?` : `Delete "${fileName}"?`,
+          confirmLabel: external ? "Remove link" : "Delete file",
+          danger: !external,
+        }))) return;
         workbookAction.disabled = true;
         try {
           const result = await context.onDeletePageFile?.(fileRef);
@@ -1814,28 +1892,33 @@ function PageEditor({ context, options }) {
       />
 
       <div className="notes-format-toolbar" role="toolbar" aria-label="Text formatting" data-selection-version={selectionVersion}>
-        {[
-          ["Bold", "bold", (chain) => chain.toggleBold()],
-          ["Italic", "italic", (chain) => chain.toggleItalic()],
-          ["Bullets", "bulletList", (chain) => chain.toggleBulletList()],
-          ["Numbered list", "orderedList", (chain) => chain.toggleOrderedList()],
-          ["Checklist", "taskList", (chain) => chain.toggleTaskList()],
-          ["Reset text color", null, (chain) => chain.unsetColor().unsetHighlight()],
-          ["Clear formatting", null, (chain) => chain.unsetBold().unsetItalic().unsetUnderline().unsetStrike().unsetCode().unsetColor().unsetHighlight()],
-        ].map(([label, mark, command]) => <button key={label} type="button"
-          aria-pressed={mark ? !!editor?.isActive(mark) : undefined}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => editor && command(editor.chain().focus()).run()}>{label}</button>)}
-        <button type="button" onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            const href = window.prompt("Link URL (leave empty to remove)", editor?.getAttributes("link").href || "https://");
-            if (href === null || !editor) return;
-            const chain = editor.chain().focus().extendMarkRange("link");
-            if (!href.trim()) chain.unsetLink().run();
-            else chain.setLink({ href: normalizeHref(href) }).run();
-          }}>Link</button>
-        <button type="button" onMouseDown={(event) => event.preventDefault()}
-          onClick={(event) => setColorMenu({ open: true, mode: "color", pos: event.currentTarget.getBoundingClientRect() })}>Color</button>
+        {FORMAT_TOOLBAR_GROUPS.map((group, groupIndex) => (
+          <div key={groupIndex} className="notes-format-group" role="group">
+            {group.map(({ label, hint, mark, icon, command }) => {
+              const run = command === "link"
+                ? () => {
+                  const href = window.prompt("Link URL (leave empty to remove)", editor?.getAttributes("link").href || "https://");
+                  if (href === null || !editor) return;
+                  const chain = editor.chain().focus().extendMarkRange("link");
+                  if (!href.trim()) chain.unsetLink().run();
+                  else chain.setLink({ href: normalizeHref(href) }).run();
+                }
+                : command === "color"
+                  ? (event) => setColorMenu({ open: true, mode: "color", pos: event.currentTarget.getBoundingClientRect() })
+                  : () => editor && command(editor.chain().focus()).run();
+              return (
+                <button key={label} type="button" className="notes-format-button"
+                  aria-label={label}
+                  title={hint ? `${label} (${hint})` : label}
+                  aria-pressed={mark ? !!editor?.isActive(mark) : undefined}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={run}>
+                  <ToolbarIcon d={icon} />
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </div>
       {pendingCount > 0 && <div role="status" className="notes-pending">Adding attachment… Page changes will wait until it finishes.</div>}
       <div className="project-pages-editor-surface">

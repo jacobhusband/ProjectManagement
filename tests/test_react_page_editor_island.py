@@ -16,23 +16,20 @@ BUILD_SCRIPT_PATH = REPO_ROOT / "build-config" / "build.ps1"
 class ReactPageEditorIslandTests(unittest.TestCase):
     def test_index_loads_project_pages_editor_bundle(self):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        script = SCRIPT_JS_PATH.read_text(encoding="utf-8")
 
         self.assertIn('id="projectPagesEditorRoot"', html)
+        # The React/Tiptap bundle (~794 KB) is loaded lazily on first Page open
+        # so initial startup does not block on parsing it.
         self.assertIn(
             "project-pages-editor/dist/project-pages-editor-project-pages-editor.css",
-            html,
+            script,
         )
         self.assertIn(
             "project-pages-editor/dist/project-pages-editor.js",
-            html,
+            script,
         )
-        # The bundle must be parsed before script.js so window.ProjectPagesEditor
-        # exists by the time the host mounts it. Cache-busters change per release,
-        # so match the tag rather than a pinned version.
-        self.assertLess(
-            html.index("project-pages-editor/dist/project-pages-editor.js"),
-            html.index('<script src="script.js?v='),
-        )
+        self.assertIn("ensureProjectPagesEditorLoaded()", script)
 
     def test_script_bridges_existing_page_state_to_react_editor(self):
         script = SCRIPT_JS_PATH.read_text(encoding="utf-8")

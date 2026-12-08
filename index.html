@@ -17,14 +17,13 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" data-async-stylesheet>
     <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;700&family=Barlow+Condensed:wght@400;500;600&display=swap" rel="stylesheet" media="print" data-async-stylesheet>
     <script src="app-bootstrap.js?v=20260929-fast-start"></script>
-    <link rel="stylesheet" href="styles.css?v=20261118-timesheet-project-picker" />
-    <link rel="stylesheet" href="symbol_counter.css?v=20260818-delete-actions" />
-    <link rel="stylesheet" href="panel_schedule_export.css?v=20261009-initial" />
-    <link rel="stylesheet" href="panel_schedule_ai.css?v=20261118-hydrogen-v10" />
-    <link rel="stylesheet" href="industry.css?v=20260930-work-locally" />
-    <link rel="stylesheet" href="modern-workspace.css?v=20261112-help-guides" />
-    <link rel="stylesheet" href="deliverables-workspace.css?v=20261112-header-actions" />
-    <link rel="stylesheet" href="project-pages-editor/dist/project-pages-editor-project-pages-editor.css?v=20260918-notes-reliability" />
+    <link rel="stylesheet" href="styles.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="intake_proposals.css?v=20261208-inbox-polish" />
+    <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="modern-workspace.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="deliverables-workspace.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261208-attach" />
+    <link rel="stylesheet" href="guided_copilot.css?v=20261208-v1" />
 </head>
 
 <body data-active-tab="projects" data-projects-layout-width="wide">
@@ -66,6 +65,7 @@
         <div class="header-center">
             <nav class="main-nav" aria-label="Main navigation">
                 <button class="main-tab-btn active" data-tab="projects">Projects</button>
+                <button class="main-tab-btn" data-tab="guided">Guided</button>
                 <button class="main-tab-btn" data-tab="notes">Pages</button>
                 <button class="main-tab-btn" data-tab="tools">Tools</button>
                 <button class="main-tab-btn" data-tab="timesheets">Timesheets</button>
@@ -84,6 +84,27 @@
                         d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
                     <circle cx="12" cy="12" r="3" />
                 </svg>
+            </button>
+            <button class="icon-btn ai-assistant-header-btn" id="aiAssistantBtn" type="button"
+                aria-label="AI Assistant" title="AI Assistant — Claude Code, Codex &amp; Antigravity (Ctrl+Shift+A)"
+                aria-expanded="false" aria-controls="aiAssistantDrawer">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+                    <path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z"></path>
+                </svg>
+                <span id="aiAssistantRunningDot" class="ai-assistant-running-dot" hidden></span>
+                <span id="aiAssistantCountBadge" class="ai-assistant-count-badge" hidden>0</span>
+            </button>
+            <button class="icon-btn intake-proposals-btn" id="intakeProposalsBtn" type="button"
+                aria-label="AI Intake Proposals" title="AI Intake Proposals — review proposed deliverables &amp; projects before saving"
+                aria-haspopup="dialog" aria-controls="intakeProposalsDlg">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline>
+                    <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path>
+                </svg>
+                <span id="intakeProposalsBadge" class="intake-proposals-badge" hidden>0</span>
             </button>
             <button class="icon-btn" id="scratchpadBtn" aria-label="Scratchpad" title="Scratchpad — unsorted notes">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -352,6 +373,7 @@
                     <button type="button" class="btn ghost tiny" id="projectsClearSearch" hidden>Clear search</button>
                 </p>
                 <div class="projects-card-view" id="projectsCardView" hidden></div>
+                <div class="projects-list-split" id="projectsListSplit">
                 <table class="table projects-table">
                     <thead>
                         <tr class="reg-head">
@@ -366,6 +388,8 @@
                     </thead>
                     <tbody id="tbody"></tbody>
                 </table>
+                <aside class="projects-row-detail" id="projectsRowDetail" aria-label="Selected deliverable" hidden></aside>
+                </div>
                 <nav id="projectsPagination" class="projects-pagination" aria-label="Projects list pagination" hidden>
                     <div id="projectsPaginationSummary" class="projects-pagination-summary" aria-live="polite">
                         0 deliverables
@@ -476,56 +500,64 @@
                     </div>
                 </div>
 
+                <!-- Names what a tool card will run on: the command line's selection, or nothing (pick files). -->
+                <div id="toolsRunsOn" class="tools-runs-on" role="status" aria-live="polite">
+                    <span class="tools-runs-on__label">Runs on</span>
+                    <div class="tools-runs-on__target">
+                        <div class="tools-runs-on__name" id="toolsRunsOnName">No project selected</div>
+                        <div class="tools-runs-on__detail" id="toolsRunsOnDetail">Tools will ask you to choose drawing files.</div>
+                    </div>
+                    <div class="tools-runs-on__actions">
+                        <button type="button" class="btn btn-secondary" id="toolsRunsOnChange">Choose project</button>
+                        <button type="button" class="btn btn-ghost" id="toolsRunsOnClear" hidden>Clear</button>
+                    </div>
+                </div>
+
                 <div class="tools-section">
                     <div class="tools-section-header">
-                        <h4 class="tools-section-title">General</h4>
+                        <h4 class="tools-section-title">Prepare</h4>
                     </div>
 <div class="tools-grid">
-                        <!-- Card 1: Publish DWGs -->
-                        <div id="toolPublishDwgs" class="tool-card" role="button" tabindex="0">
-                            <button type="button" class="tool-card-settings" data-settings-target="publishSettingsDlg"
-                                aria-label="Publish settings" title="Settings">⚙️</button>
+                        <!-- Archive: back up the drawings before changing them -->
+                        <div id="toolBackupDrawings" class="tool-card" role="button" tabindex="0">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <polyline points="6 9 6 2 18 2 18 9"></polyline>
-                                        <path
-                                            d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2">
-                                        </path>
-                                        <rect x="6" y="14" width="12" height="8"></rect>
+                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                        <polyline points="7 10 12 15 17 10"></polyline>
+                                        <line x1="12" y1="15" x2="12" y2="3"></line>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">Publish</div>
+                                <div class="tool-card-header">Archive</div>
                                 <div class="tool-card-body">
-                                    Select the DWG files to plot their layouts and combine the PDFs. Check Publish settings
-                                    before starting. Follow progress in the activity tray, then open the combined PDF
-                                    or choose its project PDF destination from the finished activity.
+                                    Back up your configured discipline folders and Xrefs before you change the drawings
+                                    for a deliverable. Copies them into Archive\current-datetime inside the selected
+                                    project. Confirm the project folder before starting, then use the finished activity
+                                    to open the archive.
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- Card 2: Freeze/Thaw Layers -->
-                        <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
-                            <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
-                                aria-label="Freeze / Thaw settings" title="Settings">⚙️</button>
+                        <!-- Card 4: Clean XREFs -->
+                        <div id="toolCleanXrefs" class="tool-card" role="button" tabindex="0">
+                            <button type="button" class="tool-card-settings" data-settings-target="cleanSettingsDlg"
+                                aria-label="New Backgrounds settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <line x1="2" x2="22" y1="12" y2="12"></line>
-                                        <line x1="12" x2="12" y1="2" y2="22"></line>
-                                        <path d="m20 16-4-4 4-4"></path>
-                                        <path d="m4 8 4 4-4 4"></path>
-                                        <path d="m16 4-4 4-4-4"></path>
-                                        <path d="m8 20 4-4 4 4"></path>
+                                        <path
+                                            d="m20.2 4.6-2.5-2.5a2 2 0 0 0-2.8 0l-5.6 5.6-5.8-1.5a1.2 1.2 0 0 0-1.2 2l5.5 5.5-5.9 5.9-1.2.3 2 2 .3-1.2 5.9-5.9 5.5 5.5a1.2 1.2 0 0 0 2-1.2l-1.5-5.8 5.6-5.6a2 2 0 0 0 0-2.81Z">
+                                        </path>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">Freeze / Thaw</div>
+                                <div class="tool-card-header">New Backgrounds</div>
                                 <div class="tool-card-body">
-                                    Select DWG files to scan their layers, then choose which layers to freeze or thaw.
-                                    Review the selections before applying: this saves changes to the selected drawings.
-                                    Use the gear button for tool defaults and the activity tray for progress.
+                                    Scans your discipline's DWGs for active XREFs, inspects newer Arch subfolders and
+                                    ZIPs using Google gemini-decision-1, and lays out every proposed replacement and
+                                    assumption for your review before archiving existing XREFs and cleaning (bind/explode,
+                                    strip paths, SetByLayer, purge &amp; audit).
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
@@ -551,25 +583,60 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- Card 4: Clean XREFs -->
-                        <div id="toolCleanXrefs" class="tool-card" role="button" tabindex="0">
-                            <button type="button" class="tool-card-settings" data-settings-target="cleanSettingsDlg"
-                                aria-label="New Backgrounds settings" title="Settings">⚙️</button>
+                    </div>
+                </div>
+
+                <div class="tools-section">
+                    <div class="tools-section-header">
+                        <h4 class="tools-section-title">Issue</h4>
+                    </div>
+                    <div class="tools-grid">
+                        <!-- Card 2: Freeze/Thaw Layers -->
+                        <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
+                            <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
+                                aria-label="Freeze / Thaw settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path
-                                            d="m20.2 4.6-2.5-2.5a2 2 0 0 0-2.8 0l-5.6 5.6-5.8-1.5a1.2 1.2 0 0 0-1.2 2l5.5 5.5-5.9 5.9-1.2.3 2 2 .3-1.2 5.9-5.9 5.5 5.5a1.2 1.2 0 0 0 2-1.2l-1.5-5.8 5.6-5.6a2 2 0 0 0 0-2.81Z">
-                                        </path>
+                                        <line x1="2" x2="22" y1="12" y2="12"></line>
+                                        <line x1="12" x2="12" y1="2" y2="22"></line>
+                                        <path d="m20 16-4-4 4-4"></path>
+                                        <path d="m4 8 4 4-4 4"></path>
+                                        <path d="m16 4-4 4-4-4"></path>
+                                        <path d="m8 20 4-4 4 4"></path>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">New Backgrounds</div>
+                                <div class="tool-card-header">Freeze / Thaw</div>
                                 <div class="tool-card-body">
-                                    Finds the newest Arch drawings (loose or zipped) for the XREFs your discipline's DWGs
-                                    use, archives the current Xrefs and replaces them. Strips saved XREF paths, sets
-                                    colors "by layer", purges & audits. Check the selected project, active discipline,
-                                    and cleanup settings before starting; follow progress in the activity tray.
+                                    Freeze stamps, deltas or other layers before issuing a plan check or permit set.
+                                    Select DWG files to scan their layers, then choose which layers to freeze or thaw.
+                                    Review the selections before applying: this saves changes to the selected drawings.
+                                    Use the gear button for tool defaults and the activity tray for progress.
+                                </div>
+                            </div>
+                            <div class="tool-card-status"></div>
+                        </div>
+                        <!-- Card 1: Publish DWGs -->
+                        <div id="toolPublishDwgs" class="tool-card" role="button" tabindex="0">
+                            <button type="button" class="tool-card-settings" data-settings-target="publishSettingsDlg"
+                                aria-label="Publish settings" title="Settings">⚙️</button>
+                            <div class="tool-card-content">
+                                <div class="tool-icon">
+                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="6 9 6 2 18 2 18 9"></polyline>
+                                        <path
+                                            d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2">
+                                        </path>
+                                        <rect x="6" y="14" width="12" height="8"></rect>
+                                    </svg>
+                                </div>
+                                <div class="tool-card-header">Publish</div>
+                                <div class="tool-card-body">
+                                    Select the DWG files to plot their layouts and combine the PDFs. Check Publish settings
+                                    before starting. Follow progress in the activity tray, then open the combined PDF
+                                    or choose its project PDF destination from the finished activity.
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
@@ -581,34 +648,6 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- Card 5: Archive -->
-                        <div id="toolBackupDrawings" class="tool-card" role="button" tabindex="0">
-                            <div class="tool-card-content">
-                                <div class="tool-icon">
-                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                        <polyline points="7 10 12 15 17 10"></polyline>
-                                        <line x1="12" y1="15" x2="12" y2="3"></line>
-                                    </svg>
-                                </div>
-                                <div class="tool-card-header">Archive</div>
-                                <div class="tool-card-body">
-                                    Archive your configured discipline folders and Xrefs into
-                                    Archive\current-datetime inside the selected project. Confirm the project folder
-                                    before starting, then use the finished activity to open the archive.
-                                </div>
-                            </div>
-                            <div class="tool-card-status"></div>
-                        </div>
-                    </div>
-                </div>
-
-                <div class="tools-section">
-                    <div class="tools-section-header">
-                        <h4 class="tools-section-title">Templates</h4>
-                    </div>
-                    <div class="tools-grid">
                         <div id="toolCreateNarrativeTemplate" class="tool-card" role="button" tabindex="0">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -832,13 +871,34 @@
                 </div>
             </section>
         </div>
+        <!-- Tab Panel for Guided Design Copilot -->
+        <div id="guided-panel" class="tab-panel" hidden>
+            <div id="guidedCopilotRoot"></div>
+        </div>
         <!-- Tab Panel for Timesheets -->
         <div id="timesheets-panel" class="tab-panel" hidden>
             <section class="panel stack">
-                <div class="modern-page-heading">
-                    <span class="modern-eyebrow">Workspace</span>
-                    <h1>Timesheets</h1>
+                <div class="timesheet-page-header">
+                    <div class="modern-page-heading">
+                        <span class="modern-eyebrow">Workspace</span>
+                        <h1>Timesheets</h1>
+                    </div>
+                    <div class="timesheet-subtabs" role="tablist" aria-label="Timesheet views">
+                        <button type="button" class="timesheet-subtab-btn active" id="timesheetTabWeekly"
+                            role="tab" aria-selected="true" aria-controls="timesheetWeeklyView"
+                            data-timesheet-view="weekly">
+                            Weekly Workload
+                        </button>
+                        <button type="button" class="timesheet-subtab-btn" id="timesheetTabBank"
+                            role="tab" aria-selected="false" aria-controls="timesheetBankView"
+                            data-timesheet-view="bank">
+                            <span>Workload Bank</span>
+                            <span id="timesheetBankTabBadge" class="timesheet-bank-badge" hidden>0.0 hrs</span>
+                        </button>
+                    </div>
                 </div>
+                <div id="timesheetWeeklyView" class="timesheet-subpanel stack" role="tabpanel"
+                    aria-labelledby="timesheetTabWeekly">
                 <div class="panel-toolbar">
                     <div class="timesheets-week-selector">
                         <button class="btn tiny" id="prevWeekBtn" aria-label="Previous week">
@@ -929,6 +989,9 @@
                     <button class="btn" id="addManualTimesheetEntryBtn">
                         + Add Manual Entry
                     </button>
+                    <button class="btn timesheet-bank-cashout-trigger" id="openCashOutFromWeeklyBtn" type="button" hidden>
+                        Cash Out from Bank (<span id="weeklyBankAvailableLabel">0.0</span> hrs)
+                    </button>
                 </div>
 
                 <div id="timesheetEmptyState" class="timesheet-empty" style="display: none;">
@@ -949,7 +1012,7 @@
                     <div class="expense-sheet-header">
                         <div>
                             <h4 class="section-title">Project Expense Sheet</h4>
-                            <p class="tiny muted">Track project and custom client expenses for this week</p>
+                            <p class="tiny muted">Add a project, then drag receipt photos onto it. Dates fill in from the photos.</p>
                         </div>
                         <div class="expense-sheet-add-section">
                             <button class="btn" id="addExpenseProjectBtn">
@@ -968,7 +1031,7 @@
                     <div id="expenseSheetEmptyState" class="expense-sheet-empty">
                         <div class="empty-icon">💰</div>
                         <h3>No expenses recorded</h3>
-                        <p>Add expenses for timesheet projects or custom client meetings.</p>
+                        <p>Choose <strong>+ Add Project Expense</strong> (or a custom one), then drag your receipt photos onto it.</p>
                     </div>
 
                     <div class="expense-sheet-totals-bar" id="expenseTotalsBar" style="display: none;">
@@ -989,6 +1052,94 @@
                             <span class="total-label">Grand Total:</span>
                             <span class="total-value" id="expenseGrandTotal">$0.00</span>
                         </div>
+                    </div>
+                </div>
+                </div>
+
+                <!-- Workload Bank Sub-Panel -->
+                <div id="timesheetBankView" class="timesheet-subpanel stack" role="tabpanel"
+                    aria-labelledby="timesheetTabBank" hidden>
+                    <div class="timesheet-bank-toolbar">
+                        <div class="timesheet-bank-filters" role="group" aria-label="Filter banked hours">
+                            <button type="button" class="timesheet-bank-filter-btn active" id="bankFilterAvailableBtn"
+                                data-bank-filter="available" aria-pressed="true">
+                                Available <span class="bank-filter-count" id="bankFilterAvailableCount">0</span>
+                            </button>
+                            <button type="button" class="timesheet-bank-filter-btn" id="bankFilterCashedBtn"
+                                data-bank-filter="cashed" aria-pressed="false">
+                                Cashed Out <span class="bank-filter-count" id="bankFilterCashedCount">0</span>
+                            </button>
+                            <button type="button" class="timesheet-bank-filter-btn" id="bankFilterAllBtn"
+                                data-bank-filter="all" aria-pressed="false">
+                                All <span class="bank-filter-count" id="bankFilterAllCount">0</span>
+                            </button>
+                        </div>
+                        <div class="toolbar-actions timesheet-toolbar-actions">
+                            <div class="timesheet-weekly-total timesheet-bank-total" aria-live="polite">
+                                <span class="weekly-total-label">Available Bank</span>
+                                <span class="weekly-total-hours" id="bankAvailableHours">0.0</span>
+                                <span class="weekly-total-unit">hrs</span>
+                            </div>
+                            <div class="timesheet-bank-summary-chip" aria-live="polite">
+                                <span class="bank-summary-label">Cashed Out</span>
+                                <span class="bank-summary-value" id="bankCashedOutHours">0.0</span>
+                                <span class="bank-summary-unit">hrs</span>
+                            </div>
+                            <button class="icon-btn" id="timesheetBankHelpBtn" type="button" aria-label="Timesheets help"
+                                title="Timesheets help"><svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                    stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                                </svg></button>
+                        </div>
+                    </div>
+
+                    <p class="tiny muted timesheet-bank-intro">
+                        Save hours worked outside your regular week (such as weekends) and cash them out onto a future week's timesheet whenever you're ready.
+                    </p>
+
+                    <div class="timesheet-grid-container timesheet-bank-grid-container">
+                        <table class="timesheet-table timesheet-bank-table">
+                            <thead>
+                                <tr>
+                                    <th class="ts-bank-date-col">DATE WORKED</th>
+                                    <th class="ts-project-col">PROJECT #</th>
+                                    <th class="ts-task-col">TASK #</th>
+                                    <th class="ts-name-col">PROJECT NAME</th>
+                                    <th class="ts-func-col">FUNC</th>
+                                    <th class="ts-pm-col">PM</th>
+                                    <th class="ts-desc-col">SERVICE DESCRIPTION</th>
+                                    <th class="ts-bank-hours-col">BANKED</th>
+                                    <th class="ts-bank-avail-col">AVAILABLE</th>
+                                    <th class="ts-bank-actions-col">ACTIONS</th>
+                                </tr>
+                            </thead>
+                            <tbody id="timesheetBankBody"></tbody>
+                            <tfoot>
+                                <tr class="totals-row">
+                                    <td colspan="7" class="totals-label">Visible Totals</td>
+                                    <td id="bankTotalBanked">0.0</td>
+                                    <td id="bankTotalAvailable">0.0</td>
+                                    <td></td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    </div>
+
+                    <div class="timesheet-add-section">
+                        <button class="btn" id="addBankProjectEntryBtn" type="button">
+                            + Add Project to Bank
+                        </button>
+                        <button class="btn" id="addManualBankEntryBtn" type="button">
+                            + Add Manual Bank Entry
+                        </button>
+                    </div>
+
+                    <div id="timesheetBankEmptyState" class="timesheet-empty" style="display: none;">
+                        <div class="empty-icon">🏦</div>
+                        <h3 id="timesheetBankEmptyTitle">No banked workload hours</h3>
+                        <p id="timesheetBankEmptyMessage">Click "+ Add Project to Bank" to save weekend or extra project hours, or use the bank icon on any weekly timesheet row.</p>
                     </div>
                 </div>
             </section>
@@ -1099,6 +1250,8 @@
                 </div>
             </details>
         </header>
+        <!-- Project pages only: the project's number, folder, tools and open deliverables. -->
+        <section class="page-project-strip" id="pageProjectStrip" hidden aria-label="Project summary"></section>
         <div class="page-view-scroll">
             <div class="page-view-body">
                 <div class="page-view-inner">
@@ -1182,6 +1335,91 @@
             <div id="timesheetProjectList" class="timesheet-project-list"></div>
             <div id="timesheetProjectResultsStatus" class="tiny muted" role="status"></div>
             <button id="timesheetProjectMore" class="btn ghost" type="button" hidden>Show more projects</button>
+        </div>
+    </dialog>
+    <!-- Cash Out Banked Hours Dialog -->
+    <dialog id="cashOutBankDlg" aria-labelledby="cashOutBankTitle">
+        <div class="modal-header">
+            <div class="title" id="cashOutBankTitle">Cash Out Banked Hours</div>
+            <div class="inline">
+                <button class="btn ghost" type="button" data-close-dialog="cashOutBankDlg">Cancel</button>
+                <button class="btn btn-primary" type="button" id="btnConfirmCashOutBank">Cash Out Hours</button>
+            </div>
+        </div>
+        <div class="modal-body stack">
+            <div id="cashOutBankEntryPickerWrap" class="stack-xs" hidden>
+                <label class="label" for="cashOutBankEntrySelect">Banked Entry</label>
+                <select id="cashOutBankEntrySelect"></select>
+            </div>
+            <div id="cashOutBankSummary" class="bank-dialog-summary"></div>
+            <div class="stack-xs">
+                <label class="label">Target Timesheet Week</label>
+                <div class="bank-week-picker-row">
+                    <button class="btn tiny" type="button" id="cashOutPrevWeekBtn" aria-label="Previous week">&lsaquo;</button>
+                    <span class="week-display" id="cashOutWeekDisplay">Week</span>
+                    <button class="btn tiny" type="button" id="cashOutNextWeekBtn" aria-label="Next week">&rsaquo;</button>
+                    <button class="btn tiny" type="button" id="cashOutCurrentWeekBtn">This Week</button>
+                    <button class="btn tiny" type="button" id="cashOutViewingWeekBtn">Viewing Week</button>
+                </div>
+            </div>
+            <div class="stack-xs">
+                <label class="label">Target Day</label>
+                <div id="cashOutDayGrid" class="bank-day-picker-grid" role="radiogroup" aria-label="Target day"></div>
+            </div>
+            <div class="modal-grid">
+                <div class="col-6">
+                    <label class="label" for="cashOutHoursInput">Hours to Cash Out</label>
+                    <input id="cashOutHoursInput" type="number" min="0.1" step="0.1" inputmode="decimal" placeholder="0.0" />
+                </div>
+                <div class="col-6 bank-quick-fill-col">
+                    <label class="label">Quick Fill</label>
+                    <div class="inline bank-quick-fill-actions">
+                        <button class="btn tiny" type="button" id="cashOutFillAllBtn">All Available</button>
+                        <button class="btn tiny" type="button" id="cashOutFillTo8Btn">Fill Day to 8h</button>
+                    </div>
+                </div>
+            </div>
+            <label class="bank-checkbox-row">
+                <input type="checkbox" id="cashOutMergeExistingChk" checked />
+                <span>Merge into existing row for this project if present in target week</span>
+            </label>
+            <label class="bank-checkbox-row">
+                <input type="checkbox" id="cashOutSwitchToWeekChk" />
+                <span>Switch to Weekly Workload on target week after cashing out</span>
+            </label>
+            <div id="cashOutBankError" class="bank-dialog-error" role="alert" hidden></div>
+        </div>
+    </dialog>
+    <!-- Bank Hours from Weekly Timesheet Dialog -->
+    <dialog id="bankFromWeeklyDlg" aria-labelledby="bankFromWeeklyTitle">
+        <div class="modal-header">
+            <div class="title" id="bankFromWeeklyTitle">Save Hours to Workload Bank</div>
+            <div class="inline">
+                <button class="btn ghost" type="button" data-close-dialog="bankFromWeeklyDlg">Cancel</button>
+                <button class="btn btn-primary" type="button" id="btnConfirmBankFromWeekly">Save to Bank</button>
+            </div>
+        </div>
+        <div class="modal-body stack">
+            <div id="bankFromWeeklySummary" class="bank-dialog-summary"></div>
+            <div id="bankFromWeeklyDaysSection" class="stack-xs">
+                <label class="label">Select logged days to bank</label>
+                <div id="bankFromWeeklyDaysList" class="bank-weekly-days-list"></div>
+            </div>
+            <div id="bankFromWeeklyManualSection" class="modal-grid" hidden>
+                <div class="col-6">
+                    <label class="label" for="bankFromWeeklyManualDate">Date Worked</label>
+                    <input id="bankFromWeeklyManualDate" type="date" />
+                </div>
+                <div class="col-6">
+                    <label class="label" for="bankFromWeeklyManualHours">Hours to Bank</label>
+                    <input id="bankFromWeeklyManualHours" type="number" min="0.1" step="0.1" inputmode="decimal" placeholder="0.0" />
+                </div>
+            </div>
+            <label class="bank-checkbox-row" id="bankFromWeeklyDeductWrap">
+                <input type="checkbox" id="bankFromWeeklyDeductChk" checked />
+                <span>Deduct banked hours from this week's timesheet</span>
+            </label>
+            <div id="bankFromWeeklyError" class="bank-dialog-error" role="alert" hidden></div>
         </div>
     </dialog>
     <!-- Expense Project Selection Dialog -->
@@ -2639,10 +2877,17 @@
                         <li>Choose <strong>+ Add Project Entry</strong> and search by project number, name, or nickname. Use <strong>+ Add Manual Entry</strong> for other work.</li>
                         <li>Complete the entry details and edit the daily hour cells. Row, daily, and weekly totals update automatically.</li>
                     </ol>
+                    <h3>Workload Bank</h3>
+                    <ul>
+                        <li>Switch between <strong>Weekly Workload</strong> and <strong>Workload Bank</strong> using the tabs at the top of Timesheets.</li>
+                        <li>Save weekend or extra project hours directly in <strong>Workload Bank</strong> with <strong>+ Add Project to Bank</strong>, or move logged hours from a weekly row using its bank button.</li>
+                        <li>Choose <strong>Cash Out</strong> on any banked entry (or <strong>Cash Out from Bank</strong> on the weekly view) to apply some or all banked hours to a future week and day, with an option to undo a cash-out if needed.</li>
+                    </ul>
                     <h3>Expenses and receipts</h3>
                     <ul>
                         <li>Choose <strong>+ Add Project Expense</strong> or <strong>+ Add Custom Expense</strong>, then add expense entries.</li>
-                        <li>Attach a receipt and select its thumbnail to view it beside the expense fields.</li>
+                        <li>Drag receipt photos (or PDFs) onto a project. Each one becomes its own line with the date read from the photo; type the description and amount. Dates taken from the file instead of the photo are highlighted so you can check them.</li>
+                        <li>Select a receipt thumbnail to view it full size beside the expense fields.</li>
                         <li>Select an existing entry to correct it. Use <strong>Add Entry</strong> or <strong>Save Changes</strong> to save; <strong>Close</strong> discards unsaved expense edits.</li>
                         <li>Use <strong>Save &amp; Next Receipt</strong> when working through multiple receipts.</li>
                     </ul>
@@ -3830,6 +4075,75 @@
         </div>
         <p class="activity-history-footnote">Keeps your last 200 finished activities on this computer.</p>
     </dialog>
+    <dialog id="intakeProposalsDlg" class="intake-proposals-dialog" aria-labelledby="intakeProposalsTitle">
+        <div class="intake-dialog-header">
+            <div class="intake-dialog-title-wrap">
+                <div class="title" id="intakeProposalsTitle">AI Intake Proposals</div>
+                <span id="intakePendingPill" class="intake-pending-pill is-empty">0 pending</span>
+            </div>
+            <div class="intake-dialog-header-actions">
+                <button type="button" class="btn ghost tiny" id="intakeRefreshBtn" title="Check intake_queue folder for new AI proposals">Refresh</button>
+                <button type="button" class="btn ghost tiny" id="intakeCopyPromptBtn" title="Copy an AI prompt &amp; JSON schema to paste into an Outlook-connected AI">Copy AI Prompt</button>
+                <button type="button" class="btn tiny" id="intakeToggleImportBtn" aria-expanded="false" aria-controls="intakeImportDrawer">Paste / Import JSON</button>
+                <button type="button" class="btn ghost tiny" id="intakeOpenQueueBtn" title="Open the local intake_queue drop folder">Queue Folder</button>
+                <button type="button" class="btn ghost" data-close-dialog="intakeProposalsDlg">Close</button>
+            </div>
+        </div>
+        <div id="intakeImportDrawer" class="intake-import-drawer" hidden>
+            <div class="intake-import-header">
+                <h3>Import proposals from an AI model</h3>
+                <div class="intake-queue-path-row">
+                    <span>Drop folder:</span>
+                    <code id="intakeQueueDirLabel" class="intake-queue-path-code">Documents\ProjectManagementApp\intake_queue</code>
+                    <button type="button" class="btn ghost tiny" id="intakeCopyQueuePathBtn">Copy Path</button>
+                </div>
+            </div>
+            <textarea id="intakeJsonInput" class="intake-import-textarea" spellcheck="false"
+                placeholder='Paste JSON (or a ```json``` block) from your Outlook-connected AI model here...'
+                aria-label="Paste AI proposal JSON"></textarea>
+            <div class="intake-import-actions">
+                <div class="intake-import-actions-left">
+                    <button type="button" class="btn btn-primary tiny" id="intakeImportPasteBtn">Add to Review Queue</button>
+                    <button type="button" class="btn tiny" id="intakeImportFileBtn">Import .json File…</button>
+                </div>
+                <div class="intake-import-actions-right">
+                    <label class="intake-prompt-toggle">
+                        <input type="checkbox" id="intakePromptIncludeProjects" checked />
+                        <span>Include active projects in copied AI prompt</span>
+                    </label>
+                </div>
+            </div>
+        </div>
+        <div class="intake-subbar">
+            <div class="intake-filter-tabs" role="tablist" aria-label="Proposal status filter">
+                <button type="button" class="intake-filter-tab is-active" data-intake-tab="pending" role="tab" aria-selected="true">Pending (0)</button>
+                <button type="button" class="intake-filter-tab" data-intake-tab="approved" role="tab" aria-selected="false">Approved (0)</button>
+                <button type="button" class="intake-filter-tab" data-intake-tab="dismissed" role="tab" aria-selected="false">Dismissed (0)</button>
+            </div>
+            <div class="intake-bulk-actions">
+                <button type="button" class="btn btn-primary tiny" id="intakeApproveAllBtn" hidden>Confirm All Ready</button>
+                <button type="button" class="btn ghost tiny" id="intakeDismissAllBtn" hidden>Dismiss All</button>
+                <button type="button" class="btn ghost tiny" id="intakeClearReviewedBtn" hidden>Clear Reviewed</button>
+            </div>
+        </div>
+        <div id="intakeStatusBanner" class="intake-status-banner" role="status" aria-live="polite" hidden></div>
+        <div class="intake-dialog-body">
+            <div id="intakeProposalsList"></div>
+            <div id="intakeEmptyState" class="intake-empty-state" hidden>
+                <h3 id="intakeEmptyTitle">No pending proposals</h3>
+                <p id="intakeEmptyBody">Nothing is waiting for confirmation. Drop JSON files into your local <code>intake_queue</code> folder from an AI agent, or paste JSON output from an Outlook-connected AI chat.</p>
+                <div class="intake-empty-actions">
+                    <button type="button" class="btn tiny" id="intakeEmptyPasteBtn">Paste / Import JSON</button>
+                    <button type="button" class="btn ghost tiny" id="intakeEmptyCopyPromptBtn">Copy AI Prompt</button>
+                    <button type="button" class="btn ghost tiny" id="intakeEmptyOpenFolderBtn">Open Queue Folder</button>
+                </div>
+            </div>
+        </div>
+        <div class="intake-dialog-footnote">
+            <span>Nothing touches your database until you click Confirm.</span>
+            <span id="intakeFootnoteHint">Auto-checks intake_queue when the app regains focus.</span>
+        </div>
+    </dialog>
     <section id="activityTray" class="activity-tray" hidden aria-label="Activity">
         <div class="activity-tray-shell">
             <div class="activity-tray-header">
@@ -4344,14 +4658,176 @@
             <button id="psaReadyToastDismissBtn" class="btn tiny ghost" type="button" aria-label="Dismiss">&times;</button>
         </div>
     </div>
+    <!-- Local AI Assistant Slide-Over Drawer (Claude Code, Codex CLI, Antigravity CLI) -->
+    <aside id="aiAssistantDrawer" class="ai-assistant-drawer" aria-label="AI Assistant" data-layout="dock" hidden>
+        <div id="aiDrawerResizer" class="ai-drawer-resizer" role="separator" aria-orientation="vertical"
+            aria-label="Resize assistant" tabindex="0"
+            title="Drag to resize · double-click to expand or restore"></div>
+        <header class="ai-drawer-header">
+            <div class="ai-drawer-brand">
+                <div class="ai-avatar-circle" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
+                        <path d="M8 0 L9.9 6.1 L16 8 L9.9 9.9 L8 16 L6.1 9.9 L0 8 L6.1 6.1 Z"></path>
+                    </svg>
+                </div>
+                <div class="ai-drawer-title-group">
+                    <div class="ai-drawer-title">Assistant</div>
+                    <button id="aiAgentPickerBtn" class="ai-agent-picker-btn" type="button"
+                        aria-haspopup="menu" aria-controls="aiAgentMenu" title="Switch local AI agent">
+                        <span id="aiAgentStatusDot" class="ai-agent-status-dot"></span>
+                        <span id="aiAgentName">Codex CLI</span>
+                        <span id="aiAgentStatus" class="ai-agent-status-text">· ready</span>
+                        <span aria-hidden="true">▾</span>
+                    </button>
+                </div>
+            </div>
+            <div class="ai-drawer-header-actions">
+                <button id="aiHistoryBtn" class="ai-header-icon-btn" type="button"
+                    aria-label="Chat history" title="Previous chats">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                        <path d="M3 3v5h5"></path>
+                        <path d="M12 7v5l3 2"></path>
+                    </svg>
+                </button>
+                <button id="aiNewChatBtn" class="ai-header-icon-btn" type="button"
+                    aria-label="New chat" title="New chat">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                </button>
+                <button id="aiLayoutBtn" class="ai-header-icon-btn" type="button"
+                    aria-label="Layout: dock, width, pop out" title="Layout: dock, width, pop out"
+                    aria-haspopup="menu" aria-controls="aiLayoutMenu">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                        <line x1="14" y1="4" x2="14" y2="20"></line>
+                    </svg>
+                </button>
+                <button id="aiMoreBtn" class="ai-header-icon-btn" type="button"
+                    aria-label="More options" title="More options" aria-haspopup="menu" aria-controls="aiMoreMenu">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <circle cx="5" cy="12" r="2"></circle>
+                        <circle cx="12" cy="12" r="2"></circle>
+                        <circle cx="19" cy="12" r="2"></circle>
+                    </svg>
+                </button>
+                <button id="aiCloseDrawerBtn" class="ai-header-icon-btn" type="button"
+                    aria-label="Close assistant" title="Hide assistant (Ctrl+Shift+A)">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="18" y1="6" x2="6" y2="18"></line>
+                        <line x1="6" y1="6" x2="18" y2="18"></line>
+                    </svg>
+                </button>
+            </div>
+            <div id="aiAgentMenu" class="ai-popover-menu" role="menu" hidden></div>
+            <div id="aiMoreMenu" class="ai-popover-menu is-right" role="menu" hidden></div>
+            <div id="aiLayoutMenu" class="ai-popover-menu is-right" role="menu" hidden></div>
+        </header>
+
+        <div id="aiActiveChatsBar" class="ai-active-chats-bar" role="tablist" aria-label="Active chats" hidden></div>
+
+        <div class="ai-drawer-body">
+            <div id="aiEmptyState" class="ai-empty-state">
+                <div class="ai-empty-inner">
+                    <div class="ai-avatar-circle is-large" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 16 16" fill="currentColor">
+                            <path d="M8 0 L9.9 6.1 L16 8 L9.9 9.9 L8 16 L6.1 9.9 L0 8 L6.1 6.1 Z"></path>
+                        </svg>
+                    </div>
+                    <h2 id="aiEmptyGreeting" class="ai-empty-greeting">Hi there 👋</h2>
+                    <p id="aiEmptySub" class="ai-empty-sub">Ask anything across your projects.</p>
+                    <div id="aiSuggestionsList" class="ai-suggestions-list"></div>
+                </div>
+            </div>
+
+            <div id="aiChatScroll" class="ai-chat-scroll" hidden>
+                <div id="aiMessagesHost" class="ai-messages-host"></div>
+            </div>
+
+            <div id="aiHistoryView" class="ai-history-view" hidden>
+                <div class="ai-history-head">
+                    <div class="ai-history-title">Previous chats</div>
+                    <div>
+                        <button id="aiHistoryRefreshBtn" class="btn ghost tiny" type="button">Refresh</button>
+                        <button id="aiHistoryBackBtn" class="btn ghost tiny" type="button">Back</button>
+                    </div>
+                </div>
+                <input id="aiHistorySearch" class="ai-history-search" type="search"
+                    placeholder="Search past conversations…" aria-label="Search past conversations" />
+                <div id="aiHistoryList" class="ai-history-list"></div>
+            </div>
+
+            <div id="aiIntegrationsView" class="ai-integrations-view" hidden>
+                <div class="ai-history-head">
+                    <div class="ai-history-title">AI &amp; Workflow Integrations</div>
+                    <div>
+                        <button id="aiIntegrationsRefreshBtn" class="btn ghost tiny" type="button">Re-check</button>
+                        <button id="aiIntegrationsBackBtn" class="btn ghost tiny" type="button">Back</button>
+                    </div>
+                </div>
+                <p class="ai-int-intro">Activate Codex Outlook, Claude Microsoft 365, Desktop Outlook, AciesPDFEditor, and ACIES skills to automate email triage, submittal reviews, and timesheets.</p>
+                <div id="aiIntegrationsHost" class="ai-integrations-host"></div>
+            </div>
+        </div>
+
+        <footer id="aiComposerArea" class="ai-composer-area">
+            <div id="aiProjectPickerPopover" class="ai-project-picker-popover" hidden>
+                <div class="ai-project-picker-search-wrap">
+                    <input id="aiProjectPickerSearch" class="ai-project-picker-search" type="search"
+                        placeholder="Filter by project number, name, or nickname…" aria-label="Filter projects" />
+                </div>
+                <div id="aiProjectPickerList" class="ai-project-picker-list"></div>
+            </div>
+
+            <div id="aiQuickRecsBar" class="ai-quick-recs-bar" aria-label="Quick recommendations"></div>
+
+            <div id="aiContextChips" class="ai-context-chips"></div>
+
+            <div class="ai-composer-box">
+                <div id="aiPendingImages" class="ai-pending-images" hidden></div>
+                <div class="ai-composer-row">
+                    <textarea id="aiChatInput" class="ai-chat-input" rows="1"
+                        placeholder="Ask anything across all your projects…" aria-label="Message AI assistant"></textarea>
+                    <button id="aiAttachImageBtn" class="ai-attach-btn" type="button"
+                        title="Attach files: emails, PDFs, Office docs, images (or drop / paste them here)" aria-label="Attach files">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
+                        </svg>
+                    </button>
+                    <button id="aiSendBtn" class="ai-send-btn" type="button" disabled title="Send (Enter)" aria-label="Send message">
+                        <svg id="aiSendIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <line x1="12" y1="19" x2="12" y2="5"></line>
+                            <polyline points="5 12 12 5 19 12"></polyline>
+                        </svg>
+                        <svg id="aiStopIcon" width="10" height="10" viewBox="0 0 12 12" fill="currentColor" hidden aria-hidden="true">
+                            <rect x="1.5" y="1.5" width="9" height="9" rx="1.5"></rect>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <div class="ai-composer-hint">
+                <span>Enter to send · Shift+Enter for newline · Drop or paste emails, PDFs, images</span>
+                <span>Ctrl+Shift+A</span>
+            </div>
+        </footer>
+    </aside>
     <div id="updateCheckIndicator" class="corner-status" hidden>Checking for updates...</div>
-    <script src="project-pages-editor/dist/project-pages-editor.js?v=20261019-outlook-email-drop"></script>
-    <script src="script.js?v=20261118-timesheet-project-picker"></script>
-    <script src="industry-projects.js?v=20261112-project-filters"></script>
-    <script src="industry-shell.js?v=20261112-header-actions"></script>
-    <script src="symbol_counter_ui.js?v=20260818-delete-actions"></script>
-    <script src="panel_schedule_export_ui.js?v=20261009-initial"></script>
-    <script src="panel_schedule_ai_ui.js?v=20261118-hydrogen-v10"></script>
+    <!-- Heavy feature bundles (project-pages-editor, symbol_counter, panel_schedule_export, panel_schedule_ai)
+         load on demand via script.js the first time the user opens them. -->
+    <script src="script.js?v=20261207-ux-pass5"></script>
+    <script src="industry-projects.js?v=20261207-ux-pass5"></script>
+    <script src="industry-shell.js?v=20261207-ux-pass5"></script>
+    <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>
+    <script src="ai_assistant_ui.js?v=20261208-attach"></script>
+    <script src="guided_copilot_ui.js?v=20261208-v1"></script>
 </body>
 
 </html>

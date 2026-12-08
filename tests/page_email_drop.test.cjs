@@ -17,7 +17,7 @@ function harness(captured, options = {}) {
       return options.result || {};
     },
     saveActiveOutlookSelectionRef: async () => { selections++; return { raw: 'saved.msg' }; },
-    confirm: () => { confirmations++; return options.confirm === true; },
+    confirmAction: async () => { confirmations++; return options.confirm === true; },
   };
   vm.createContext(context);
   vm.runInContext(script.slice(script.indexOf('const OUTLOOK_DROP_TYPE_PREFIXES ='),

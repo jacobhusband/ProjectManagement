@@ -712,6 +712,8 @@ body.psa-modal-open {
   border: 1px solid var(--glass-border);
   border-radius: 9px;
   cursor: grab;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
   transition: opacity 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
 }
 

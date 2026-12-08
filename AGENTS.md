@@ -1,8 +1,60 @@
 # Adding deliverables to ACIES Project Management
 
-When the user asks to add a deliverable, update the app's project data; this is an operational data task, not a request to change application code.
+When the user asks to review emails and propose potential new projects, deliverables, or deliverable updates, stage them in the app's **AI Intake Proposals** queue so the user can review and confirm each addition in the UI before it is written to `tasks.json`.
 
-## Locate the project and source
+Only edit `tasks.json` directly when the user explicitly asks to bypass the review queue and write immediately to the database.
+
+## Preferred workflow: Stage proposals for UI confirmation
+
+- **Read active projects (read-only)** from `%USERPROFILE%\Documents\ProjectManagementApp\tasks.json` to match existing project `id`, `name`, `path`, and existing deliverable names.
+- **Write a new JSON file** (for example `YYYY-MM-DD-outlook-intake.json`) into `%USERPROFILE%\Documents\ProjectManagementApp\intake_queue\`.
+  - This is safe while the desktop app is running — the app auto-detects dropped `.json` files in `intake_queue/`, moves processed files to `intake_queue/processed/`, lights up the header **AI Intake Proposals** inbox badge, and only writes to `tasks.json` after the user clicks **Confirm** in the Review dialog.
+  - If the AI model does not have local filesystem access (e.g., web chat), return the exact JSON block below so the user can paste it into **AI Intake Proposals → Paste / Import JSON**.
+- **Supported proposal types**:
+  - `"new_deliverable"` — add a deliverable to an existing project
+  - `"new_project"` — create a new project (with optional initial deliverable(s))
+  - `"update_deliverable"` — append notes/tasks or update due date/status on an existing deliverable
+- **Proposal JSON schema**:
+  ```json
+  {
+    "proposals": [
+      {
+        "type": "new_deliverable",
+        "confidence": "high",
+        "summary": "Brief rationale explaining why this email creates or updates work",
+        "project": {
+          "id": "251406",
+          "name": "BofA - Peppertree Plaza",
+          "nick": "",
+          "path": ""
+        },
+        "targetDeliverableName": "",
+        "deliverable": {
+          "name": "Record Documents",
+          "due": "",
+          "status": "In progress",
+          "notes": "Source context from the email.",
+          "tasks": []
+        },
+        "email": {
+          "subject": "RE: 251406 Record Documents",
+          "sender": "Joseph Omole <jomole@example.com>",
+          "receivedAt": "2026-11-11",
+          "url": "https://outlook.office.com/mail/id/...",
+          "excerpt": "Short relevant quote from the email"
+        }
+      }
+    ]
+  }
+  ```
+- **Email & date rules**:
+  - Use the Outlook Email connector to gather subject, sender, received date, Outlook web URL, and relevant quote.
+  - Distinguish an expected request date from a delivery deadline. Leave `due` as `""` when no deadline is stated. Use `MM/DD/YYYY` when a deadline is stated. Do not invent scope or promise a delivery date.
+  - Use `"In progress"` for new inbox deliverables, including initial deliverables on new projects. Leave `status` as `""` on `"update_deliverable"` unless the email changes the status. Allowed values are `"In progress"`, `"Waiting"`, `"Pending Review"`, `"On hold"`, `"Complete"`, `"Completed (by others)"`, and `"Delivered"`.
+
+## Direct edit fallback: Locate the project and source
+
+When the user explicitly asks to add a deliverable directly to `tasks.json` without using the staging queue:
 
 - On this Windows installation, the active project list is `%USERPROFILE%\Documents\ProjectManagementApp\tasks.json`. Confirm against `main.py:get_app_data_dir` and `TASKS_FILE` if the app changes. Do not substitute the redirected OneDrive Documents folder returned by the Windows known-folder API.
 - The file contains a JSON array of projects. Match the intended project by its `id`, `name`, and, when useful, `path`. Add to that project's `deliverables` array. Check for an existing matching deliverable before creating one.

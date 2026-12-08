@@ -620,19 +620,33 @@ def _read_sheets_with_excel(path: str) -> List[Dict[str, Any]]:
 def _read_sheets_with_openpyxl(path: str) -> List[Dict[str, Any]]:
     import openpyxl
 
-    formula_book = openpyxl.load_workbook(path, data_only=False)
-    data_book = openpyxl.load_workbook(path, data_only=True)
+    formula_book = openpyxl.load_workbook(path, data_only=False, read_only=True)
+    data_book = openpyxl.load_workbook(path, data_only=True, read_only=True)
     sheets: List[Dict[str, Any]] = []
     try:
         for name in formula_book.sheetnames:
             formula_ws, data_ws = formula_book[name], data_book[name]
             rows = min(MAX_READ_ROWS, int(formula_ws.max_row or 1))
             columns = min(MAX_READ_COLUMNS, int(formula_ws.max_column or 1))
+
+            def _matrix(sheet) -> List[List[Any]]:
+                result: List[List[Any]] = []
+                for row_vals in sheet.iter_rows(
+                    min_row=1, max_row=rows, min_col=1, max_col=columns, values_only=True
+                ):
+                    row_list = list(row_vals)
+                    if len(row_list) < columns:
+                        row_list.extend([None] * (columns - len(row_list)))
+                    result.append(row_list[:columns])
+                while len(result) < rows:
+                    result.append([None] * columns)
+                return result
+
             sheets.append({
                 "name": name,
                 "visible": formula_ws.sheet_state == "visible",
-                "values": [[data_ws.cell(r, c).value for c in range(1, columns + 1)] for r in range(1, rows + 1)],
-                "formulas": [[formula_ws.cell(r, c).value for c in range(1, columns + 1)] for r in range(1, rows + 1)],
+                "values": _matrix(data_ws),
+                "formulas": _matrix(formula_ws),
             })
     finally:
         formula_book.close()

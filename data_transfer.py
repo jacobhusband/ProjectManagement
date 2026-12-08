@@ -108,18 +108,34 @@ def export_archive(destination, targets, directory_names, app_version="", source
                     snapshot = Path(scratch) / name
                     _snapshot_database(path, snapshot)
                     path = snapshot
-                data = path.read_bytes()
                 if name in JSON_TYPES:
+                    data = path.read_bytes()
                     value = _validate_json(name, data)
                     if name == "settings.json" and redact:
                         for key in PRIVATE_SETTINGS:
                             value.pop(key, None)
                         data = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
-                total += len(data)
-                if len(entries) >= MAX_FILES or total > MAX_BYTES:
-                    raise ValueError("The transfer exceeds the supported size.")
-                entries[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
-                archive.writestr(name, data)
+                    size = len(data)
+                    total += size
+                    if len(entries) >= MAX_FILES or total > MAX_BYTES:
+                        raise ValueError("The transfer exceeds the supported size.")
+                    entries[name] = {"size": size, "sha256": hashlib.sha256(data).hexdigest()}
+                    archive.writestr(name, data)
+                else:
+                    digest = hashlib.sha256()
+                    size = 0
+                    with open(path, "rb") as src_fh:
+                        while True:
+                            chunk = src_fh.read(65536)
+                            if not chunk:
+                                break
+                            size += len(chunk)
+                            digest.update(chunk)
+                    total += size
+                    if len(entries) >= MAX_FILES or total > MAX_BYTES:
+                        raise ValueError("The transfer exceeds the supported size.")
+                    entries[name] = {"size": size, "sha256": digest.hexdigest()}
+                    archive.write(path, arcname=name)
 
             for name, target in targets.items():
                 path = _plain_path(target)
@@ -181,15 +197,29 @@ def stage_archive(source, stage, targets, directory_names):
             if info.is_dir() or stat.S_ISLNK(info.external_attr >> 16):
                 raise ValueError("The transfer contains an unsupported linked file.")
             record = entries[info.filename]
-            data = archive.read(info)
-            if (not isinstance(record, dict) or len(data) != record.get("size")
-                    or hashlib.sha256(data).hexdigest() != record.get("sha256")):
-                raise ValueError(f"The transfer is damaged: {info.filename}")
-            if info.filename in JSON_TYPES:
-                _validate_json(info.filename, data)
             output = stage.joinpath(*parts)
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(data)
+            if info.filename in JSON_TYPES:
+                data = archive.read(info)
+                if (not isinstance(record, dict) or len(data) != record.get("size")
+                        or hashlib.sha256(data).hexdigest() != record.get("sha256")):
+                    raise ValueError(f"The transfer is damaged: {info.filename}")
+                _validate_json(info.filename, data)
+                output.write_bytes(data)
+            else:
+                digest = hashlib.sha256()
+                size = 0
+                with archive.open(info, "r") as src_fh, open(output, "wb") as dst_fh:
+                    while True:
+                        chunk = src_fh.read(65536)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        digest.update(chunk)
+                        dst_fh.write(chunk)
+                if (not isinstance(record, dict) or size != record.get("size")
+                        or digest.hexdigest() != record.get("sha256")):
+                    raise ValueError(f"The transfer is damaged: {info.filename}")
             if len(parts) == 1 and info.filename.endswith(".db"):
                 with closing(sqlite3.connect(output.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
                     if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -221,39 +251,42 @@ def restore_staged(stage, targets, directory_names, backup_root, app_version="")
     backup = Path(backup_root) / f"before-import-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.zip"
     # This local recovery copy retains keys; portable exports omit them.
     export_archive(backup, targets, directory_names, app_version, redact=False)
-    with tempfile.TemporaryDirectory(prefix="acies-rollback-") as rollback:
-        stage_archive(backup, rollback, targets, directory_names)
-        changed = []
+    changed = []
 
-        def install(name, root):
-            incoming = Path(root) / name
-            target = Path(targets[name])
-            if name in directory_names:
-                if target.exists():
-                    shutil.rmtree(target)
-                if incoming.exists():
-                    shutil.copytree(incoming, target)
-            elif incoming.exists():
-                if name.endswith(".db"):
-                    _restore_database(incoming, target)
-                else:
-                    _replace_file(incoming, target)
+    def install(name, root):
+        incoming = Path(root) / name
+        target = Path(targets[name])
+        if name in directory_names:
+            if target.exists():
+                shutil.rmtree(target)
+            if incoming.exists():
+                shutil.copytree(incoming, target)
+        elif incoming.exists():
+            if name.endswith(".db"):
+                _restore_database(incoming, target)
             else:
-                for path in [target, *([Path(str(target) + ext) for ext in ("-wal", "-shm")] if name.endswith(".db") else [])]:
-                    if path.exists():
-                        path.unlink()
+                _replace_file(incoming, target)
+        else:
+            for path in [target, *([Path(str(target) + ext) for ext in ("-wal", "-shm")] if name.endswith(".db") else [])]:
+                if path.exists():
+                    path.unlink()
 
+    try:
+        for name in targets:
+            changed.append(name)
+            install(name, stage)
+    except Exception as error:
+        failures = []
         try:
-            for name in targets:
-                changed.append(name)
-                install(name, stage)
-        except Exception as error:
-            failures = []
-            for name in reversed(changed):
-                try:
-                    install(name, rollback)
-                except Exception as restore_error:
-                    failures.append(str(restore_error))
-            suffix = " Some files could not be restored automatically." if failures else " Previous data was restored."
-            raise RuntimeError(f"Import failed.{suffix} Recovery copy: {backup}") from error
+            with tempfile.TemporaryDirectory(prefix="acies-rollback-") as rollback:
+                stage_archive(backup, rollback, targets, directory_names)
+                for name in reversed(changed):
+                    try:
+                        install(name, rollback)
+                    except Exception as restore_error:
+                        failures.append(str(restore_error))
+        except Exception as restore_error:
+            failures.append(str(restore_error))
+        suffix = " Some files could not be restored automatically." if failures else " Previous data was restored."
+        raise RuntimeError(f"Import failed.{suffix} Recovery copy: {backup}") from error
     return str(backup)

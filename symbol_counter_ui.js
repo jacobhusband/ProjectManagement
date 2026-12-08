@@ -116,13 +116,23 @@
     renderAll();
   }
 
+  // The host app's in-app dialog when it is loaded; the browser's otherwise.
+  function askToConfirm(message, options = {}) {
+    if (typeof window.confirmAction === "function") return window.confirmAction(message, options);
+    return Promise.resolve(window.confirm([options.title, message].filter(Boolean).join("\n\n")));
+  }
+
   async function loadDocuments() {
     if (state.busy) return;
     if (!api()?.select_files || !api()?.prepare_symbol_count_documents) {
       notify("Symbol Counter is available in the desktop app.");
       return;
     }
-    if (state.symbols.length && !window.confirm("Load a new drawing set and clear the current counts?")) {
+    if (state.symbols.length && !(await askToConfirm("The current counts are cleared.", {
+      title: "Load a new drawing set?",
+      confirmLabel: "Load and clear",
+      danger: true,
+    }))) {
       return;
     }
     try {
@@ -642,6 +652,15 @@
     drawCanvas();
   }
 
+  let pendingDrawRaf = 0;
+  function scheduleCanvasDraw() {
+    if (pendingDrawRaf) return;
+    pendingDrawRaf = requestAnimationFrame(() => {
+      pendingDrawRaf = 0;
+      drawCanvas();
+    });
+  }
+
   function onCanvasPointerMove(event) {
     const interaction = state.interaction;
     if (!interaction) return;
@@ -654,7 +673,7 @@
     if (interaction.type === "select") {
       interaction.current = canvasPoint(event);
       state.selectionDraft = normalizedFromPoints(interaction.start, interaction.current);
-      drawCanvas();
+      scheduleCanvasDraw();
     }
   }
 
@@ -797,14 +816,15 @@
     drawCanvas();
   }
 
-  function clearAllCounts() {
+  async function clearAllCounts() {
     if (state.busy || !state.symbols.length) return;
     const symbolTypes = state.symbols.length;
     const markerCount = state.symbols.reduce((total, symbol) => total + symbol.matches.length, 0);
-    const message = markerCount
-      ? `Delete all ${markerCount} counted marker${markerCount === 1 ? "" : "s"} across ${symbolTypes} symbol type${symbolTypes === 1 ? "" : "s"}? This cannot be undone.`
-      : `Delete all ${symbolTypes} counted symbol type${symbolTypes === 1 ? "" : "s"}? This cannot be undone.`;
-    if (!window.confirm(message)) return;
+    const title = markerCount
+      ? `Delete all ${markerCount} counted marker${markerCount === 1 ? "" : "s"} across ${symbolTypes} symbol type${symbolTypes === 1 ? "" : "s"}?`
+      : `Delete all ${symbolTypes} counted symbol type${symbolTypes === 1 ? "" : "s"}?`;
+    if (!(await askToConfirm("This cannot be undone.", { title, confirmLabel: "Delete all", danger: true }))) return;
+    if (state.busy || !state.symbols.length) return;
 
     state.symbols = [];
     state.activeSymbolId = "";
@@ -849,20 +869,38 @@
     }
   }
 
+  let pendingWheelZoom = null;
+  let pendingWheelRaf = 0;
+  let cachedSymbolCounterDlg = null;
+
   function onViewportWheel(event) {
     if (!state.image || state.busy) return;
     event.preventDefault();
     const viewport = byId("symbolCounterViewport");
     const rect = viewport.getBoundingClientRect();
     const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
-    setZoom(state.zoom * factor, {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    });
+    const baseZoom = pendingWheelZoom ? pendingWheelZoom.zoom : state.zoom;
+    pendingWheelZoom = {
+      zoom: baseZoom * factor,
+      anchor: {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      },
+    };
+    if (!pendingWheelRaf) {
+      pendingWheelRaf = requestAnimationFrame(() => {
+        pendingWheelRaf = 0;
+        if (!pendingWheelZoom) return;
+        const next = pendingWheelZoom;
+        pendingWheelZoom = null;
+        setZoom(next.zoom, next.anchor);
+      });
+    }
   }
 
   function isDialogOpen() {
-    return byId("symbolCounterDlg")?.open === true;
+    if (!cachedSymbolCounterDlg) cachedSymbolCounterDlg = byId("symbolCounterDlg");
+    return cachedSymbolCounterDlg?.open === true;
   }
 
   function onKeyDown(event) {

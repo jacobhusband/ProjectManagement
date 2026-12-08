@@ -64,7 +64,7 @@ class ProjectDeletionUiTests(unittest.TestCase):
         self.assertIn("removeProject(projectIndex)", js)
 
         # Single deliverable prompt
-        self.assertIn("is the only deliverable for project", js)
+        self.assertIn("It is the only deliverable in", js)
 
         # Page view button toggle
         self.assertIn("pageDeleteProjectBtn", js)

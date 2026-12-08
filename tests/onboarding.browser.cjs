@@ -108,7 +108,8 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
     assert.deepEqual(await page.evaluate(() => ({ name: saves[0].userName, done: saves[0].onboardingComplete,
       help: saves[0].showSetupHelp, newUser: isNewUser(), visible: document.querySelector('main').style.display })),
     { name: 'Partial Profile', done: true, help: false, newUser: false, visible: 'block' });
-    assert.ok(await page.evaluate(() => renders.includes('projects') && renders.includes('templates')));
+    // Startup renders the open tab (Projects) only; other tabs render when opened.
+    assert.deepEqual(await page.evaluate(() => renders), ['discipline', 'projects']);
     console.log('PASS: Escape saves partial progress and initializes the app.');
 
     await boot();

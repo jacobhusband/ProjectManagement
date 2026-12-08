@@ -602,18 +602,22 @@ def _parse_sheet_matrix(
 def _worksheet_matrices(ws, data_ws=None) -> Tuple[List[List[Any]], List[List[Any]]]:
     max_rows = max(ACIES_LAST_SUMMARY_ROW, MAX_ROW, int(ws.max_row or 1))
     max_columns = max(ACIES_LAST_COLUMN, int(ws.max_column or 1))
-    values: List[List[Any]] = []
-    formulas: List[List[Any]] = []
-    for row in range(1, max_rows + 1):
-        value_row: List[Any] = []
-        formula_row: List[Any] = []
-        for column in range(1, max_columns + 1):
-            formula_cell = ws.cell(row=row, column=column)
-            value_cell = data_ws.cell(row=row, column=column) if data_ws is not None else formula_cell
-            value_row.append(value_cell.value)
-            formula_row.append(formula_cell.value)
-        values.append(value_row)
-        formulas.append(formula_row)
+
+    def _read_rows(sheet) -> List[List[Any]]:
+        rows: List[List[Any]] = []
+        for row_vals in sheet.iter_rows(
+            min_row=1, max_row=max_rows, min_col=1, max_col=max_columns, values_only=True
+        ):
+            row_list = list(row_vals)
+            if len(row_list) < max_columns:
+                row_list.extend([None] * (max_columns - len(row_list)))
+            rows.append(row_list[:max_columns])
+        while len(rows) < max_rows:
+            rows.append([None] * max_columns)
+        return rows
+
+    formulas = _read_rows(ws)
+    values = _read_rows(data_ws) if data_ws is not None else [list(row) for row in formulas]
     return values, formulas
 
 
@@ -783,8 +787,8 @@ def _read_workbook_with_excel(path: str) -> Dict[str, Any]:
 def _read_workbook_with_openpyxl(path: str) -> Dict[str, Any]:
     import openpyxl
 
-    formula_book = openpyxl.load_workbook(path, data_only=False)
-    data_book = openpyxl.load_workbook(path, data_only=True)
+    formula_book = openpyxl.load_workbook(path, data_only=False, read_only=True)
+    data_book = openpyxl.load_workbook(path, data_only=True, read_only=True)
     panels: List[Dict[str, Any]] = []
     snapshots: Dict[str, Dict[str, Any]] = {}
     try:

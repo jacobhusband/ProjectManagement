@@ -2407,7 +2407,6 @@
   function renderReviewPane() {
     const panel = getActivePanel();
     if (!panel) return;
-    renderPanelTabs();
     renderPanelHeaderGrid(panel);
     renderScheduleTable(panel);
     renderLoadSummaryStrip(panel);
@@ -2969,7 +2968,11 @@
       if (!grp) return;
       grp.panelName = e.target.value.toUpperCase();
       e.target.value = grp.panelName;
-      renderFieldWorkflow();
+      const activeIdx = state.fieldGroups.findIndex((g) => g.id === grp.id);
+      const activeTabLabel = document.querySelector("#psaFieldGroupTabs .psa-group-tab.is-active > span:first-child");
+      if (activeTabLabel) {
+        activeTabLabel.textContent = grp.panelName ? `Panel ${grp.panelName}` : `Panel ${activeIdx + 1}`;
+      }
     });
 
     byId("psaGroupCondition")?.addEventListener("change", (e) => {
@@ -3226,15 +3229,29 @@
         stage.classList.add("is-dragging");
         stage.setPointerCapture?.(e.pointerId);
       });
+      let panRaf = 0;
+      let pendingPanX = 0;
+      let pendingPanY = 0;
       stage.addEventListener("pointermove", (e) => {
         if (!state.dragging) return;
-        state.panX = e.clientX - state.dragStartX;
-        state.panY = e.clientY - state.dragStartY;
-        clampViewerPan();
-        applyViewerTransform();
+        pendingPanX = e.clientX - state.dragStartX;
+        pendingPanY = e.clientY - state.dragStartY;
+        if (panRaf) return;
+        panRaf = requestAnimationFrame(() => {
+          panRaf = 0;
+          if (!state.dragging) return;
+          state.panX = pendingPanX;
+          state.panY = pendingPanY;
+          clampViewerPan();
+          applyViewerTransform();
+        });
       });
       const endDrag = () => {
         state.dragging = false;
+        if (panRaf) {
+          cancelAnimationFrame(panRaf);
+          panRaf = 0;
+        }
         stage.classList.remove("is-dragging");
       };
       stage.addEventListener("pointerup", endDrag);
@@ -3246,6 +3263,8 @@
     const reviewView = byId("psaReviewView");
     if (resizer && reviewView) {
       let resizing = false;
+      let resizeRaf = 0;
+      let pendingResizeClientX = 0;
       resizer.addEventListener("pointerdown", (e) => {
         resizing = true;
         resizer.classList.add("is-resizing");
@@ -3253,16 +3272,26 @@
       });
       resizer.addEventListener("pointermove", (e) => {
         if (!resizing) return;
-        const rect = reviewView.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const pct = ((e.clientX - rect.left) / rect.width) * 100;
-        const clamped = Math.max(25, Math.min(70, pct));
-        reviewView.style.setProperty("--psa-viewer-width", `${clamped.toFixed(1)}%`);
-        clampViewerPan();
-        applyViewerTransform();
+        pendingResizeClientX = e.clientX;
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          if (!resizing) return;
+          const rect = reviewView.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const pct = ((pendingResizeClientX - rect.left) / rect.width) * 100;
+          const clamped = Math.max(25, Math.min(70, pct));
+          reviewView.style.setProperty("--psa-viewer-width", `${clamped.toFixed(1)}%`);
+          clampViewerPan();
+          applyViewerTransform();
+        });
       });
       const stopResize = () => {
         resizing = false;
+        if (resizeRaf) {
+          cancelAnimationFrame(resizeRaf);
+          resizeRaf = 0;
+        }
         resizer.classList.remove("is-resizing");
       };
       resizer.addEventListener("pointerup", stopResize);

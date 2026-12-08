@@ -37,7 +37,7 @@ try {
   $lispPathForAcad = $lispPath -replace "\\", "/"
 
   $lisp = @'
-(defun c:LISTXREFS (/ outPath out blk flags name refPath)
+(defun c:LISTXREFS (/ outPath out blk flags name refPath ssAll ssModel hasModel hasPaper spaceTag)
   (setq outPath (getenv "ACIES_XREF_OUT"))
   (if outPath
     (progn
@@ -50,7 +50,21 @@ try {
             (setq name (cdr (assoc 2 blk)))
             (setq refPath (cdr (assoc 1 blk)))
             (if (and flags name refPath (/= refPath "") (/= 0 (logand flags 12)))
-              (write-line (strcat name "\t" refPath) out)
+              (progn
+                (setq ssAll (ssget "_X" (list '(0 . "INSERT") (cons 2 name))))
+                (setq ssModel (ssget "_X" (list '(0 . "INSERT") (cons 2 name) '(410 . "Model"))))
+                (setq hasModel (and ssModel (> (sslength ssModel) 0)))
+                (setq hasPaper (and ssAll (> (sslength ssAll) (if ssModel (sslength ssModel) 0))))
+                (setq spaceTag
+                  (cond
+                    ((and hasModel hasPaper) "both")
+                    (hasModel "model")
+                    (hasPaper "paper")
+                    (T "uninserted")
+                  )
+                )
+                (write-line (strcat name "\t" refPath "\t" spaceTag) out)
+              )
             )
             (setq blk (tblnext "BLOCK"))
           )
@@ -102,9 +116,10 @@ try {
           ForEach-Object {
             $line = $_.ToString()
             if (-not $line.Trim()) { return }
-            $parts = $line -split "`t", 2
+            $parts = $line -split "`t", 3
             $name = $parts[0].Trim()
             $refPath = if ($parts.Count -gt 1) { $parts[1].Trim() } else { "" }
+            $space = if ($parts.Count -gt 2) { $parts[2].Trim().ToLowerInvariant() } else { "" }
             $fileName = if ($refPath) { [IO.Path]::GetFileName($refPath) } else { "" }
             $baseName = if ($fileName) { [IO.Path]::GetFileNameWithoutExtension($fileName) } else { $name }
             [pscustomobject]@{
@@ -112,6 +127,7 @@ try {
               path = $refPath
               fileName = $fileName
               baseName = $baseName
+              space = $space
             }
           }
       )

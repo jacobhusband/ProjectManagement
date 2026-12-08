@@ -185,6 +185,35 @@ def _intersection_over_union(a, b) -> float:
 
 def _non_maximum_suppression(candidates: list[tuple], iou_threshold: float = 0.28):
     """Collapse duplicate responses emitted by rotations and nearby scales."""
+    if len(candidates) <= 1:
+        return list(candidates)
+    _, np = _load_vision_modules()
+    if np is not None and len(candidates) > 16:
+        ordered = sorted(candidates, key=lambda item: item[4], reverse=True)
+        boxes = np.asarray([(c[0], c[1], c[2], c[3]) for c in ordered], dtype=np.float32)
+        x1 = boxes[:, 0]
+        y1 = boxes[:, 1]
+        x2 = boxes[:, 2]
+        y2 = boxes[:, 3]
+        areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+        order = np.arange(len(ordered))
+        accepted_indices: list[int] = []
+        while order.size > 0:
+            i = int(order[0])
+            accepted_indices.append(i)
+            if len(accepted_indices) >= MAX_MATCHES_PER_PAGE or order.size == 1:
+                break
+            rest = order[1:]
+            xx1 = np.maximum(x1[i], x1[rest])
+            yy1 = np.maximum(y1[i], y1[rest])
+            xx2 = np.minimum(x2[i], x2[rest])
+            yy2 = np.minimum(y2[i], y2[rest])
+            inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+            union = areas[i] + areas[rest] - inter
+            iou = np.where(union > 0.0, inter / np.maximum(union, 1e-9), 0.0)
+            order = rest[iou < iou_threshold]
+        return [ordered[idx] for idx in accepted_indices]
+
     accepted: list[tuple] = []
     for candidate in sorted(candidates, key=lambda item: item[4], reverse=True):
         if any(_intersection_over_union(candidate, prior) >= iou_threshold for prior in accepted):
@@ -370,13 +399,21 @@ class SymbolCounterService:
             "renderDpi": self.render_dpi,
         }
 
-    def _render_page(self, page: _PageRecord) -> str:
+    def _render_page(self, page: _PageRecord, open_docs: dict[str, Any] | None = None) -> str:
         target = Path(page.cache_path)
         if target.is_file() and target.stat().st_size > 0:
             return str(target)
         target.parent.mkdir(parents=True, exist_ok=True)
         fitz = _load_fitz()
-        document = fitz.open(page.document_path)
+        owned_doc = False
+        if open_docs is not None:
+            document = open_docs.get(page.document_path)
+            if document is None:
+                document = fitz.open(page.document_path)
+                open_docs[page.document_path] = document
+        else:
+            document = fitz.open(page.document_path)
+            owned_doc = True
         temp_path = target.with_name(f".{target.stem}-{uuid.uuid4().hex}.tmp.png")
         try:
             pdf_page = document.load_page(page.page_index)
@@ -388,7 +425,8 @@ class SymbolCounterService:
             pixmap.save(str(temp_path))
             os.replace(temp_path, target)
         finally:
-            document.close()
+            if owned_doc:
+                document.close()
             if temp_path.exists():
                 temp_path.unlink(missing_ok=True)
         return str(target)
@@ -456,42 +494,50 @@ class SymbolCounterService:
 
         matches = []
         page_counts = []
-        for target_page in target_pages:
-            target_image = _read_grayscale(self._render_page(target_page))
-            target_height, target_width = target_image.shape[:2]
-            page_matches = _match_page(
-                target_image,
-                template,
-                threshold,
-                rotations,
-                scale_tolerance,
-            )
-            for match_index, candidate in enumerate(page_matches):
-                match_left, match_top, match_right, match_bottom, score, angle, scale = candidate
-                match_key = hashlib.sha1(
-                    f"{target_page.page_id}|{match_left}|{match_top}|{match_right}|{match_bottom}".encode("utf-8")
-                ).hexdigest()[:16]
-                matches.append(
+        open_docs: dict[str, Any] = {}
+        try:
+            for target_page in target_pages:
+                target_image = _read_grayscale(self._render_page(target_page, open_docs=open_docs))
+                target_height, target_width = target_image.shape[:2]
+                page_matches = _match_page(
+                    target_image,
+                    template,
+                    threshold,
+                    rotations,
+                    scale_tolerance,
+                )
+                for match_index, candidate in enumerate(page_matches):
+                    match_left, match_top, match_right, match_bottom, score, angle, scale = candidate
+                    match_key = hashlib.sha1(
+                        f"{target_page.page_id}|{match_left}|{match_top}|{match_right}|{match_bottom}".encode("utf-8")
+                    ).hexdigest()[:16]
+                    matches.append(
+                        {
+                            "id": f"match-{match_key}",
+                            "pageId": target_page.page_id,
+                            "x": match_left / target_width,
+                            "y": match_top / target_height,
+                            "width": (match_right - match_left) / target_width,
+                            "height": (match_bottom - match_top) / target_height,
+                            "score": round(float(score), 4),
+                            "rotation": int(angle),
+                            "scale": round(float(scale), 3),
+                            "manual": False,
+                            "order": match_index + 1,
+                        }
+                    )
+                page_counts.append(
                     {
-                        "id": f"match-{match_key}",
                         "pageId": target_page.page_id,
-                        "x": match_left / target_width,
-                        "y": match_top / target_height,
-                        "width": (match_right - match_left) / target_width,
-                        "height": (match_bottom - match_top) / target_height,
-                        "score": round(float(score), 4),
-                        "rotation": int(angle),
-                        "scale": round(float(scale), 3),
-                        "manual": False,
-                        "order": match_index + 1,
+                        "count": len(page_matches),
                     }
                 )
-            page_counts.append(
-                {
-                    "pageId": target_page.page_id,
-                    "count": len(page_matches),
-                }
-            )
+        finally:
+            for doc in open_docs.values():
+                try:
+                    doc.close()
+                except Exception:
+                    pass
 
         return {
             "sourcePageId": source_page_id,

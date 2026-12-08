@@ -358,6 +358,8 @@ function New-FileSourceItem {
     EntryName = ""
     ProjectRoot = ""
     DisplayPath = [IO.Path]::GetFullPath($Path)
+    TargetName = ""
+    TargetDir = ""
   }
 }
 
@@ -406,6 +408,8 @@ function Read-SourceManifest {
         continue
       }
       $displayPath = if ($entry.displayPath) { [string]$entry.displayPath } else { "{0}::{1}" -f $zipPath, $entryName }
+      $targetName = if ($entry.targetName) { [string]$entry.targetName } else { "" }
+      $targetDir = if ($entry.targetDir) { [IO.Path]::GetFullPath([string]$entry.targetDir) } else { "" }
       $items += [pscustomobject]@{
         Kind = "zipEntry"
         Path = ""
@@ -413,6 +417,8 @@ function Read-SourceManifest {
         EntryName = $entryName
         ProjectRoot = if ($entry.projectRoot) { [IO.Path]::GetFullPath([string]$entry.projectRoot) } else { "" }
         DisplayPath = $displayPath
+        TargetName = $targetName
+        TargetDir = $targetDir
       }
       continue
     }
@@ -431,6 +437,12 @@ function Read-SourceManifest {
     }
     if ($entry.displayPath) {
       $item.DisplayPath = [string]$entry.displayPath
+    }
+    if ($entry.targetName) {
+      $item.TargetName = [string]$entry.targetName
+    }
+    if ($entry.targetDir) {
+      $item.TargetDir = [IO.Path]::GetFullPath([string]$entry.targetDir)
     }
     $items += $item
   }
@@ -886,7 +898,22 @@ try {
       $stageLabel = [string]$resolvedSource.SourceLabel
       $comparisonOldPath = ""
 
-      if ($resolvedSource.ForceXrefsTarget) {
+      $explicitTargetDir = if ($sourceItem.PSObject.Properties['TargetDir']) { [string]$sourceItem.TargetDir } else { "" }
+      $explicitTargetName = if ($sourceItem.PSObject.Properties['TargetName']) { [string]$sourceItem.TargetName } else { "" }
+
+      if (-not [string]::IsNullOrWhiteSpace($explicitTargetDir)) {
+        $targetDir = [IO.Path]::GetFullPath($explicitTargetDir)
+        if (-not (Test-Path -LiteralPath $targetDir)) {
+          New-Item -Path $targetDir -ItemType Directory -Force | Out-Null
+          Write-Host "PROGRESS: Created Xrefs folder at $targetDir"
+        }
+        $stagedInXrefs = $true
+        if ([string]::IsNullOrWhiteSpace($stageLabel)) {
+          $stageLabel = if ($sourceItem.Kind -eq "zipEntry") { "Arch ZIP source" } else { "Arch source" }
+        }
+        Write-Host "PROGRESS: Preparing $stageLabel for Xrefs transfer: $name"
+      }
+      elseif ($resolvedSource.ForceXrefsTarget) {
         $projectRoot = [string]$resolvedSource.ProjectRoot
         if ([string]::IsNullOrWhiteSpace($projectRoot)) {
           throw "Project root is required for ZIP XREF source: $displayPath"
@@ -938,15 +965,25 @@ try {
         }
       }
 
-      $baseName = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
-      $sheetId = Get-SheetIdFromName $baseName
-      if ($sheetId) {
-        $targetBase = Get-CleanFileName $sheetId
+      if (-not [string]::IsNullOrWhiteSpace($explicitTargetName)) {
+        $rawTarget = $explicitTargetName.Trim()
+        if ($rawTarget.EndsWith('.dwg', [StringComparison]::OrdinalIgnoreCase)) {
+          $rawTarget = $rawTarget.Substring(0, $rawTarget.Length - 4)
+        }
+        $targetName = Get-CleanFileName $rawTarget
+        $targetBase = $targetName
       }
       else {
-        $targetBase = Get-CleanFileName $baseName
+        $baseName = [IO.Path]::GetFileNameWithoutExtension($sourcePath)
+        $sheetId = Get-SheetIdFromName $baseName
+        if ($sheetId) {
+          $targetBase = Get-CleanFileName $sheetId
+        }
+        else {
+          $targetBase = Get-CleanFileName $baseName
+        }
+        $targetName = "{0} ({1})" -f $targetBase, $disciplineShort
       }
-      $targetName = "{0} ({1})" -f $targetBase, $disciplineShort
       $targetPath = Join-Path -Path $targetDir -ChildPath "$targetName.dwg"
 
       # Finish binding on a disposable copy before archiving/replacing anything.

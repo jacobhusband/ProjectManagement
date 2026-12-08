@@ -29,20 +29,19 @@ import importlib
 import collections
 import itertools
 import uuid
-import data_transfer
+import webbrowser
 from contextlib import closing, contextmanager, ExitStack
 from urllib.parse import urlparse, unquote
 
+import project_map
+
 try:
     from apps.ProjectManagement import database as db_layer
-    from apps.ProjectManagement import panel_schedule_sync as panel_sync_engine
 except ImportError:
     try:
         import database as db_layer
-        import panel_schedule_sync as panel_sync_engine
     except ImportError:
         db_layer = None
-        panel_sync_engine = None
 
 # Work around NumPy 2.x removing scalar aliases used by openpyxl.
 _NUMPY_ALIAS_MAP = {
@@ -154,19 +153,77 @@ def _import_openpyxl():
     return module
 
 
+def _import_data_transfer():
+    import data_transfer as module
+    return module
+
+
+def _import_panel_sync_engine():
+    try:
+        from apps.ProjectManagement import panel_schedule_sync as module
+        return module
+    except ImportError:
+        import panel_schedule_sync as module
+        return module
+
+
+def _import_pil_image():
+    from PIL import Image as module
+    return module
+
+
+def _import_pil_image_ops():
+    from PIL import ImageOps as module
+    return module
+
+
+def _get_unidentified_image_error():
+    from PIL import UnidentifiedImageError as exc_type
+    return exc_type
+
+
+def _import_lighting_plan():
+    import lighting_plan as module
+    return module
+
+
+def _import_symbol_counter():
+    import symbol_counter as module
+    return module
+
+
+def _import_panel_export():
+    import panel_schedule_export as module
+    return module
+
+
+def _import_panel_ai():
+    import panel_schedule_ai as module
+    return module
+
+
+def _import_panel_prefilter():
+    import panel_photo_prefilter as module
+    return module
+
+
 genai = _LazyModule(_import_genai)
 types = _LazyModule(_import_genai_types)
 requests = _LazyModule(_import_requests)  # GitHub API calls
 openpyxl = _LazyModule(_import_openpyxl)
-
-from pydantic import BaseModel, Field
-from PIL import Image as PILImage, ImageOps, UnidentifiedImageError
-from lighting_plan import LightingPlanValidationError, analyze_lighting_plan
-import symbol_counter as symbol_counter_module
-from symbol_counter import SymbolCounterError, SymbolCounterService
-import panel_schedule_export as panel_export_module
-import panel_schedule_ai as panel_ai_module
-import panel_photo_prefilter as panel_prefilter_module
+data_transfer = _LazyModule(_import_data_transfer)
+panel_sync_engine = _LazyModule(_import_panel_sync_engine)
+PILImage = _LazyModule(_import_pil_image)
+ImageOps = _LazyModule(_import_pil_image_ops)
+lighting_plan_module = _LazyModule(_import_lighting_plan)
+symbol_counter_module = _LazyModule(_import_symbol_counter)
+panel_export_module = _LazyModule(_import_panel_export)
+panel_ai_module = _LazyModule(_import_panel_ai)
+panel_prefilter_module = _LazyModule(_import_panel_prefilter)
+import intake_proposals as intake_proposals_module
+import local_agent_service as local_agent_service_module
+import project_folder_index as project_folder_index_module
+import guided_copilot as guided_copilot_module
 
 
 _PROJECT_PAGE_PDF_VOID_TAGS = frozenset({
@@ -470,10 +527,12 @@ OPEN_URL_ALLOWED_SCHEMES = frozenset({"http", "https", "mailto"})
 HEIF_IMAGE_EXTENSIONS = {".heic", ".heics", ".heif", ".heifs", ".hif"}
 HEIF_SUPPORT_ENABLED = False
 HEIF_SUPPORT_ERROR = ""
+_HEIF_REGISTER_ATTEMPTED = False
 
 
 def _register_heif_support():
-    global HEIF_SUPPORT_ENABLED, HEIF_SUPPORT_ERROR
+    global HEIF_SUPPORT_ENABLED, HEIF_SUPPORT_ERROR, _HEIF_REGISTER_ATTEMPTED
+    _HEIF_REGISTER_ATTEMPTED = True
     try:
         pillow_heif = importlib.import_module("pillow_heif")
         register_heif_opener = getattr(pillow_heif, "register_heif_opener", None)
@@ -494,9 +553,11 @@ def _is_heif_image_path(path):
 
 
 def _open_local_pil_image(path):
+    if _is_heif_image_path(path) and not HEIF_SUPPORT_ENABLED and not _HEIF_REGISTER_ATTEMPTED:
+        _register_heif_support()
     try:
         return PILImage.open(path)
-    except UnidentifiedImageError as exc:
+    except _get_unidentified_image_error() as exc:
         if not _is_heif_image_path(path):
             raise
         if not HEIF_SUPPORT_ENABLED:
@@ -506,6 +567,88 @@ def _open_local_pil_image(path):
         raise ValueError(
             "Could not read HEIC/HEIF image data. Re-save the image as JPG or PNG and try again."
         ) from exc
+
+
+EXPENSE_RECEIPT_EXTENSIONS = frozenset({
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff",
+    ".heic", ".heif", ".pdf",
+})
+EXPENSE_RECEIPT_MAX_BYTES = 40 * 1024 * 1024
+_EXIF_IFD_POINTER = 0x8769
+_EXIF_DATETIME_ORIGINAL = 0x9003
+_EXIF_DATETIME_DIGITIZED = 0x9004
+_EXIF_DATETIME = 0x0132
+_RECEIPT_DATE_PATTERN = re.compile(r"^\s*(\d{4})[:\-/](\d{2})[:\-/](\d{2})")
+_PDF_CREATION_DATE_PATTERN = re.compile(rb"/CreationDate\s*\(\s*D:(\d{4})(\d{2})(\d{2})")
+
+
+def _normalize_receipt_date(year, month, day):
+    """Returns YYYY-MM-DD for a plausible receipt date, otherwise ""."""
+    try:
+        value = datetime.date(int(year), int(month), int(day))
+    except (TypeError, ValueError):
+        return ""
+    # Cameras without a set clock write 0000:00:00 or factory defaults far in the past.
+    if value.year < 1995 or value > datetime.date.today() + datetime.timedelta(days=1):
+        return ""
+    return value.isoformat()
+
+
+def _read_image_capture_date(path):
+    with _open_local_pil_image(path) as img:
+        exif = img.getexif()
+        if not exif:
+            return ""
+        try:
+            exif_ifd = exif.get_ifd(_EXIF_IFD_POINTER) or {}
+        except Exception:
+            exif_ifd = {}
+        for raw in (
+            exif_ifd.get(_EXIF_DATETIME_ORIGINAL),
+            exif_ifd.get(_EXIF_DATETIME_DIGITIZED),
+            exif.get(_EXIF_DATETIME),
+        ):
+            if isinstance(raw, bytes):
+                raw = raw.decode("ascii", "ignore")
+            match = _RECEIPT_DATE_PATTERN.match(str(raw or ""))
+            if match:
+                normalized = _normalize_receipt_date(*match.groups())
+                if normalized:
+                    return normalized
+    return ""
+
+
+def _read_pdf_creation_date(path):
+    with open(path, "rb") as fh:
+        data = fh.read(EXPENSE_RECEIPT_MAX_BYTES)
+    match = _PDF_CREATION_DATE_PATTERN.search(data)
+    return _normalize_receipt_date(*match.groups()) if match else ""
+
+
+def extract_expense_receipt_date(path):
+    """Reads the date a receipt was captured: photo EXIF for images, creation date for PDFs.
+
+    Returns (YYYY-MM-DD, source) where source is "photo" or "pdf", or ("", "") when
+    the file carries no usable date.
+    """
+    ext = os.path.splitext(str(path or ""))[1].lower()
+    try:
+        if ext == ".pdf":
+            found = _read_pdf_creation_date(path)
+            return (found, "pdf") if found else ("", "")
+        found = _read_image_capture_date(path)
+        return (found, "photo") if found else ("", "")
+    except Exception as exc:
+        logging.info(f"No receipt date read from {os.path.basename(str(path))}: {exc}")
+        return ("", "")
+
+
+def _receipt_date_from_timestamp(seconds):
+    try:
+        stamp = datetime.datetime.fromtimestamp(float(seconds)).date()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+    return _normalize_receipt_date(stamp.year, stamp.month, stamp.day)
 
 
 PANEL_SCHEDULE_MAX_IMAGE_EDGE = 2048
@@ -529,7 +672,7 @@ def _open_panel_schedule_image(path, max_edge=PANEL_SCHEDULE_MAX_IMAGE_EDGE):
     return img
 
 
-_register_heif_support()
+# HEIF support is registered lazily on first HEIF image open to keep startup fast.
 
 # Helper functions for date parsing and status management
 STATUS_CANON = ["In progress", "Waiting", "On hold",
@@ -867,6 +1010,7 @@ def build_default_user_settings():
         'activeDiscipline': 'Electrical',
         'apiKey': '',
         'autocadPath': '',
+        'cadTemplatePath': guided_copilot_module.DEFAULT_CAD_TEMPLATE_DIR,
         'showSetupHelp': True,
         'onboardingComplete': False,
         # Offers to install the ACIES AutoCAD plugins when AutoCAD is present and none are.
@@ -1573,6 +1717,9 @@ def _apply_template_context(file_path, context=None, options=None):
 # --- Helper function to get the application data path ---
 
 
+_APP_DATA_DIR_CACHE = {}
+
+
 def get_app_data_dir():
     """
     Determines the correct, cross-platform directory for storing user data.
@@ -1581,6 +1728,15 @@ def get_app_data_dir():
     Windows Store Python's file system virtualization, which redirects
     writes to AppData to a package-specific virtualized location.
     """
+    cache_key = (
+        sys.platform,
+        os.environ.get("USERPROFILE"),
+        os.environ.get("APPDATA"),
+        os.environ.get("HOME"),
+    )
+    cached = _APP_DATA_DIR_CACHE.get(cache_key)
+    if cached and os.path.isdir(cached):
+        return cached
     if sys.platform == "win32":
         _migrate_legacy_app_data()
         base_dir = _get_windows_documents_dir()
@@ -1593,6 +1749,7 @@ def get_app_data_dir():
         base_dir = os.path.expanduser('~')
     app_data_dir = os.path.join(base_dir, 'ProjectManagementApp')
     os.makedirs(app_data_dir, exist_ok=True)
+    _APP_DATA_DIR_CACHE[cache_key] = app_data_dir
     return app_data_dir
 
 
@@ -1819,7 +1976,7 @@ def _retry_while_locked(action):
             time.sleep(DATA_FILE_LOCKED_RETRY_DELAY_SECONDS)
 
 
-def _atomic_write_bytes(path, data):
+def _atomic_write_bytes(path, data, fsync=True):
     """Write data to a flushed temporary file beside path, then swap it into place."""
     folder = os.path.dirname(path) or "."
     os.makedirs(folder, exist_ok=True)
@@ -1830,7 +1987,8 @@ def _atomic_write_bytes(path, data):
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
-            os.fsync(handle.fileno())
+            if fsync:
+                os.fsync(handle.fileno())
         _retry_while_locked(lambda: os.replace(temp_path, path))
     finally:
         if os.path.exists(temp_path):
@@ -1874,7 +2032,7 @@ def _data_file_snapshot_paths(path):
     return [os.path.join(folder, name) for name in sorted(names, reverse=True)]
 
 
-def _snapshot_data_file_for_today(path):
+def _snapshot_data_file_for_today(path, existing_bytes=None):
     """Keep the first good version seen each day under backups/, pruning old ones."""
     stem, ext = os.path.splitext(os.path.basename(path))
     snapshot_path = os.path.join(
@@ -1884,7 +2042,8 @@ def _snapshot_data_file_for_today(path):
     )
     if os.path.exists(snapshot_path):
         return
-    _atomic_write_bytes(snapshot_path, _read_file_bytes(path))
+    data = existing_bytes if existing_bytes is not None else _read_file_bytes(path)
+    _atomic_write_bytes(snapshot_path, data, fsync=False)
     for stale_path in _data_file_snapshot_paths(path)[DATA_FILE_SNAPSHOT_KEEP:]:
         try:
             os.remove(stale_path)
@@ -1969,8 +2128,9 @@ def _write_data_file_safely(path, payload):
         if os.path.exists(path):
             if _data_file_is_readable(path):
                 try:
-                    _atomic_write_bytes(path + ".bak", _read_file_bytes(path))
-                    _snapshot_data_file_for_today(path)
+                    existing_bytes = _read_file_bytes(path)
+                    _atomic_write_bytes(path + ".bak", existing_bytes, fsync=False)
+                    _snapshot_data_file_for_today(path, existing_bytes=existing_bytes)
                 except OSError as exc:
                     logging.warning("Could not refresh the backup of %s: %s", path, exc)
             else:
@@ -1979,8 +2139,30 @@ def _write_data_file_safely(path, payload):
                     "%s could not be read; kept it as %s before saving.",
                     path, preserved_path,
                 )
-        _atomic_write_bytes(path, content)
+        _atomic_write_bytes(path, content, fsync=True)
         _DATA_FILE_VERIFIED_SIGNATURES[_data_file_key(path)] = _data_file_signature(path)
+
+
+def _activity_entry_local_datetime(entry):
+    """Local time of an activity entry. Entries store startedAt/endedAt as epoch
+    milliseconds; older or other shapes may carry an ISO string instead."""
+    for key in ("startedAt", "endedAt"):
+        value = entry.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            try:
+                return datetime.datetime.fromtimestamp(value / 1000.0)
+            except (OverflowError, OSError, ValueError):
+                continue
+    for key in ("timestamp", "createdAt", "date"):
+        text = str(entry.get(key) or "").strip()
+        if not text:
+            continue
+        try:
+            parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        return parsed.astimezone().replace(tzinfo=None) if parsed.tzinfo else parsed
+    return None
 
 
 def _normalize_activity_history_entries(data):
@@ -2309,44 +2491,66 @@ def _resolve_lighting_schedule_project_id(project_like):
     return ""
 
 
+_SQLITE_SCHEMA_SIGNATURES = {}
+
+
+def _sqlite_file_identity(db_path):
+    try:
+        st = os.stat(db_path)
+        if st.st_size == 0:
+            return None
+        return (st.st_dev, st.st_ino)
+    except OSError:
+        return None
+
+
 def _open_lighting_schedule_db():
+    norm_key = ("lighting_schedule", os.path.normcase(os.path.abspath(str(LIGHTING_SCHEDULE_DB_FILE))))
+    sig = _sqlite_file_identity(LIGHTING_SCHEDULE_DB_FILE)
+    initialized = sig is not None and _SQLITE_SCHEMA_SIGNATURES.get(norm_key) == sig
     conn = sqlite3.connect(LIGHTING_SCHEDULE_DB_FILE, timeout=5)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS lighting_schedule_projects (
-            project_id TEXT PRIMARY KEY,
-            schedule_json TEXT NOT NULL,
-            target_dwg_path TEXT NOT NULL DEFAULT '',
-            table_handle TEXT NOT NULL DEFAULT '',
-            version INTEGER NOT NULL DEFAULT 1,
-            updated_at_utc TEXT NOT NULL,
-            updated_by TEXT NOT NULL DEFAULT 'unknown'
-        );
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS lighting_schedule_links (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id TEXT NOT NULL,
-            dwg_path TEXT NOT NULL UNIQUE,
-            table_handle TEXT NOT NULL DEFAULT '',
-            last_applied_version INTEGER NOT NULL DEFAULT 0,
-            last_seen_at_utc TEXT NOT NULL DEFAULT '',
-            FOREIGN KEY(project_id) REFERENCES lighting_schedule_projects(project_id)
-                ON DELETE CASCADE
-        );
-        """
-    )
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_lighting_schedule_links_project_id
-        ON lighting_schedule_links(project_id);
-        """
-    )
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    if not initialized:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lighting_schedule_projects (
+                project_id TEXT PRIMARY KEY,
+                schedule_json TEXT NOT NULL,
+                target_dwg_path TEXT NOT NULL DEFAULT '',
+                table_handle TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at_utc TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT 'unknown'
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lighting_schedule_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL,
+                dwg_path TEXT NOT NULL UNIQUE,
+                table_handle TEXT NOT NULL DEFAULT '',
+                last_applied_version INTEGER NOT NULL DEFAULT 0,
+                last_seen_at_utc TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY(project_id) REFERENCES lighting_schedule_projects(project_id)
+                    ON DELETE CASCADE
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_lighting_schedule_links_project_id
+            ON lighting_schedule_links(project_id);
+            """
+        )
+        conn.commit()
+        new_sig = _sqlite_file_identity(LIGHTING_SCHEDULE_DB_FILE)
+        if new_sig is not None:
+            _SQLITE_SCHEMA_SIGNATURES[norm_key] = new_sig
     return conn
 
 
@@ -2600,8 +2804,7 @@ def _save_lighting_schedule_record(
             )
 
         conn.commit()
-
-    record = _get_lighting_schedule_record(resolved_id)
+        record = _get_lighting_schedule_record(resolved_id, conn=conn)
     if record is None:
         raise RuntimeError("Lighting schedule save completed but record could not be reloaded.")
 
@@ -2627,23 +2830,32 @@ def _normalize_lighting_plan_snapshot_path(json_path):
 
 
 def _open_lighting_plan_db():
+    norm_key = ("lighting_plan", os.path.normcase(os.path.abspath(str(LIGHTING_PLAN_DB_FILE))))
+    sig = _sqlite_file_identity(LIGHTING_PLAN_DB_FILE)
+    initialized = sig is not None and _SQLITE_SCHEMA_SIGNATURES.get(norm_key) == sig
     conn = sqlite3.connect(LIGHTING_PLAN_DB_FILE, timeout=5)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS lighting_plan_projects (
-            project_id TEXT PRIMARY KEY,
-            snapshot_path TEXT NOT NULL DEFAULT '',
-            snapshot_json TEXT NOT NULL,
-            analysis_json TEXT NOT NULL,
-            instruction_path TEXT NOT NULL DEFAULT '',
-            version INTEGER NOT NULL DEFAULT 1,
-            updated_at_utc TEXT NOT NULL,
-            updated_by TEXT NOT NULL DEFAULT 'unknown'
-        );
-        """
-    )
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    if not initialized:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lighting_plan_projects (
+                project_id TEXT PRIMARY KEY,
+                snapshot_path TEXT NOT NULL DEFAULT '',
+                snapshot_json TEXT NOT NULL,
+                analysis_json TEXT NOT NULL,
+                instruction_path TEXT NOT NULL DEFAULT '',
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at_utc TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT 'unknown'
+            );
+            """
+        )
+        conn.commit()
+        new_sig = _sqlite_file_identity(LIGHTING_PLAN_DB_FILE)
+        if new_sig is not None:
+            _SQLITE_SCHEMA_SIGNATURES[norm_key] = new_sig
     return conn
 
 
@@ -2692,7 +2904,7 @@ def _save_lighting_plan_record(
     resolved_id = _resolve_lighting_schedule_project_id(project_id)
     if not resolved_id:
         raise ValueError("Lighting plan project ID is required.")
-    analysis = analyze_lighting_plan(snapshot, schedule_rows or [])
+    analysis = lighting_plan_module.analyze_lighting_plan(snapshot, schedule_rows or [])
     normalized_snapshot_path = (
         _normalize_lighting_plan_snapshot_path(snapshot_path)
         if str(snapshot_path or "").strip()
@@ -2734,7 +2946,16 @@ def _save_lighting_plan_record(
             ),
         )
         conn.commit()
-    return _get_lighting_plan_record(resolved_id)
+        row = conn.execute(
+            """
+            SELECT project_id, snapshot_path, snapshot_json, analysis_json,
+                   instruction_path, version, updated_at_utc, updated_by
+            FROM lighting_plan_projects
+            WHERE project_id = ?
+            """,
+            (resolved_id,),
+        ).fetchone()
+        return _normalize_lighting_plan_record(row)
 
 
 def _import_lighting_plan_snapshot(project_id, snapshot_path, schedule_rows=None):
@@ -2813,31 +3034,32 @@ def _export_lighting_plan_instructions(project_id, output_path=None):
     }
 
 
-def _migrate_project_lighting_schedules(projects, conn=None):
+def _migrate_project_lighting_schedules(projects, conn=None, existing_ids=None):
     if not isinstance(projects, list) or not projects:
-        return
+        return False
 
     with _lighting_schedule_db_scope(conn) as conn:
+        if existing_ids is None:
+            existing_ids = {
+                str(row["project_id"] or "").strip()
+                for row in conn.execute("SELECT project_id FROM lighting_schedule_projects")
+            }
+        inserted_any = False
+        now_iso = None
         for project in projects:
             if not isinstance(project, dict):
                 continue
 
             project_id = _resolve_lighting_schedule_project_id(project)
-            if not project_id:
-                continue
-
-            existing = conn.execute(
-                "SELECT version FROM lighting_schedule_projects WHERE project_id = ?",
-                (project_id,),
-            ).fetchone()
-            if existing:
+            if not project_id or project_id in existing_ids:
                 continue
 
             legacy_schedule = _normalize_lighting_schedule_payload(
                 project.get("lightingSchedule")
             )
             target_dwg_path = legacy_schedule.get("targetDwgPath") or ""
-            now_iso = datetime.datetime.utcnow().isoformat()
+            if now_iso is None:
+                now_iso = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat()
             conn.execute(
                 """
                 INSERT INTO lighting_schedule_projects (
@@ -2870,17 +3092,49 @@ def _migrate_project_lighting_schedules(projects, conn=None):
                     "",
                     0,
                 )
-        conn.commit()
+            existing_ids.add(project_id)
+            inserted_any = True
+        if inserted_any:
+            conn.commit()
+        return inserted_any
 
 
 def _overlay_projects_with_lighting_schedule_records(projects):
     if not isinstance(projects, list):
         return projects
 
-    # One connection for every project: opening one per project took ~1.6s for 194
-    # projects, and this runs each time the app loads or edits tasks.json.
+    # One connection and one bulk query across every project instead of 2N queries.
     with closing(_open_lighting_schedule_db()) as conn:
-        _migrate_project_lighting_schedules(projects, conn)
+        rows = conn.execute(
+            """
+            SELECT project_id, schedule_json, target_dwg_path, table_handle, version,
+                   updated_at_utc, updated_by
+            FROM lighting_schedule_projects
+            """
+        ).fetchall()
+        rows_by_id = {
+            str(row["project_id"] or "").strip(): row
+            for row in rows
+            if str(row["project_id"] or "").strip()
+        }
+        migrated_any = _migrate_project_lighting_schedules(
+            projects, conn, existing_ids=set(rows_by_id.keys())
+        )
+        if migrated_any:
+            rows = conn.execute(
+                """
+                SELECT project_id, schedule_json, target_dwg_path, table_handle, version,
+                       updated_at_utc, updated_by
+                FROM lighting_schedule_projects
+                """
+            ).fetchall()
+            rows_by_id = {
+                str(row["project_id"] or "").strip(): row
+                for row in rows
+                if str(row["project_id"] or "").strip()
+            }
+
+        records_cache = {}
         for project in projects:
             if not isinstance(project, dict):
                 continue
@@ -2889,13 +3143,22 @@ def _overlay_projects_with_lighting_schedule_records(projects):
             if not project_id:
                 continue
 
-            record = _get_lighting_schedule_record(project_id, conn)
+            row = rows_by_id.get(project_id)
+            if row is None:
+                continue
+
+            record = records_cache.get(project_id)
+            if record is None:
+                record = _normalize_lighting_schedule_record(row)
+                records_cache[project_id] = record
             if not record:
                 continue
 
-            existing_schedule = _normalize_lighting_schedule_payload(
-                project.get("lightingSchedule")
-            )
+            raw_existing = project.get("lightingSchedule")
+            if isinstance(raw_existing, dict) and raw_existing:
+                existing_schedule = _normalize_lighting_schedule_payload(raw_existing)
+            else:
+                existing_schedule = _create_default_lighting_schedule()
             project["lightingSchedule"] = {
                 **existing_schedule,
                 "rows": record["schedule"]["rows"],
@@ -2966,33 +3229,41 @@ def _normalize_project_checklist_state(state):
 
 
 def _open_project_checklist_db():
+    norm_key = ("project_checklist", os.path.normcase(os.path.abspath(str(PROJECT_CHECKLIST_DB_FILE))))
+    sig = _sqlite_file_identity(PROJECT_CHECKLIST_DB_FILE)
+    initialized = sig is not None and _SQLITE_SCHEMA_SIGNATURES.get(norm_key) == sig
     conn = sqlite3.connect(PROJECT_CHECKLIST_DB_FILE, timeout=5)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS project_checklist_records (
-            project_id TEXT PRIMARY KEY,
-            state_json TEXT NOT NULL,
-            version INTEGER NOT NULL DEFAULT 1,
-            updated_at_utc TEXT NOT NULL,
-            updated_by TEXT NOT NULL DEFAULT 'unknown'
-        );
-        """
-    )
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS project_checklist_links (
-            dwg_path TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            last_seen_at_utc TEXT NOT NULL,
-            FOREIGN KEY(project_id) REFERENCES project_checklist_records(project_id)
-                ON DELETE CASCADE
-        );
-        """
-    )
-    conn.commit()
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    if not initialized:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS project_checklist_records (
+                project_id TEXT PRIMARY KEY,
+                state_json TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1,
+                updated_at_utc TEXT NOT NULL,
+                updated_by TEXT NOT NULL DEFAULT 'unknown'
+            );
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS project_checklist_links (
+                dwg_path TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                last_seen_at_utc TEXT NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES project_checklist_records(project_id)
+                    ON DELETE CASCADE
+            );
+            """
+        )
+        conn.commit()
+        new_sig = _sqlite_file_identity(PROJECT_CHECKLIST_DB_FILE)
+        if new_sig is not None:
+            _SQLITE_SCHEMA_SIGNATURES[norm_key] = new_sig
     return conn
 
 
@@ -3164,6 +3435,15 @@ def _save_project_checklist_record(project_id, payload, updated_by="desktop"):
         if dwg_path:
             _upsert_project_checklist_link(conn, resolved_id, dwg_path)
         conn.commit()
+        row = conn.execute(
+            """
+            SELECT project_id, state_json, version, updated_at_utc, updated_by
+            FROM project_checklist_records
+            WHERE project_id = ?
+            """,
+            (resolved_id,),
+        ).fetchone()
+        record = _normalize_project_checklist_record(row)
     except Exception:
         try:
             conn.rollback()
@@ -3173,7 +3453,6 @@ def _save_project_checklist_record(project_id, payload, updated_by="desktop"):
     finally:
         conn.close()
 
-    record = _get_project_checklist_record(resolved_id)
     if record is None:
         raise RuntimeError("Project checklist save completed but record could not be reloaded.")
 
@@ -3342,45 +3621,95 @@ CB_COL_R_TYPE = "Q"
 CB_COL_R_NOTE = "R"
 
 
-class CircuitItem(BaseModel):
-    circuit_number: int = Field(
-        ..., description="The first circuit number of the breaker")
-    description: str = Field(..., description="Load description")
-    breaker_amps: str = Field(..., description="Amperage (e.g., '20')")
-    poles: int = Field(1, description="Number of poles (1, 2, or 3)")
-    load_type: str = Field(..., description="Code: 'C', 'D', 'G', 'K', 'M'")
-    kva: str = Field(
-        "",
-        description="Visible load in kVA from an existing directory schedule, or blank if not shown",
-    )
-    phase_kva: List[str] = Field(
-        [],
-        description="Visible kVA values for each occupied circuit row, ordered top-to-bottom",
-    )
+_PANEL_SCHEMA_MODELS_LOCK = threading.Lock()
+_PANEL_SCHEMA_MODELS = None
 
 
-class PanelData(BaseModel):
-    panel_name: str = Field(..., description="Panel Name")
-    voltage: str = Field(..., description="Voltage")
-    bus_rating: str = Field(..., description="Bus Rating")
-    aic_rating: str = Field(
-        "",
-        description="Panel AIC rating when visibly shown, or blank if not shown",
-    )
-    phase: str = Field(..., description="Phase")
-    wire: str = Field(..., description="Wire")
-    mounting: str = Field(..., description="Mounting")
-    enclosure: str = Field(..., description="Enclosure")
-    main_type: str = Field(
-        "",
-        description="Main device type such as MCB or MLO, or blank if not visible",
-    )
-    main_breaker_amps: str = Field(
-        "",
-        description="Visible main breaker amp rating, or blank if not visible",
-    )
-    circuits: List[CircuitItem] = Field(
-        ..., description="List of detected breakers")
+def _get_panel_schema_models():
+    """Lazily builds Pydantic schemas used only during Gemini panel extraction."""
+    global _PANEL_SCHEMA_MODELS
+    if _PANEL_SCHEMA_MODELS is not None:
+        return _PANEL_SCHEMA_MODELS
+    with _PANEL_SCHEMA_MODELS_LOCK:
+        if _PANEL_SCHEMA_MODELS is not None:
+            return _PANEL_SCHEMA_MODELS
+        from pydantic import BaseModel, Field
+
+        class CircuitItem(BaseModel):
+            circuit_number: int = Field(
+                ..., description="The first circuit number of the breaker")
+            description: str = Field(..., description="Load description")
+            breaker_amps: str = Field(..., description="Amperage (e.g., '20')")
+            poles: int = Field(1, description="Number of poles (1, 2, or 3)")
+            load_type: str = Field(..., description="Code: 'C', 'D', 'G', 'K', 'M'")
+            kva: str = Field(
+                "",
+                description="Visible load in kVA from an existing directory schedule, or blank if not shown",
+            )
+            phase_kva: List[str] = Field(
+                [],
+                description="Visible kVA values for each occupied circuit row, ordered top-to-bottom",
+            )
+
+        class PanelData(BaseModel):
+            panel_name: str = Field(..., description="Panel Name")
+            voltage: str = Field(..., description="Voltage")
+            bus_rating: str = Field(..., description="Bus Rating")
+            aic_rating: str = Field(
+                "",
+                description="Panel AIC rating when visibly shown, or blank if not shown",
+            )
+            phase: str = Field(..., description="Phase")
+            wire: str = Field(..., description="Wire")
+            mounting: str = Field(..., description="Mounting")
+            enclosure: str = Field(..., description="Enclosure")
+            main_type: str = Field(
+                "",
+                description="Main device type such as MCB or MLO, or blank if not visible",
+            )
+            main_breaker_amps: str = Field(
+                "",
+                description="Visible main breaker amp rating, or blank if not visible",
+            )
+            circuits: List[CircuitItem] = Field(
+                ..., description="List of detected breakers")
+
+        class CanvasPanelImageRole(BaseModel):
+            image_index: int = Field(
+                ..., description="Zero-based index of the image, in the order provided")
+            role: str = Field(
+                ...,
+                description=(
+                    "One of 'breaker' (photo of physical breakers), 'as_built_schedule' "
+                    "(printed/typed panel schedule document), 'field_directory' "
+                    "(handwritten circuit card from the panel door), 'panel_label' "
+                    "(equipment nameplate), 'main_breaker' (close-up of the main device), or 'ignore'"
+                ),
+            )
+            confidence: str = Field(
+                "medium", description="One of 'high', 'medium', 'low'")
+            reason: str = Field(
+                "",
+                description="Short phrase (under 120 chars) naming the visual evidence used",
+            )
+
+        class CanvasPanelClassification(BaseModel):
+            panel_name: str = Field(
+                ..., description="Panel designation such as 'MDP' or 'LP-1', or '' when unknown")
+            images: List[CanvasPanelImageRole] = Field(
+                ..., description="One entry per provided image, same order")
+            notes: str = Field(
+                "", description="One or two sentences explaining the role decisions")
+
+        _PANEL_SCHEMA_MODELS = {
+            "BaseModel": BaseModel,
+            "Field": Field,
+            "CircuitItem": CircuitItem,
+            "PanelData": PanelData,
+            "CanvasPanelImageRole": CanvasPanelImageRole,
+            "CanvasPanelClassification": CanvasPanelClassification,
+        }
+        return _PANEL_SCHEMA_MODELS
 
 
 # --- Canvas selection -> Panel Schedule AI helpers ---
@@ -3404,35 +3733,6 @@ CANVAS_PANEL_IMAGE_ROLES = (
 )
 CANVAS_PANEL_DIRECTORY_ROLES = ("as_built_schedule", "field_directory")
 CANVAS_PANEL_CONFIDENCE_LEVELS = ("high", "medium", "low")
-
-
-class CanvasPanelImageRole(BaseModel):
-    image_index: int = Field(
-        ..., description="Zero-based index of the image, in the order provided")
-    role: str = Field(
-        ...,
-        description=(
-            "One of 'breaker' (photo of physical breakers), 'as_built_schedule' "
-            "(printed/typed panel schedule document), 'field_directory' "
-            "(handwritten circuit card from the panel door), 'panel_label' "
-            "(equipment nameplate), 'main_breaker' (close-up of the main device), or 'ignore'"
-        ),
-    )
-    confidence: str = Field(
-        "medium", description="One of 'high', 'medium', 'low'")
-    reason: str = Field(
-        "",
-        description="Short phrase (under 120 chars) naming the visual evidence used",
-    )
-
-
-class CanvasPanelClassification(BaseModel):
-    panel_name: str = Field(
-        ..., description="Panel designation such as 'MDP' or 'LP-1', or '' when unknown")
-    images: List[CanvasPanelImageRole] = Field(
-        ..., description="One entry per provided image, same order")
-    notes: str = Field(
-        "", description="One or two sentences explaining the role decisions")
 
 
 def cb_enforce_rate_limit():
@@ -3554,7 +3854,7 @@ def cb_fix_nema_type(raw_type):
     return "NEMA 3R" if any(x in t for x in ["3R", "OUT", "EXT", "WEATHER"]) else "NEMA 1"
 
 
-def cb_format_main_requirement(panel_data: PanelData) -> str:
+def cb_format_main_requirement(panel_data: "PanelData") -> str:
     main_type = cb_clean_text(getattr(panel_data, "main_type", ""))
     main_amps = cb_clean_text(getattr(panel_data, "main_breaker_amps", ""))
     if main_amps and re.fullmatch(r"\d+(?:\.\d+)?", main_amps):
@@ -3568,7 +3868,7 @@ def cb_format_main_requirement(panel_data: PanelData) -> str:
     return main_type
 
 
-def cb_resolve_ditto_marks(circuits: List[CircuitItem]) -> List[CircuitItem]:
+def cb_resolve_ditto_marks(circuits: "List[CircuitItem]") -> "List[CircuitItem]":
     ditto_pattern = re.compile(r'^[\""\u2018\u2019\u201c\u201d\.]+$|^(SAME|DO)$', re.IGNORECASE)
     odds = sorted([c for c in circuits if c.circuit_number % 2 != 0], key=lambda x: x.circuit_number)
     evens = sorted([c for c in circuits if c.circuit_number % 2 == 0], key=lambda x: x.circuit_number)
@@ -3618,7 +3918,7 @@ def cb_ensure_template_sheet(wb):
         template_wb.close()
 
 
-def cb_update_excel_workbook(panel_data: PanelData, workbook_path: str, use_extracted_kva=False) -> str:
+def cb_update_excel_workbook(panel_data: "PanelData", workbook_path: str, use_extracted_kva=False) -> str:
     wb = openpyxl.load_workbook(workbook_path)
     cb_ensure_template_sheet(wb)
 
@@ -4017,11 +4317,7 @@ class Api:
         self._panel_schedule_thread = None
         self._panel_schedule_job_record = None
         self._panel_schedule_job_lock = threading.Lock()
-        self._panel_schedule_manager_service = (
-            panel_sync_engine.PanelScheduleSyncService()
-            if panel_sync_engine is not None
-            else None
-        )
+        self._panel_schedule_manager_service = None
         self._script_worker_lock = threading.Lock()
         self._script_workers = set()
         self._script_processes = set()
@@ -4034,9 +4330,7 @@ class Api:
         # disposed Form.
         self._dialog_lock = threading.RLock()
         self._application_closing = threading.Event()
-        self._symbol_counter_service = SymbolCounterService(
-            get_app_data_path("symbol-counter-cache")
-        )
+        self._symbol_counter_service = None
         if self.test_mode:
             logging.info(
                 "Api initialized in ACIES_TEST_MODE. CAD tools run in deterministic validation mode.")
@@ -4044,7 +4338,7 @@ class Api:
     def _get_symbol_counter_service(self):
         service = getattr(self, "_symbol_counter_service", None)
         if service is None:
-            service = SymbolCounterService(get_app_data_path("symbol-counter-cache"))
+            service = symbol_counter_module.SymbolCounterService(get_app_data_path("symbol-counter-cache"))
             self._symbol_counter_service = service
         return service
 
@@ -4053,7 +4347,7 @@ class Api:
         try:
             data = self._get_symbol_counter_service().prepare_documents(pdf_paths or [])
             return {'status': 'success', 'data': data}
-        except SymbolCounterError as e:
+        except symbol_counter_module.SymbolCounterError as e:
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
             logging.exception("Failed to prepare symbol-count documents")
@@ -4064,7 +4358,7 @@ class Api:
         try:
             data = self._get_symbol_counter_service().get_page(session_id, page_id)
             return {'status': 'success', 'data': data}
-        except SymbolCounterError as e:
+        except symbol_counter_module.SymbolCounterError as e:
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
             logging.exception("Failed to render symbol-count page")
@@ -4075,7 +4369,7 @@ class Api:
         try:
             data = self._get_symbol_counter_service().count(session_id, request or {})
             return {'status': 'success', 'data': data}
-        except SymbolCounterError as e:
+        except symbol_counter_module.SymbolCounterError as e:
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
             logging.exception("PDF symbol matching failed")
@@ -4099,7 +4393,7 @@ class Api:
                     output_path = output_path[0] if output_path else None
             data = service.export_results(session_id, symbols or [], output_path)
             return {'status': 'success', 'data': data}
-        except SymbolCounterError as e:
+        except symbol_counter_module.SymbolCounterError as e:
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
             logging.exception("Failed to export symbol-count results")
@@ -4199,6 +4493,10 @@ class Api:
 
             lock, jobs = self._ensure_panel_studio_jobs()
             with lock:
+                if len(jobs) > 10:
+                    completed_ids = [jid for jid, rec in jobs.items() if rec.get('status') != 'running']
+                    for jid in completed_ids[:-4]:
+                        jobs.pop(jid, None)
                 job_id = f"psa_pf_{uuid.uuid4().hex[:10]}"
                 jobs[job_id] = {
                     'jobId': job_id,
@@ -5593,14 +5891,23 @@ class Api:
         return command
 
     def get_user_settings(self):
-        """Reads and returns user settings from settings.json."""
+        """Reads and returns user settings from settings.json (cached by file signature)."""
+        settings_path = SETTINGS_FILE
+        settings_sig = _data_file_signature(settings_path)
+        legacy_path = os.path.join(_get_legacy_windows_app_data_dir(), "settings.json") if sys.platform == "win32" else ""
+        legacy_sig = _data_file_signature(legacy_path) if legacy_path else None
+        cache_key = (settings_path, settings_sig, legacy_path, legacy_sig)
+        cached = getattr(self, "_user_settings_cache", None)
+        if cached is not None and cached[0] == cache_key and settings_sig is not None:
+            return deepcopy(cached[1])
+
         settings = None
         try:
-            settings = _read_data_file_with_recovery(SETTINGS_FILE)
+            settings = _read_data_file_with_recovery(settings_path)
         except FileNotFoundError:
             settings = None
         except Exception as e:
-            logging.error(f"Error loading user settings from {SETTINGS_FILE}: {e}")
+            logging.error(f"Error loading user settings from {settings_path}: {e}")
             settings = None
         if settings is None:
             settings = build_default_user_settings()
@@ -5618,6 +5925,8 @@ class Api:
                 logging.info("Recovered missing user settings from the legacy AppData settings file.")
             self.save_user_settings(repaired_settings)
             return repaired_settings
+        if settings_sig is not None:
+            self._user_settings_cache = (cache_key, deepcopy(repaired_settings))
         return repaired_settings
 
     def save_user_settings(self, data):
@@ -5625,6 +5934,7 @@ class Api:
         try:
             normalized_data, _ = _sanitize_user_settings_payload(data)
             _write_data_file_safely(SETTINGS_FILE, normalized_data)
+            self._user_settings_cache = None
             return {'status': 'success'}
         except Exception as e:
             logging.error(f"Error saving user settings: {e}")
@@ -8684,7 +8994,7 @@ Return ONLY the JSON object.
                 'projectId': record['projectId'],
                 'data': record,
             }
-        except (FileNotFoundError, ValueError, LightingPlanValidationError) as e:
+        except (FileNotFoundError, ValueError, lighting_plan_module.LightingPlanValidationError) as e:
             logging.warning(f"Lighting plan import validation failed: {e}")
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
@@ -8702,7 +9012,7 @@ Return ONLY the JSON object.
                 'tagCount': result['tagCount'],
                 'data': result['record'],
             }
-        except (ValueError, LightingPlanValidationError) as e:
+        except (ValueError, lighting_plan_module.LightingPlanValidationError) as e:
             logging.warning(f"Lighting plan instruction export blocked: {e}")
             return {'status': 'error', 'message': str(e)}
         except Exception as e:
@@ -9741,6 +10051,1243 @@ Return ONLY the JSON object.
             logging.error(f"Error saving activity history: {e}")
             return {'status': 'error', 'message': str(e)}
 
+    # ===================== AI INTAKE PROPOSALS API =====================
+
+    def _get_intake_proposal_store(self):
+        return intake_proposals_module.IntakeProposalStore(
+            get_app_data_dir(),
+            read_fn=_read_data_file_with_recovery,
+            write_fn=_write_data_file_safely,
+        )
+
+    def get_intake_proposals(self):
+        """Ingests any dropped JSON files in intake_queue/ and returns all staged proposals."""
+        try:
+            return self._get_intake_proposal_store().list_proposals(ingest_queue=True)
+        except Exception as e:
+            logging.error(f"Error loading intake proposals: {e}")
+            return {'status': 'error', 'message': str(e), 'proposals': [], 'pendingCount': 0}
+
+    def import_intake_proposals(self, raw_payload, source_label="Pasted JSON"):
+        """Parses and stages proposals from pasted/imported JSON text or dict/list."""
+        try:
+            return self._get_intake_proposal_store().import_raw(
+                raw_payload,
+                source_label=str(source_label or "Pasted JSON"),
+            )
+        except ValueError as e:
+            return {'status': 'error', 'message': str(e)}
+        except Exception as e:
+            logging.error(f"Error importing intake proposals: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def import_intake_proposals_file(self):
+        """Opens a native file dialog to import a JSON proposals file into the review queue."""
+        try:
+            selection = self._create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=False,
+                file_types=("JSON files (*.json)", "All files (*.*)"),
+            )
+            if not selection:
+                return {'status': 'cancelled'}
+            path = selection[0] if isinstance(selection, (list, tuple)) else selection
+            raw_text = Path(path).read_text(encoding="utf-8")
+            result = self._get_intake_proposal_store().import_raw(
+                raw_text,
+                source_label=f"Imported: {os.path.basename(path)}",
+            )
+            result['fileName'] = os.path.basename(path)
+            return result
+        except ValueError as e:
+            return {'status': 'error', 'message': str(e)}
+        except Exception as e:
+            logging.error(f"Error importing intake proposals file: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def update_intake_proposal_status(self, proposal_id, status, applied_target=None):
+        """Marks one staged proposal approved, dismissed, or pending."""
+        try:
+            return self._get_intake_proposal_store().update_status(
+                proposal_id,
+                status,
+                applied_target=applied_target,
+            )
+        except Exception as e:
+            logging.error(f"Error updating intake proposal status: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def update_intake_proposals_bulk(self, updates):
+        """Marks multiple staged proposals approved or dismissed in one atomic save."""
+        try:
+            return self._get_intake_proposal_store().update_status_bulk(updates)
+        except Exception as e:
+            logging.error(f"Error bulk-updating intake proposals: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def clear_reviewed_intake_proposals(self, status_filter="all"):
+        """Clears reviewed (approved/dismissed) proposals while retaining pending items."""
+        try:
+            return self._get_intake_proposal_store().clear_reviewed(status_filter=status_filter)
+        except Exception as e:
+            logging.error(f"Error clearing reviewed intake proposals: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def lookup_intake_project_folders(self, queries=None, force_refresh=False):
+        """Finds each proposal's project folder on the P: and M: drives.
+
+        Each query is {key, number, name, nick, path, subject, sender}. A result gives the
+        project's own folder when it exists, otherwise the closest existing parent folder.
+        """
+        try:
+            index = project_folder_index_module.get_shared_index(get_app_data_dir())
+            return index.lookup_many(
+                queries if isinstance(queries, list) else [],
+                force_refresh=bool(force_refresh),
+            )
+        except Exception as e:
+            logging.error(f"Error looking up intake project folders: {e}")
+            return {'status': 'error', 'message': str(e), 'results': {}}
+
+    def open_intake_queue_folder(self):
+        """Ensures intake_queue/ exists and opens it in the system file explorer."""
+        try:
+            store = self._get_intake_proposal_store()
+            store.ensure_directories()
+            result = self.open_path(str(store.queue_dir))
+            result['queueDir'] = str(store.queue_dir)
+            return result
+        except Exception as e:
+            logging.error(f"Error opening intake queue folder: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    # ===================== GUIDED DESIGN COPILOT API =====================
+
+    def _copilot_app_root(self):
+        base = getattr(sys, '_MEIPASS', None) or os.path.dirname(os.path.abspath(__file__))
+        return Path(base)
+
+    def _copilot_resolve_acad_core(self, settings):
+        configured = str((settings or {}).get('autocadPath') or '').strip()
+        if configured:
+            if configured.lower().endswith('accoreconsole.exe') and os.path.isfile(configured):
+                return configured
+            if os.path.isdir(configured):
+                cand = os.path.join(configured, 'accoreconsole.exe')
+                if os.path.isfile(cand):
+                    return cand
+            if os.path.isfile(configured):
+                cand = os.path.join(os.path.dirname(configured), 'accoreconsole.exe')
+                if os.path.isfile(cand):
+                    return cand
+        installs = discover_autocad_installs() or []
+        return installs[0]['path'] if installs else ''
+
+    def copilot_get_state(self, project_id):
+        """Returns the live Context Pack, recommended step, and persisted state for a project."""
+        try:
+            all_projects = self.get_tasks() or []
+            project = self._find_project_record_by_id(project_id)
+            if not project and all_projects:
+                project = all_projects[0]
+            if not project:
+                return {'status': 'error', 'message': 'No project selected.'}
+            settings = self.get_user_settings()
+            state = guided_copilot_module.inspect_project_context(
+                project, all_projects, settings, self._copilot_app_root()
+            )
+            state['status'] = 'ok'
+            return state
+        except Exception as e:
+            logging.error(f"Error in copilot_get_state: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def copilot_update_state(self, project_id, patch=None):
+        """Persists guided step progress (activeStepId, completedSteps, etc.) for a project."""
+        try:
+            project = self._find_project_record_by_id(project_id)
+            if not project:
+                return {'status': 'error', 'message': 'Project not found.'}
+            proj_path = str(project.get('path') or '').strip()
+            if not proj_path or not os.path.isdir(proj_path):
+                return {'status': 'ok', 'saved': False}
+            current = guided_copilot_module.load_copilot_state(proj_path)
+            if isinstance(patch, dict):
+                current.update(patch)
+            saved = guided_copilot_module.save_copilot_state(proj_path, current)
+            return {'status': 'ok', 'saved': True, 'state': saved}
+        except Exception as e:
+            logging.error(f"Error in copilot_update_state: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def copilot_generate_initial_scope(self, project_id):
+        """Step 1: Generates .acies/initial_scope.md and marks Kickoff & Scope complete."""
+        try:
+            all_projects = self.get_tasks() or []
+            project = self._find_project_record_by_id(project_id)
+            if not project:
+                return {'status': 'error', 'message': 'Project not found.'}
+            settings = self.get_user_settings()
+            return guided_copilot_module.generate_initial_scope(
+                project, all_projects, settings, self._copilot_app_root()
+            )
+        except Exception as e:
+            logging.error(f"Error in copilot_generate_initial_scope: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def copilot_plan_sheet_setup(self, project_id, options=None):
+        """Step 2 Planner: Scans Arch/ PDFs & DWGs and builds a reviewable sheet setup plan."""
+        try:
+            project = self._find_project_record_by_id(project_id)
+            if not project:
+                return {'status': 'error', 'message': 'Project not found.'}
+            settings = self.get_user_settings()
+            return guided_copilot_module.plan_sheet_setup(project, settings, options=options)
+        except Exception as e:
+            logging.error(f"Error in copilot_plan_sheet_setup: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def copilot_run_sheet_setup(self, project_id, plan=None):
+        """Step 2 Executor: Copies templates, stages Xrefs/x-TB, and configures sheets via Core Console."""
+        try:
+            project = self._find_project_record_by_id(project_id)
+            if not project:
+                return {'status': 'error', 'message': 'Project not found.'}
+            settings = self.get_user_settings()
+            effective_plan = plan if isinstance(plan, dict) else guided_copilot_module.plan_sheet_setup(project, settings)
+            if effective_plan.get('status') == 'error':
+                return effective_plan
+            acad_core = self._copilot_resolve_acad_core(settings)
+            return guided_copilot_module.run_sheet_setup(
+                project,
+                effective_plan,
+                settings,
+                self._copilot_app_root(),
+                acad_core=acad_core,
+            )
+        except Exception as e:
+            logging.error(f"Error in copilot_run_sheet_setup: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def copilot_draft_missing_cad_rfi(self, project_id, missing_sheets=None):
+        """Creates an Outlook draft requesting missing Arch CAD files for PDF-only sheets."""
+        try:
+            project = self._find_project_record_by_id(project_id)
+            if not project:
+                return {'status': 'error', 'message': 'Project not found.'}
+            sheets = missing_sheets if isinstance(missing_sheets, list) else []
+            bullets = "\n".join(
+                f"- {s.get('sheetCode') or ''} {s.get('label') or s.get('role') or ''}".strip()
+                for s in sheets
+            ) or "- Architectural background CAD files"
+            subject = f"{project.get('id', '')} {project.get('name', '')} — CAD Background Request".strip()
+            body = (
+                f"Hi,\n\n"
+                f"We received the latest PDF set for {project.get('id', '')} {project.get('name', '')} "
+                f"and are setting up our electrical backgrounds. Could you please send the matching AutoCAD (.dwg) files for:\n\n"
+                f"{bullets}\n\n"
+                f"Thank you!"
+            )
+            return self.ai_agent_create_outlook_draft({
+                'subject': subject,
+                'body': body,
+                'to': '',
+            })
+        except Exception as e:
+            logging.error(f"Error in copilot_draft_missing_cad_rfi: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    # ===================== LOCAL AI AGENTS API (CLAUDE / CODEX / ANTIGRAVITY) =====================
+
+    def _stage_ai_agent_proposals(self, raw_json, source_label="AI Assistant"):
+        """Auto-stages proposals from an AI Assistant reply (or intake_queue/) into AI Intake."""
+        store = self._get_intake_proposal_store()
+        if raw_json:
+            res = store.import_raw(raw_json, source_label=source_label)
+            return {
+                "status": "ok",
+                "addedCount": int(res.get("addedCount") or 0),
+                "duplicateCount": int(res.get("duplicateCount") or 0),
+                "pendingCount": int(res.get("pendingCount") or 0),
+            }
+        # Also catch proposals if the agent wrote a file directly into intake_queue/
+        before = store.list_proposals(ingest_queue=False)
+        before_ids = {p.get("id") for p in (before.get("proposals") or []) if isinstance(p, dict)}
+        after = store.list_proposals(ingest_queue=True)
+        after_list = [p for p in (after.get("proposals") or []) if isinstance(p, dict)]
+        added = sum(1 for p in after_list if p.get("id") not in before_ids)
+        return {
+            "status": "ok",
+            "addedCount": added,
+            "duplicateCount": 0,
+            "pendingCount": int(after.get("pendingCount") or 0),
+        }
+
+    def _get_local_agent_service(self):
+        svc = getattr(self, "_local_agent_service", None)
+        app_dir = get_app_data_dir()
+        if svc is None or svc.app_data_dir != app_dir:
+            svc = local_agent_service_module.LocalAgentService(
+                app_dir,
+                read_json_fn=_read_data_file_with_recovery,
+                stage_proposals_fn=self._stage_ai_agent_proposals,
+            )
+            self._local_agent_service = svc
+        return svc
+
+    def ai_agent_detect(self):
+        """Detects installed Claude Code, Codex CLI, and Antigravity CLI executables."""
+        try:
+            svc = self._get_local_agent_service()
+            pdf_editor_exe = local_agent_service_module.find_acies_pdf_editor_exe()
+            return {
+                'status': 'ok',
+                'agents': svc.detect_agents(),
+                'workspaceDir': svc.workspace_dir,
+                'pdfEditorPath': pdf_editor_exe or '',
+                'pdfEditorInstalled': bool(pdf_editor_exe),
+            }
+        except Exception as e:
+            logging.error(f"Error detecting local AI agents: {e}")
+            return {'status': 'error', 'message': str(e), 'agents': []}
+
+    def _collect_agent_outlook_emails(self, folder_id=6, days_back=7, limit=30, filter_terms=None, since=None):
+        """Reads recent Desktop Outlook messages (Inbox=6, Sent=5) safely for AI agent context.
+
+        `since` (a timezone-aware datetime) replaces the rolling `days_back` window,
+        e.g. local midnight for "today only".
+        """
+        terms = [str(t).strip().lower() for t in (filter_terms or []) if str(t or "").strip() and len(str(t).strip()) >= 3]
+        if isinstance(since, datetime.datetime) and since.tzinfo is not None:
+            cutoff = since.astimezone(datetime.timezone.utc)
+        else:
+            cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=max(int(days_back or 1), 1))
+        max_items = max(int(limit or 25), 1)
+        time_attr = "SentOn" if int(folder_id) == 5 else "ReceivedTime"
+        sort_prop = "[SentOn]" if int(folder_id) == 5 else "[ReceivedTime]"
+
+        def _read_folder():
+            _, namespace = self._get_desktop_outlook_namespace()
+            folder = namespace.GetDefaultFolder(int(folder_id))
+            items = folder.Items
+            try:
+                items.Sort(sort_prop, True)
+            except Exception:
+                pass
+
+            results = []
+            scanned = 0
+            max_scan = max_items * (10 if terms else 3)
+            current = None
+            try:
+                current = items.GetFirst()
+            except Exception:
+                current = None
+
+            while current is not None and scanned < max_scan and len(results) < max_items:
+                scanned += 1
+                msg_class = str(getattr(current, "MessageClass", "") or "").strip().lower()
+                if msg_class and not msg_class.startswith("ipm.note"):
+                    try:
+                        current = items.GetNext()
+                    except Exception:
+                        break
+                    continue
+
+                raw_dt = getattr(current, time_attr, None) or getattr(current, "ReceivedTime", None)
+                msg_dt = self._coerce_outlook_datetime(raw_dt)
+                if msg_dt is not None and msg_dt < cutoff:
+                    break
+
+                summary = self._build_desktop_outlook_message_summary(current)
+                subject = str(summary.get("subject") or "")
+                body_raw = str(getattr(current, "Body", "") or summary.get("bodyPreview") or "").strip()
+                clean_body = self._build_outlook_scan_analysis_body(body_raw) if body_raw else ""
+                excerpt = (clean_body[:1200] + "…") if len(clean_body) > 1200 else clean_body
+
+                if terms:
+                    hay = f"{subject} {summary.get('senderName', '')} {summary.get('senderEmail', '')} {excerpt}".lower()
+                    if not any(t in hay for t in terms):
+                        try:
+                            current = items.GetNext()
+                        except Exception:
+                            break
+                        continue
+
+                results.append({
+                    "subject": subject,
+                    "sender": f"{summary.get('senderName', '')} <{summary.get('senderEmail', '')}>".strip(" <>"),
+                    "to": [r.get("email") or r.get("name") for r in (summary.get("toRecipients") or [])[:8]],
+                    "cc": [r.get("email") or r.get("name") for r in (summary.get("ccRecipients") or [])[:8]],
+                    "timestamp": summary.get("receivedAt") or (msg_dt.isoformat() if msg_dt else ""),
+                    "excerpt": excerpt,
+                })
+
+                try:
+                    current = items.GetNext()
+                except Exception:
+                    break
+
+            return results
+
+        try:
+            messages = self._run_with_outlook_com(_read_folder)
+            return {"available": True, "count": len(messages), "messages": messages}
+        except Exception as exc:
+            logging.info(f"Desktop Outlook context unavailable for AI agent: {exc}")
+            return {"available": False, "error": str(exc), "count": 0, "messages": []}
+
+    def _find_project_record_by_id(self, project_id):
+        target = str(project_id or "").strip().lower()
+        if not target:
+            return None
+        try:
+            tasks = _read_data_file_with_recovery(TASKS_FILE)
+        except Exception:
+            tasks = []
+        if not isinstance(tasks, list):
+            return None
+        for p in tasks:
+            if isinstance(p, dict) and str(p.get("id") or "").strip().lower() == target:
+                return p
+        return None
+
+    def _collect_agent_extra_context_files(self, quick_command="", focus_project_id=""):
+        """Collects live Outlook, today's activity, or project submittal PDFs for quick commands."""
+        cmd = str(quick_command or "").strip().lower()
+        if not cmd:
+            return {}
+
+        extra_files = {}
+        proj = self._find_project_record_by_id(focus_project_id) if focus_project_id else None
+        proj_terms = []
+        proj_folder = ""
+        if proj:
+            for val in (proj.get("id"), proj.get("nick")):
+                if val and str(val).strip():
+                    proj_terms.append(str(val).strip())
+            if not proj_terms and proj.get("name"):
+                proj_terms.append(str(proj["name"]).split(",")[0].strip())
+            proj_folder = (
+                str(proj.get("localProjectPath") or "").strip()
+                if proj.get("workLocally") and proj.get("localProjectPath")
+                else str(proj.get("path") or "").strip()
+            )
+
+        if cmd == "check_email_deliverables":
+            extra_files["OUTLOOK_INBOX_RECENT.json"] = self._collect_agent_outlook_emails(
+                folder_id=6,
+                days_back=14 if proj_terms else 7,
+                limit=35,
+                filter_terms=proj_terms or None,
+            )
+
+        elif cmd == "fill_timesheet_today":
+            today_local = datetime.date.today()
+            today_str = today_local.isoformat()
+            # Today only: from local midnight, not a rolling 24 hours.
+            local_midnight = datetime.datetime.combine(today_local, datetime.time.min).astimezone()
+            sent_today = self._collect_agent_outlook_emails(folder_id=5, limit=40, since=local_midnight)
+            inbox_today = self._collect_agent_outlook_emails(folder_id=6, limit=30, since=local_midnight)
+            today_activity = []
+            try:
+                raw_act = _read_data_file_with_recovery(ACTIVITY_HISTORY_FILE)
+                entries = raw_act.get("entries") if isinstance(raw_act, dict) else (raw_act if isinstance(raw_act, list) else [])
+                for item in (entries or [])[:80]:
+                    if not isinstance(item, dict):
+                        continue
+                    item_dt = _activity_entry_local_datetime(item)
+                    if item_dt is not None and item_dt.date() == today_local:
+                        today_activity.append({
+                            "timestamp": item_dt.isoformat(timespec="seconds"),
+                            "kind": item.get("kind") or item.get("type") or "",
+                            "label": item.get("label") or item.get("title") or item.get("toolId") or "",
+                            "projectId": item.get("projectId") or "",
+                            "projectName": item.get("projectName") or "",
+                            "path": item.get("path") or item.get("openFolderPath") or "",
+                        })
+            except Exception:
+                pass
+            extra_files["TODAY_WORK_AND_EMAILS.json"] = {
+                "todayDate": today_str,
+                "sentEmailsToday": sent_today,
+                "receivedEmailsToday": inbox_today,
+                "appActivityToday": today_activity,
+            }
+
+        elif cmd in ("deliverable_briefing", "draft_email"):
+            if proj_terms:
+                extra_files["PROJECT_EMAILS_RECENT.json"] = {
+                    "inbox": self._collect_agent_outlook_emails(
+                        folder_id=6, days_back=30, limit=15, filter_terms=proj_terms
+                    ),
+                    "sent": self._collect_agent_outlook_emails(
+                        folder_id=5, days_back=30, limit=15, filter_terms=proj_terms
+                    ),
+                }
+            if cmd == "deliverable_briefing" and proj_folder:
+                extra_files["PROJECT_SUBMITTALS.json"] = {
+                    "projectFolder": proj_folder,
+                    "submittals": local_agent_service_module.find_project_submittal_pdfs(proj_folder),
+                }
+
+        elif cmd == "review_submittal":
+            submittals = local_agent_service_module.find_project_submittal_pdfs(proj_folder) if proj_folder else []
+            pdf_exe = local_agent_service_module.find_acies_pdf_editor_exe()
+            extra_files["PROJECT_SUBMITTALS.json"] = {
+                "projectFolder": proj_folder,
+                "pdfEditorInstalled": bool(pdf_exe),
+                "pdfEditorPath": pdf_exe or "",
+                "submittals": submittals,
+            }
+
+        return extra_files
+
+    def ai_agent_list_project_submittals(self, project_id=""):
+        """Lists electrical submittal PDFs inside a project's Submittals folder."""
+        try:
+            proj = self._find_project_record_by_id(project_id)
+            proj_folder = ""
+            if proj:
+                proj_folder = (
+                    str(proj.get("localProjectPath") or "").strip()
+                    if proj.get("workLocally") and proj.get("localProjectPath")
+                    else str(proj.get("path") or "").strip()
+                )
+            submittals = local_agent_service_module.find_project_submittal_pdfs(proj_folder) if proj_folder else []
+            pdf_exe = local_agent_service_module.find_acies_pdf_editor_exe()
+            return {
+                'status': 'ok',
+                'projectFolder': proj_folder,
+                'pdfEditorInstalled': bool(pdf_exe),
+                'pdfEditorPath': pdf_exe or '',
+                'submittals': submittals,
+            }
+        except Exception as e:
+            logging.error(f"Error listing project submittals: {e}")
+            return {'status': 'error', 'message': str(e), 'submittals': []}
+
+    def ai_agent_open_in_pdf_editor(self, pdf_path="", pick_if_empty=False):
+        """Launches AciesPDFEditor directly with the requested submittal PDF."""
+        try:
+            target_path = str(pdf_path or "").strip()
+            if not target_path and pick_if_empty:
+                selection = self._create_file_dialog(
+                    webview.FileDialog.OPEN,
+                    allow_multiple=False,
+                    file_types=("PDF files (*.pdf)", "All files (*.*)"),
+                )
+                if not selection:
+                    return {'status': 'cancelled'}
+                target_path = selection[0] if isinstance(selection, (list, tuple)) else selection
+            return local_agent_service_module.launch_acies_pdf_editor(target_path)
+        except Exception as e:
+            logging.error(f"Error launching AciesPDFEditor: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    @staticmethod
+    def _find_new_outlook_exe():
+        """Returns the new Outlook (olk.exe) app-execution alias when it is installed."""
+        local_appdata = os.environ.get('LOCALAPPDATA') or ''
+        if not local_appdata:
+            return ''
+        alias = os.path.join(local_appdata, 'Microsoft', 'WindowsApps', 'olk.exe')
+        return alias if os.path.exists(alias) else ''
+
+    @staticmethod
+    def _build_mailto_uri(to_addr, cc_addr, subject, body):
+        from urllib.parse import quote
+
+        def _addresses(value):
+            parts = re.split(r'[;,]', str(value or ''))
+            return ','.join(quote(p.strip(), safe='@.+-_') for p in parts if p.strip())
+
+        params = []
+        if cc_addr:
+            params.append(f"cc={_addresses(cc_addr)}")
+        if subject:
+            params.append(f"subject={quote(subject, safe='')}")
+        if body:
+            crlf_body = "\r\n".join(body.splitlines())
+            params.append(f"body={quote(crlf_body, safe='')}")
+        uri = f"mailto:{_addresses(to_addr)}"
+        if params:
+            uri += '?' + '&'.join(params)
+        return uri
+
+    def ai_agent_create_outlook_draft(self, payload):
+        """Opens a ready-to-send email draft: new Outlook when installed, else classic Outlook."""
+        try:
+            data = payload if isinstance(payload, dict) else {}
+            to_addr = str(data.get('to') or '').strip()
+            cc_addr = str(data.get('cc') or '').strip()
+            subject = str(data.get('subject') or '').strip()
+            body = str(data.get('body') or '').strip()
+
+            # The new Outlook has no COM automation; launching olk.exe with a mailto:
+            # link opens its compose window even when classic Outlook owns mailto:.
+            new_outlook = self._find_new_outlook_exe()
+            if new_outlook:
+                try:
+                    subprocess.Popen([new_outlook, self._build_mailto_uri(to_addr, cc_addr, subject, body)])
+                    return {'status': 'ok', 'client': 'new'}
+                except OSError as exc:
+                    logging.warning(f"New Outlook could not open the draft, trying classic Outlook: {exc}")
+
+            def _create_draft():
+                outlook_app, _ = self._get_desktop_outlook_namespace()
+                mail = outlook_app.CreateItem(0)  # olMailItem
+                if to_addr:
+                    mail.To = to_addr
+                if cc_addr:
+                    mail.CC = cc_addr
+                if subject:
+                    mail.Subject = subject
+                if body:
+                    mail.Body = body
+                mail.Display()
+
+            self._run_with_outlook_com(_create_draft)
+            return {'status': 'ok', 'client': 'classic'}
+        except Exception as e:
+            logging.error(f"Error creating Outlook email draft: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_get_integrations_status(self):
+        """Probes Codex, Claude Code, Antigravity, Outlook, AciesPDFEditor, skills, and Gemini setup."""
+        try:
+            svc = self._get_local_agent_service()
+            agents = local_agent_service_module.detect_installed_agents()
+            by_kind = {a.kind: a for a in agents}
+
+            codex_info = local_agent_service_module.probe_codex_integration(by_kind.get("codex"))
+            claude_info = local_agent_service_module.probe_claude_integration(by_kind.get("claude"))
+            agy_agent = by_kind.get("antigravity")
+            antigravity_info = {
+                "installed": bool(agy_agent and agy_agent.is_installed),
+                "isCliHeadless": bool(agy_agent and agy_agent.is_cli_headless),
+                "executablePath": (agy_agent.executable_path or "") if agy_agent else "",
+                "docsUrl": local_agent_service_module.ANTIGRAVITY_DOCS_URL,
+            }
+
+            # _get_desktop_outlook_availability returns an (available, reason) tuple.
+            outlook_avail = {"available": False, "message": "", "installPath": ""}
+            try:
+                available, reason = self._get_desktop_outlook_availability()
+                outlook_avail["available"] = bool(available)
+                outlook_avail["message"] = str(reason or "")
+                if available:
+                    outlook_avail["installPath"] = str(self._find_desktop_outlook_install_path() or "")
+            except Exception as exc:
+                outlook_avail = {"available": False, "message": str(exc), "installPath": ""}
+
+            pdf_exe = local_agent_service_module.find_acies_pdf_editor_exe()
+            skills_info = local_agent_service_module.discover_acies_skills()
+
+            gemini_configured = False
+            try:
+                settings = self.get_user_settings()
+                if isinstance(settings, dict):
+                    gemini_configured = bool(
+                        str(settings.get("geminiApiKey") or settings.get("apiKey") or "").strip()
+                    )
+            except Exception:
+                gemini_configured = False
+
+            app_dir = get_app_data_dir()
+            queue_dir = os.path.join(app_dir, "intake_queue")
+
+            return {
+                "status": "ok",
+                "codex": codex_info,
+                "claude": claude_info,
+                "antigravity": antigravity_info,
+                "desktopOutlook": {
+                    "available": bool(outlook_avail.get("available")),
+                    "message": str(outlook_avail.get("message") or ""),
+                    "installPath": str(outlook_avail.get("installPath") or ""),
+                },
+                "pdfEditor": {
+                    "installed": bool(pdf_exe),
+                    "executablePath": pdf_exe or "",
+                },
+                "skills": {
+                    "allSkills": skills_info["allSkills"],
+                    "byAgent": skills_info["byAgent"],
+                    "missingSlots": skills_info["missingSlots"],
+                },
+                "gemini": {
+                    "configured": gemini_configured,
+                },
+                "intakeQueue": {
+                    "queueDir": queue_dir,
+                    "codexAutomationPrompt": local_agent_service_module.build_codex_daily_automation_prompt(app_dir),
+                },
+            }
+        except Exception as e:
+            logging.error(f"Error probing AI integrations status: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_run_integration_action(self, action_id, payload=None):
+        """Runs a one-click activation or test action from the AI Integrations Hub."""
+        try:
+            act = str(action_id or "").strip().lower()
+            data = payload if isinstance(payload, dict) else {}
+
+            if act == "open_codex_connectors":
+                webbrowser.open(local_agent_service_module.CODEX_CONNECTORS_URL)
+                return {"status": "ok", "message": "Opened ChatGPT / Codex Connectors in your browser."}
+
+            if act == "enable_codex_apps":
+                return local_agent_service_module.enable_codex_apps_feature()
+
+            if act == "open_claude_connectors":
+                webbrowser.open(local_agent_service_module.CLAUDE_CONNECTORS_URL)
+                return {"status": "ok", "message": "Opened Claude Connectors in your browser."}
+
+            if act == "claude_mcp_auth":
+                return local_agent_service_module.launch_claude_mcp_auth_terminal()
+
+            if act == "open_antigravity_docs":
+                webbrowser.open(local_agent_service_module.ANTIGRAVITY_DOCS_URL)
+                return {"status": "ok", "message": "Opened Antigravity page in your browser."}
+
+            if act == "sign_in":
+                return self.ai_agent_sign_in(str(data.get("agentKind") or "codex"))
+
+            if act == "install_agent":
+                return local_agent_service_module.launch_install_terminal(str(data.get("agentKind") or "codex"))
+
+            if act == "test_desktop_outlook":
+                res = self._collect_agent_outlook_emails(folder_id=6, days_back=7, limit=3)
+                if res.get("available"):
+                    cnt = res.get("count", 0)
+                    return {
+                        "status": "ok",
+                        "available": True,
+                        "message": f"Desktop Outlook connected! Sampled {cnt} recent Inbox email(s).",
+                    }
+                return {
+                    "status": "error",
+                    "available": False,
+                    "message": res.get("error") or "Classic Desktop Outlook did not respond. Make sure Outlook is open and signed in.",
+                }
+
+            if act == "sync_acies_skills":
+                return local_agent_service_module.sync_acies_skills_across_agents()
+
+            if act == "launch_pdf_editor":
+                return local_agent_service_module.launch_acies_pdf_editor()
+
+            if act == "open_intake_queue":
+                return self.open_intake_queue_folder()
+
+            return {"status": "error", "message": f"Unknown integration action: {act}"}
+        except Exception as e:
+            logging.error(f"Error running integration action {action_id}: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_refresh_context(
+        self,
+        focus_project_id="",
+        include_project_folder=False,
+        focus_deliverable_id="",
+    ):
+        """Refreshes the live project context snapshot files in the agent workspace."""
+        try:
+            svc = self._get_local_agent_service()
+            ctx = svc.prepare_context_workspace(
+                focus_project_id=str(focus_project_id or ""),
+                include_project_folder=bool(include_project_folder),
+                focus_deliverable_id=str(focus_deliverable_id or ""),
+            )
+            return {'status': 'ok', 'context': ctx}
+        except Exception as e:
+            logging.error(f"Error refreshing AI agent project context: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_start_run(self, payload):
+        """Starts a headless CLI run for Claude Code, Codex CLI, or Antigravity CLI."""
+        try:
+            data = payload if isinstance(payload, dict) else {}
+            svc = self._get_local_agent_service()
+            focus_pid = str(data.get('focusProjectId') or '')
+            user_msg = str(data.get('message') or '')
+            quick_command = str(data.get('quickCommand') or '')
+            if not quick_command and local_agent_service_module.is_email_proposal_request(user_msg):
+                quick_command = 'check_email_deliverables'
+            # Quick commands are built on the project snapshots, so they always get them.
+            include_context = bool(data.get('includeWorkspaceContext', True)) or bool(quick_command)
+            if not include_context:
+                focus_pid = ''
+            extra_files = self._collect_agent_extra_context_files(
+                quick_command=quick_command,
+                focus_project_id=focus_pid,
+            )
+            include_folder = include_context and (
+                bool(data.get('includeProjectFolder', False)) or quick_command == 'review_submittal'
+            )
+            return svc.start_run(
+                agent_kind=str(data.get('agentKind') or 'codex'),
+                user_message=user_msg,
+                session_id=str(data.get('sessionId') or ''),
+                focus_project_id=focus_pid,
+                include_project_folder=include_folder,
+                attached_image_paths=data.get('attachedImagePaths') or [],
+                attached_image_data_urls=data.get('attachedImageDataUrls') or [],
+                focus_deliverable_id=str(data.get('focusDeliverableId') or '') if include_context else '',
+                extra_context_files=extra_files or None,
+                quick_command=quick_command,
+                include_workspace_context=include_context,
+                attached_file_paths=[
+                    str(p) for p in (data.get('attachedFilePaths') or []) if isinstance(p, str) and p.strip()
+                ],
+            )
+        except Exception as e:
+            logging.error(f"Error starting local AI agent run: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_poll_run(self, run_id):
+        """Returns live output, activity, status, and detected proposals for a running agent."""
+        try:
+            svc = self._get_local_agent_service()
+            return svc.poll_run(str(run_id or ''))
+        except Exception as e:
+            logging.error(f"Error polling local AI agent run: {e}")
+            return {'status': 'error', 'errorMessage': str(e)}
+
+    def ai_agent_poll_runs(self, run_ids):
+        """Batch-polls multiple concurrent local AI agent runs in a single call."""
+        try:
+            svc = self._get_local_agent_service()
+            ids = list(run_ids) if isinstance(run_ids, (list, tuple)) else []
+            return {'status': 'ok', 'runs': svc.poll_runs(ids)}
+        except Exception as e:
+            logging.error(f"Error batch-polling local AI agent runs: {e}")
+            return {'status': 'error', 'message': str(e), 'runs': {}}
+
+    def ai_agent_cancel_run(self, run_id):
+        """Cancels an in-flight local AI agent CLI run."""
+        try:
+            svc = self._get_local_agent_service()
+            return svc.cancel_run(str(run_id or ''))
+        except Exception as e:
+            logging.error(f"Error cancelling local AI agent run: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_reset_session(self, session_id=""):
+        """Clears CLI session resume state when starting a new conversation."""
+        try:
+            svc = self._get_local_agent_service()
+            svc.clear_session_continuity(str(session_id or '') or None)
+            return {'status': 'ok'}
+        except Exception as e:
+            logging.error(f"Error resetting local AI agent session: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_sign_in(self, agent_kind):
+        """Opens a terminal to sign into the selected local AI agent CLI."""
+        try:
+            svc = self._get_local_agent_service()
+            return svc.launch_cli_login(str(agent_kind or 'codex'))
+        except Exception as e:
+            logging.error(f"Error launching local AI agent login: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_open_workspace(self):
+        """Opens the staged agent project-context workspace folder in Explorer."""
+        try:
+            svc = self._get_local_agent_service()
+            os.makedirs(svc.workspace_dir, exist_ok=True)
+            result = self.open_path(svc.workspace_dir)
+            result['workspaceDir'] = svc.workspace_dir
+            return result
+        except Exception as e:
+            logging.error(f"Error opening AI agent workspace folder: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_pick_images(self):
+        """Opens a native file picker to attach screenshots/images to an AI chat message."""
+        try:
+            selection = self._create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=True,
+                file_types=(
+                    "Images (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)",
+                    "All files (*.*)",
+                ),
+            )
+            if not selection:
+                return {'status': 'cancelled', 'images': []}
+            paths = list(selection) if isinstance(selection, (list, tuple)) else [selection]
+            mime_map = {
+                '.png': 'image/png',
+                '.jpg': 'image/jpeg',
+                '.jpeg': 'image/jpeg',
+                '.webp': 'image/webp',
+                '.gif': 'image/gif',
+                '.bmp': 'image/bmp',
+            }
+            images = []
+            for path in paths[:8]:
+                if not path or not os.path.isfile(path):
+                    continue
+                ext = os.path.splitext(path)[1].lower()
+                mime = mime_map.get(ext, 'image/png')
+                try:
+                    raw = Path(path).read_bytes()
+                    b64 = base64.b64encode(raw).decode('ascii')
+                    images.append({
+                        'path': str(path),
+                        'name': os.path.basename(path),
+                        'dataUrl': f'data:{mime};base64,{b64}',
+                    })
+                except OSError:
+                    continue
+            return {'status': 'ok', 'images': images}
+        except Exception as e:
+            logging.error(f"Error picking AI assistant images: {e}")
+            return {'status': 'error', 'message': str(e), 'images': []}
+
+    def ai_agent_pick_attachments(self):
+        """Opens a native file picker for AI chat attachments: images, emails, PDFs, Office files, text."""
+        try:
+            selection = self._create_file_dialog(
+                webview.FileDialog.OPEN,
+                allow_multiple=True,
+                file_types=(
+                    "Supported files (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.msg;*.eml;*.pdf;*.docx;*.xlsx;*.xlsm;*.txt;*.csv;*.md;*.json)",
+                    "All files (*.*)",
+                ),
+            )
+            if not selection:
+                return {'status': 'cancelled', 'images': [], 'files': []}
+            paths = list(selection) if isinstance(selection, (list, tuple)) else [selection]
+            mime_map = {
+                '.png': 'image/png',
+                '.jpg': 'image/jpeg',
+                '.jpeg': 'image/jpeg',
+                '.webp': 'image/webp',
+                '.gif': 'image/gif',
+                '.bmp': 'image/bmp',
+            }
+            images = []
+            files = []
+            skipped = []
+            for path in paths[:local_agent_service_module.MAX_FILE_ATTACHMENTS]:
+                if not path or not os.path.isfile(path):
+                    continue
+                name = os.path.basename(path)
+                ext = os.path.splitext(path)[1].lower()
+                try:
+                    size = os.path.getsize(path)
+                    if size > local_agent_service_module.MAX_ATTACHMENT_BYTES:
+                        skipped.append(name)
+                        continue
+                    if ext in mime_map:
+                        b64 = base64.b64encode(Path(path).read_bytes()).decode('ascii')
+                        images.append({
+                            'path': str(path),
+                            'name': name,
+                            'dataUrl': f'data:{mime_map[ext]};base64,{b64}',
+                        })
+                    else:
+                        files.append({'path': str(path), 'name': name, 'size': size})
+                except OSError:
+                    continue
+            return {'status': 'ok', 'images': images, 'files': files, 'skipped': skipped}
+        except Exception as e:
+            logging.error(f"Error picking AI assistant attachments: {e}")
+            return {'status': 'error', 'message': str(e), 'images': [], 'files': []}
+
+    def ai_agent_save_attachment(self, payload):
+        """Saves a dropped/pasted non-image file for an AI chat message; returns its local path."""
+        try:
+            data = payload if isinstance(payload, dict) else {}
+            svc = self._get_local_agent_service()
+            rec = svc.history.save_file_data_url(str(data.get('dataUrl') or ''), str(data.get('name') or ''))
+            if not rec:
+                return {'status': 'error', 'message': 'Could not save the attachment (empty, unreadable, or over 25 MB).'}
+            return {'status': 'ok', 'file': rec}
+        except Exception as e:
+            logging.error(f"Error saving AI assistant attachment: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_list_history(self):
+        """Lists previously saved AI assistant chat sessions."""
+        try:
+            svc = self._get_local_agent_service()
+            return {'status': 'ok', 'sessions': svc.history.list_sessions()}
+        except Exception as e:
+            logging.error(f"Error listing AI agent history: {e}")
+            return {'status': 'error', 'message': str(e), 'sessions': []}
+
+    def ai_agent_load_history(self, session_id):
+        """Loads a saved AI assistant chat session by ID."""
+        try:
+            svc = self._get_local_agent_service()
+            session = svc.history.load_session(str(session_id or ''))
+            if session is None:
+                return {'status': 'error', 'message': 'Chat session not found.'}
+            return {'status': 'ok', 'session': session}
+        except Exception as e:
+            logging.error(f"Error loading AI agent history session: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_save_history(self, session):
+        """Persists an AI assistant chat session to disk."""
+        try:
+            svc = self._get_local_agent_service()
+            saved = svc.history.save_session(session if isinstance(session, dict) else {})
+            return {'status': 'ok', 'session': saved}
+        except Exception as e:
+            logging.error(f"Error saving AI agent history session: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_delete_history(self, session_id):
+        """Deletes a saved AI assistant chat session."""
+        try:
+            svc = self._get_local_agent_service()
+            deleted = svc.history.delete_session(str(session_id or ''))
+            return {'status': 'ok', 'deleted': deleted}
+        except Exception as e:
+            logging.error(f"Error deleting AI agent history session: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    # --- AI Assistant pop-out window -------------------------------------------
+    # The assistant can leave the main window for a window of its own. The chats
+    # travel as a JSON-able snapshot: the main window hands one over when it pops
+    # out, the pop-out keeps the latest copy here while it is open, and whichever
+    # way it closes (Dock back, its close button, or the native X) that copy goes
+    # back to the main window. Agent runs live in the shared service, so a run
+    # that is still going simply keeps being polled by whichever window owns it.
+    # Names start with "_" so pywebview does not expose the state to JavaScript.
+
+    _AI_POPOUT_PAGE = 'ai_assistant_popout.html'
+
+    def _ai_popout_guard(self):
+        lock = getattr(self, '_ai_popout_lock', None)
+        if lock is None:
+            lock = threading.Lock()
+            self._ai_popout_lock = lock
+        return lock
+
+    @staticmethod
+    def _ai_main_window():
+        return webview.windows[0] if webview.windows else None
+
+    @staticmethod
+    def _ai_run_js(target, script):
+        if target is None:
+            return False
+        try:
+            target.run_js(script)
+            return True
+        except Exception as e:
+            logging.warning(f"AI assistant window script failed: {e}")
+            return False
+
+    @staticmethod
+    def _ai_bring_to_front(target, keep_on_top=False):
+        if target is None:
+            return
+        try:
+            target.restore()
+            target.show()
+            # Briefly raising the window above others is the portable way to
+            # bring it forward; a pinned window simply stays on top.
+            target.on_top = True
+            if not keep_on_top:
+                target.on_top = False
+        except Exception as e:
+            logging.debug(f"Could not bring window forward: {e}")
+
+    @staticmethod
+    def _ai_popout_geometry(geometry):
+        data = geometry if isinstance(geometry, dict) else {}
+
+        def pick(key, low, high, default):
+            try:
+                value = int(round(float(data.get(key))))
+            except (TypeError, ValueError):
+                return default
+            return value if low <= value <= high else default
+
+        return {
+            'width': pick('width', 360, 4000, 560),
+            'height': pick('height', 420, 3000, 820),
+            'x': pick('x', -4000, 8000, None),
+            'y': pick('y', -4000, 8000, None),
+        }
+
+    def ai_assistant_popout_open(self, snapshot=None, geometry=None):
+        """Moves the AI Assistant into its own window (or focuses it if already open)."""
+        lock = self._ai_popout_guard()
+        with lock:
+            existing = getattr(self, '_ai_popout_window', None)
+            if existing is None:
+                self._ai_popout_handoff = snapshot if isinstance(snapshot, dict) else None
+                self._ai_popout_latest = self._ai_popout_handoff
+                self._ai_popout_return_open = False
+        if existing is not None:
+            self._ai_bring_to_front(existing, getattr(self, '_ai_popout_on_top', False))
+            return {'status': 'ok', 'reused': True}
+
+        page = BASE_DIR / self._AI_POPOUT_PAGE
+        if not page.is_file():
+            return {'status': 'error', 'message': f'{self._AI_POPOUT_PAGE} is missing from the app folder.'}
+        geo = self._ai_popout_geometry(geometry)
+        try:
+            popout = webview.create_window(
+                'ACIES Assistant',
+                str(page),
+                js_api=self,
+                width=geo['width'],
+                height=geo['height'],
+                x=geo['x'],
+                y=geo['y'],
+                resizable=True,
+                min_size=(360, 420),
+            )
+        except Exception as e:
+            logging.error(f"Could not open the AI Assistant window: {e}")
+            with lock:
+                self._ai_popout_handoff = None
+                self._ai_popout_latest = None
+            return {'status': 'error', 'message': str(e)}
+
+        with lock:
+            self._ai_popout_window = popout
+            self._ai_popout_on_top = False
+        popout.events.closed += lambda: self._on_ai_popout_closed(popout)
+        return {'status': 'ok', 'reused': False}
+
+    def ai_assistant_popout_take_state(self):
+        """Called by the pop-out window once, to receive the chats it was handed."""
+        with self._ai_popout_guard():
+            snapshot = getattr(self, '_ai_popout_handoff', None)
+            self._ai_popout_handoff = None
+        return {'status': 'ok', 'snapshot': snapshot}
+
+    def ai_assistant_popout_sync_state(self, snapshot=None):
+        """Keeps the newest copy of the pop-out's chats for when it closes."""
+        if isinstance(snapshot, dict):
+            with self._ai_popout_guard():
+                self._ai_popout_latest = snapshot
+        return {'status': 'ok'}
+
+    def ai_assistant_popout_dock_back(self, snapshot=None, open_drawer=True):
+        """Closes the pop-out window and returns its chats to the main window."""
+        lock = self._ai_popout_guard()
+        with lock:
+            if isinstance(snapshot, dict):
+                self._ai_popout_latest = snapshot
+            self._ai_popout_return_open = bool(open_drawer)
+            popout = getattr(self, '_ai_popout_window', None)
+        if popout is None:
+            self._ai_popout_return_to_main()
+            return {'status': 'ok'}
+        try:
+            popout.destroy()  # the closed event hands the chats back
+        except Exception as e:
+            logging.warning(f"Could not close the AI Assistant window: {e}")
+            with lock:
+                if getattr(self, '_ai_popout_window', None) is popout:
+                    self._ai_popout_window = None
+            self._ai_popout_return_to_main()
+        return {'status': 'ok'}
+
+    def _on_ai_popout_closed(self, popout):
+        with self._ai_popout_guard():
+            if getattr(self, '_ai_popout_window', None) is not popout:
+                return
+            self._ai_popout_window = None
+        closing = getattr(self, '_application_closing', None)
+        if closing is not None and closing.is_set():
+            return
+        self._ai_popout_return_to_main()
+
+    def _ai_popout_return_to_main(self):
+        with self._ai_popout_guard():
+            self._ai_popout_returned = getattr(self, '_ai_popout_latest', None)
+            self._ai_popout_latest = None
+            self._ai_popout_handoff = None
+            open_drawer = bool(getattr(self, '_ai_popout_return_open', False))
+            self._ai_popout_return_open = False
+        main_window = self._ai_main_window()
+        self._ai_run_js(
+            main_window,
+            'window.aciesAiAssistant && window.aciesAiAssistant.receiveDockBack('
+            + json.dumps({'open': open_drawer})
+            + ');',
+        )
+        if open_drawer:
+            self._ai_bring_to_front(main_window)
+
+    def ai_assistant_take_returned_state(self):
+        """Called by the main window to collect chats coming back from the pop-out."""
+        with self._ai_popout_guard():
+            snapshot = getattr(self, '_ai_popout_returned', None)
+            self._ai_popout_returned = None
+        return {'status': 'ok', 'snapshot': snapshot}
+
+    def ai_assistant_popout_command(self, action, payload=None):
+        """Main window -> pop-out window (focus it, or pass along a request)."""
+        with self._ai_popout_guard():
+            popout = getattr(self, '_ai_popout_window', None)
+            on_top = getattr(self, '_ai_popout_on_top', False)
+        if popout is None:
+            return {'status': 'closed'}
+        action = str(action or '')
+        if action in ('focus', 'open', 'prompt', 'openIntegrations', 'runQuickCommand'):
+            self._ai_bring_to_front(popout, on_top)
+        if action != 'focus':
+            self._ai_run_js(
+                popout,
+                'window.aciesAiAssistant && window.aciesAiAssistant.handleRemoteCommand('
+                + json.dumps(action) + ',' + json.dumps(payload) + ');',
+            )
+        return {'status': 'ok'}
+
+    def ai_assistant_popout_to_main(self, action, payload=None):
+        """Pop-out window -> main window (timesheets, intake proposals, status badge)."""
+        action = str(action or '')
+        main_window = self._ai_main_window()
+        if main_window is None:
+            return {'status': 'error', 'message': 'The main window is not available.'}
+        self._ai_run_js(
+            main_window,
+            'window.aciesAiAssistant && window.aciesAiAssistant.handleFromPopout('
+            + json.dumps(action) + ',' + json.dumps(payload) + ');',
+        )
+        if action in ('openIntakeProposals', 'openTimesheets', 'focusMain'):
+            self._ai_bring_to_front(main_window)
+        return {'status': 'ok'}
+
+    def ai_assistant_popout_set_on_top(self, on_top=False):
+        """Pins the pop-out window above other windows."""
+        with self._ai_popout_guard():
+            popout = getattr(self, '_ai_popout_window', None)
+            self._ai_popout_on_top = bool(on_top)
+        if popout is None:
+            return {'status': 'closed'}
+        try:
+            popout.on_top = bool(on_top)
+        except Exception as e:
+            return {'status': 'error', 'message': str(e)}
+        return {'status': 'ok', 'onTop': bool(on_top)}
+
+    def close_ai_popout_for_shutdown(self):
+        """The app is closing: close the pop-out window too so the process can exit."""
+        with self._ai_popout_guard():
+            popout = getattr(self, '_ai_popout_window', None)
+            self._ai_popout_window = None
+        if popout is not None:
+            try:
+                popout.destroy()
+            except Exception:
+                pass
+
     def _find_expense_signature_row(self, worksheet):
         for row_idx in range(1, worksheet.max_row + 1):
             value = worksheet.cell(row=row_idx, column=1).value
@@ -10121,7 +11668,7 @@ Return ONLY the JSON object.
                     rows_for_image += 1
                     next_row += 1
                 image_start_row += rows_for_image + 1
-            except UnidentifiedImageError:
+            except _get_unidentified_image_error():
                 continue
             except Exception as img_err:
                 logging.warning(f"Could not add image {image_path}: {img_err}")
@@ -10380,6 +11927,99 @@ Return ONLY the JSON object.
             logging.error(f"Error in expense image selection dialog: {e}")
             return {'status': 'error', 'message': str(e)}
 
+    def _get_expense_receipts_root(self):
+        root = get_app_data_path("expense_receipts")
+        os.makedirs(root, exist_ok=True)
+        return os.path.abspath(root)
+
+    def save_expense_receipt(self, upload, context=None):
+        """Stores a receipt dropped onto the expense sheet and reads the date it was taken.
+
+        upload: {name, dataUrl, lastModified (ms since epoch, optional)}
+        context: {weekKey} used to group stored receipts by week.
+        The date comes from photo EXIF / PDF metadata; when the file has none, the
+        file's own modified time is used and reported as dateSource "file".
+        """
+        try:
+            payload = upload or {}
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            if not isinstance(payload, dict):
+                return {'status': 'error', 'message': 'Invalid upload payload.'}
+
+            file_name = os.path.basename(str(payload.get('name') or '').strip()) or 'receipt.jpg'
+            ext = os.path.splitext(file_name)[1].lower()
+            if ext not in EXPENSE_RECEIPT_EXTENSIONS:
+                return {'status': 'error', 'message': f'{file_name} is not an image or PDF.'}
+
+            data, _mime = self._decode_data_url(payload.get('dataUrl') or payload.get('data_url'))
+            if not data:
+                return {'status': 'error', 'message': f'{file_name} is empty.'}
+            if len(data) > EXPENSE_RECEIPT_MAX_BYTES:
+                return {'status': 'error', 'message': f'{file_name} is larger than 40 MB.'}
+
+            context_data = context or {}
+            if isinstance(context_data, str):
+                try:
+                    context_data = json.loads(context_data)
+                except Exception:
+                    context_data = {}
+            week_folder = self._sanitize_email_path_component(
+                context_data.get('weekKey') if isinstance(context_data, dict) else '',
+                'unsorted'
+            )
+
+            root = self._get_expense_receipts_root()
+            target_dir = os.path.abspath(os.path.join(root, week_folder))
+            if not self._is_within_directory(root, target_dir):
+                return {'status': 'error', 'message': 'Invalid destination path.'}
+            os.makedirs(target_dir, exist_ok=True)
+
+            stem = self._sanitize_email_path_component(os.path.splitext(file_name)[0], 'receipt')
+            final_name = f"{uuid.uuid4().hex[:8]}_{stem}{ext}"
+            output_path = os.path.abspath(os.path.join(target_dir, final_name))
+            if not self._is_within_directory(root, output_path):
+                return {'status': 'error', 'message': 'Invalid output path.'}
+            with open(output_path, 'wb') as fh:
+                fh.write(data)
+
+            date, date_source = extract_expense_receipt_date(output_path)
+            if not date:
+                last_modified = payload.get('lastModified')
+                if isinstance(last_modified, (int, float)) and last_modified > 0:
+                    date = _receipt_date_from_timestamp(last_modified / 1000.0)
+                    date_source = 'file' if date else ''
+
+            return {
+                'status': 'success',
+                'path': output_path,
+                'filename': file_name,
+                'date': date,
+                'dateSource': date_source,
+            }
+        except ValueError as e:
+            return {'status': 'error', 'message': str(e)}
+        except Exception as e:
+            logging.error(f"Error saving dropped expense receipt: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def get_expense_receipt_dates(self, paths):
+        """Reads receipt dates for files chosen with the picker (same rules as dropped receipts)."""
+        results = []
+        for raw_path in (paths or []):
+            path = self._coerce_local_file_path(raw_path)
+            date, date_source = ('', '')
+            if path and os.path.isfile(path):
+                date, date_source = extract_expense_receipt_date(path)
+                if not date:
+                    try:
+                        date = _receipt_date_from_timestamp(os.path.getmtime(path))
+                    except OSError:
+                        date = ''
+                    date_source = 'file' if date else ''
+            results.append({'path': raw_path, 'date': date, 'dateSource': date_source})
+        return {'status': 'success', 'receipts': results}
+
     def resolve_expense_attachment_path(self, path):
         """Resolves a stored expense attachment path to an existing local file."""
         try:
@@ -10395,6 +12035,26 @@ Return ONLY the JSON object.
             logging.error(f"Error resolving expense attachment path: {e}")
             return {'status': 'error', 'message': str(e)}
 
+    def _get_cached_image_preview(self, cache_key):
+        cache = getattr(self, "_image_preview_cache", None)
+        if cache is None:
+            return None
+        hit = cache.get(cache_key)
+        if hit is not None:
+            cache.move_to_end(cache_key)
+            return dict(hit)
+        return None
+
+    def _set_cached_image_preview(self, cache_key, payload, max_entries=64):
+        cache = getattr(self, "_image_preview_cache", None)
+        if cache is None:
+            cache = collections.OrderedDict()
+            self._image_preview_cache = cache
+        cache[cache_key] = dict(payload)
+        cache.move_to_end(cache_key)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
+
     def get_expense_image_preview(self, path, max_size=1600):
         """Returns a browser-safe preview data URL for a local expense image."""
         try:
@@ -10406,6 +12066,13 @@ Return ONLY the JSON object.
                 preview_max_size = max(1, int(max_size or 1600))
             except Exception:
                 preview_max_size = 1600
+
+            sig = _data_file_signature(resolved_path)
+            cache_key = ("expense", resolved_path, sig, preview_max_size) if sig is not None else None
+            if cache_key is not None:
+                cached = self._get_cached_image_preview(cache_key)
+                if cached is not None:
+                    return cached
 
             with _open_local_pil_image(resolved_path) as source_img:
                 if hasattr(source_img, 'n_frames') and source_img.n_frames > 1:
@@ -10424,10 +12091,10 @@ Return ONLY the JSON object.
             preview.thumbnail((preview_max_size, preview_max_size), resampling)
 
             buffer = io.BytesIO()
-            preview.save(buffer, format='PNG')
+            preview.save(buffer, format='PNG', compress_level=1)
             encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
 
-            return {
+            result = {
                 'status': 'success',
                 'dataUrl': f'data:image/png;base64,{encoded}',
                 'width': preview.width,
@@ -10435,7 +12102,10 @@ Return ONLY the JSON object.
                 'path': resolved_path,
                 'filename': os.path.basename(resolved_path),
             }
-        except UnidentifiedImageError:
+            if cache_key is not None:
+                self._set_cached_image_preview(cache_key, result)
+            return result
+        except _get_unidentified_image_error():
             resolved_path = self._resolve_expense_image_path(path)
             return {
                 'status': 'unsupported',
@@ -10540,6 +12210,13 @@ Return ONLY the JSON object.
             except Exception:
                 preview_max_size = 1600
 
+            sig = _data_file_signature(resolved_path)
+            cache_key = ("page_asset", resolved_path, sig, preview_max_size) if sig is not None else None
+            if cache_key is not None:
+                cached = self._get_cached_image_preview(cache_key)
+                if cached is not None:
+                    return cached
+
             with _open_local_pil_image(resolved_path) as source_img:
                 if hasattr(source_img, 'n_frames') and source_img.n_frames > 1:
                     source_img.seek(0)
@@ -10557,14 +12234,17 @@ Return ONLY the JSON object.
             preview.thumbnail((preview_max_size, preview_max_size), resampling)
 
             buffer = io.BytesIO()
-            preview.save(buffer, format='PNG')
+            preview.save(buffer, format='PNG', compress_level=1)
             encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
-            return {
+            result = {
                 'status': 'success',
                 'dataUrl': f'data:image/png;base64,{encoded}',
                 'width': preview.width,
                 'height': preview.height,
             }
+            if cache_key is not None:
+                self._set_cached_image_preview(cache_key, result)
+            return result
         except ValueError as e:
             return {'status': 'unsupported', 'message': str(e)}
         except Exception as e:
@@ -12537,38 +14217,38 @@ Return ONLY the JSON object.
         Folders whose name carries the deliverable's tokens sort ahead of the
         rest so a deliverable-specific set wins over a newer unrelated one.
         """
+        wanted_tokens = self._deliverable_pdf_match_tokens(deliverable_name)
+        folders = []
         try:
-            entry_names = os.listdir(self._to_windows_extended_path(pdf_folder))
+            with os.scandir(self._to_windows_extended_path(pdf_folder)) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                        modified = entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    entry_name = entry.name
+                    folder_path = os.path.join(pdf_folder, entry_name)
+                    issued_on = self._parse_deliverable_pdf_issue_date(entry_name)
+                    matches_deliverable = bool(wanted_tokens) and wanted_tokens.issubset(
+                        self._deliverable_pdf_match_tokens(entry_name)
+                    )
+                    folders.append({
+                        'name': entry_name,
+                        'path': folder_path,
+                        'issuedOn': issued_on.isoformat() if issued_on else '',
+                        'matchesDeliverable': matches_deliverable,
+                        '_sortKey': (
+                            1 if matches_deliverable else 0,
+                            1 if issued_on else 0,
+                            issued_on.toordinal() if issued_on else 0,
+                            modified,
+                        ),
+                    })
         except OSError as exc:
             logging.warning("Could not list %s: %s", pdf_folder, exc)
             return []
-
-        wanted_tokens = self._deliverable_pdf_match_tokens(deliverable_name)
-        folders = []
-        for entry_name in entry_names:
-            folder_path = os.path.join(pdf_folder, entry_name)
-            if not os.path.isdir(self._to_windows_extended_path(folder_path)):
-                continue
-            issued_on = self._parse_deliverable_pdf_issue_date(entry_name)
-            try:
-                modified = os.path.getmtime(self._to_windows_extended_path(folder_path))
-            except OSError:
-                modified = 0.0
-            matches_deliverable = bool(wanted_tokens) and wanted_tokens.issubset(
-                self._deliverable_pdf_match_tokens(entry_name)
-            )
-            folders.append({
-                'name': entry_name,
-                'path': folder_path,
-                'issuedOn': issued_on.isoformat() if issued_on else '',
-                'matchesDeliverable': matches_deliverable,
-                '_sortKey': (
-                    1 if matches_deliverable else 0,
-                    1 if issued_on else 0,
-                    issued_on.toordinal() if issued_on else 0,
-                    modified,
-                ),
-            })
 
         folders.sort(key=lambda folder: folder['_sortKey'], reverse=True)
         for folder in folders:
@@ -12577,28 +14257,28 @@ Return ONLY the JSON object.
 
     def _find_deliverable_pdf_in_folder(self, folder_path, discipline):
         """Newest PDF in the folder whose file name carries the discipline."""
+        discipline_token = discipline.upper()
+        matches = []
         try:
-            entry_names = os.listdir(self._to_windows_extended_path(folder_path))
+            with os.scandir(self._to_windows_extended_path(folder_path)) as it:
+                for entry in it:
+                    entry_name = entry.name
+                    stem, extension = os.path.splitext(entry_name)
+                    if extension.lower() != '.pdf':
+                        continue
+                    if discipline_token not in self._deliverable_pdf_match_tokens(stem):
+                        continue
+                    try:
+                        if not entry.is_file():
+                            continue
+                        modified = entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    file_path = os.path.join(folder_path, entry_name)
+                    matches.append((modified, entry_name, file_path))
         except OSError as exc:
             logging.warning("Could not list %s: %s", folder_path, exc)
             return ''
-
-        discipline_token = discipline.upper()
-        matches = []
-        for entry_name in entry_names:
-            stem, extension = os.path.splitext(entry_name)
-            if extension.lower() != '.pdf':
-                continue
-            if discipline_token not in self._deliverable_pdf_match_tokens(stem):
-                continue
-            file_path = os.path.join(folder_path, entry_name)
-            if not os.path.isfile(self._to_windows_extended_path(file_path)):
-                continue
-            try:
-                modified = os.path.getmtime(self._to_windows_extended_path(file_path))
-            except OSError:
-                modified = 0.0
-            matches.append((modified, entry_name, file_path))
 
         if not matches:
             return ''
@@ -16481,7 +18161,7 @@ Return ONLY the JSON object.
             if not os.path.exists(source_ext):
                 return {'status': 'error', 'message': 'Source path does not exist.'}
 
-            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
 
             if backup_type == 'server':
                 backup_root = os.path.join(os.path.dirname(source_path), 'Archive')
@@ -17434,13 +19114,14 @@ TASK 3: LOAD TYPES
 
             cb_enforce_rate_limit()
 
+            panel_data_cls = _get_panel_schema_models()["PanelData"]
             response, used_model = self._generate_content_with_model_fallback(
                 client,
                 PANEL_SCHEDULE_GEMINI_MODELS,
                 contents=[prompt, *gemini_images],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=PanelData
+                    response_schema=panel_data_cls
                 ),
             )
         finally:
@@ -17456,10 +19137,10 @@ TASK 3: LOAD TYPES
             if not raw_text.strip():
                 raise RuntimeError("AI returned an empty response. Please try again.")
             data = json.loads(raw_text)
-            if hasattr(PanelData, "model_validate"):
-                panel_data = PanelData.model_validate(data)
+            if hasattr(panel_data_cls, "model_validate"):
+                panel_data = panel_data_cls.model_validate(data)
             else:
-                panel_data = PanelData.parse_obj(data)
+                panel_data = panel_data_cls.parse_obj(data)
 
         panel_data.panel_name = panel_name
         return panel_data
@@ -17637,13 +19318,14 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
 
             prompt = self._build_canvas_panel_classification_prompt(len(loaded), notes)
 
+            classification_cls = _get_panel_schema_models()["CanvasPanelClassification"]
             response, used_model = self._generate_content_with_model_fallback(
                 client,
                 PANEL_SCHEDULE_GEMINI_MODELS,
                 contents=[prompt, *gemini_images],
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=CanvasPanelClassification
+                    response_schema=classification_cls
                 ),
             )
         finally:
@@ -17659,10 +19341,10 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             if not raw_text.strip():
                 raise RuntimeError("AI returned an empty response. Please try again.")
             data = json.loads(raw_text)
-            if hasattr(CanvasPanelClassification, "model_validate"):
-                parsed = CanvasPanelClassification.model_validate(data)
+            if hasattr(classification_cls, "model_validate"):
+                parsed = classification_cls.model_validate(data)
             else:
-                parsed = CanvasPanelClassification.parse_obj(data)
+                parsed = classification_cls.parse_obj(data)
         return parsed, loaded
 
     def _coerce_canvas_panel_classification(self, parsed, resolved, classified):
@@ -18508,6 +20190,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             if not isinstance(raw_source, dict):
                 continue
             kind = str(raw_source.get('kind') or 'file').strip()
+            target_name = str(raw_source.get('targetName') or '').strip()
+            target_dir = str(raw_source.get('targetDir') or '').strip()
             if kind == 'zipEntry':
                 zip_path = os.path.normpath(str(raw_source.get('zipPath') or '').strip())
                 entry_name = str(raw_source.get('entryName') or '').strip().replace('\\', '/')
@@ -18525,7 +20209,11 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'projectRoot': os.path.normpath(project_root) if project_root else '',
                     'displayPath': str(raw_source.get('displayPath') or f'{zip_path}::{entry_name}').strip(),
                 }
-                key = ('zipEntry', os.path.normcase(zip_path), entry_name.lower())
+                if target_name:
+                    source['targetName'] = target_name
+                if target_dir:
+                    source['targetDir'] = os.path.normpath(target_dir)
+                key = ('zipEntry', os.path.normcase(zip_path), entry_name.lower(), target_name.lower())
             else:
                 path = os.path.normpath(str(raw_source.get('path') or '').strip())
                 if not path or os.path.splitext(path)[1].lower() != '.dwg':
@@ -18540,7 +20228,11 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 project_root = str(raw_source.get('projectRoot') or '').strip()
                 if project_root:
                     source['projectRoot'] = os.path.normpath(project_root)
-                key = ('file', os.path.normcase(path))
+                if target_name:
+                    source['targetName'] = target_name
+                if target_dir:
+                    source['targetDir'] = os.path.normpath(target_dir)
+                key = ('file', os.path.normcase(path), target_name.lower())
             if key in seen:
                 continue
             seen.add(key)
@@ -18761,14 +20453,18 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 lower_name = filename.lower()
                 if lower_name.endswith('.dwg'):
                     try:
-                        file_mtime = os.path.getmtime(full_path)
+                        stat = os.stat(full_path)
+                        file_mtime = stat.st_mtime
+                        size_bytes = int(stat.st_size)
                     except Exception:
                         file_mtime = 0
+                        size_bytes = 0
                     candidates.append({
                         'matchKey': os.path.splitext(filename)[0].lower(),
                         'package': package,
                         'folderMtime': folder_mtime,
                         'fileMtime': file_mtime,
+                        'sizeBytes': size_bytes,
                         'source': {
                             'kind': 'file',
                             'path': os.path.normpath(full_path),
@@ -18796,6 +20492,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                                 'package': package or filename,
                                 'folderMtime': folder_mtime,
                                 'fileMtime': max(zip_mtime, self._zipinfo_timestamp(info)),
+                                'sizeBytes': int(getattr(info, 'file_size', 0) or 0),
                                 'source': {
                                     'kind': 'zipEntry',
                                     'zipPath': os.path.normpath(full_path),
@@ -18963,6 +20660,19 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             with open(CAD_AUTO_SELECT_TRACE_FILE, 'a', encoding='utf-8') as trace_file:
                 trace_file.write(
                     json.dumps(payload, ensure_ascii=True, default=str) + '\n')
+            # Keep the trace log bounded (trim to ~1 MB once it exceeds 2 MB).
+            try:
+                size = os.path.getsize(CAD_AUTO_SELECT_TRACE_FILE)
+                if size > 2 * 1024 * 1024:
+                    with open(CAD_AUTO_SELECT_TRACE_FILE, 'rb') as rf:
+                        rf.seek(max(0, size - 1024 * 1024))
+                        tail = rf.read()
+                    nl = tail.find(b'\n')
+                    if nl != -1:
+                        tail = tail[nl + 1:]
+                    _atomic_write_bytes(CAD_AUTO_SELECT_TRACE_FILE, tail, fsync=False)
+            except OSError:
+                pass
         except Exception:
             pass
 
@@ -19010,8 +20720,19 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'lineCount': 0,
                 }
 
-            with open(CAD_AUTO_SELECT_TRACE_FILE, 'r', encoding='utf-8') as trace_file:
-                lines = trace_file.read().splitlines()
+            # Read only from the tail of the file so multi-MB trace logs stay fast.
+            file_size = os.path.getsize(CAD_AUTO_SELECT_TRACE_FILE)
+            chunk_size = min(file_size, max(65536, limit * 1024))
+            with open(CAD_AUTO_SELECT_TRACE_FILE, 'rb') as trace_file:
+                if file_size > chunk_size:
+                    trace_file.seek(file_size - chunk_size)
+                    raw_tail = trace_file.read()
+                    first_nl = raw_tail.find(b'\n')
+                    if first_nl != -1:
+                        raw_tail = raw_tail[first_nl + 1:]
+                else:
+                    raw_tail = trace_file.read()
+            lines = raw_tail.decode('utf-8', errors='replace').splitlines()
             selected_lines = lines[-limit:]
             entries = []
             for line in selected_lines:
@@ -19195,6 +20916,14 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         ).strip() if normalized_project_path else ''
         project_root_by_id = self._find_workroom_project_root_by_id(
             normalized_project_path)
+
+        # A folder someone confirmed in the AutoCAD ribbon wins over the naming rules.
+        confirmed_root = project_root_by_id or normalized_project_path
+        if confirmed_root:
+            _add_candidate(
+                project_map.read_project_map_folder(confirmed_root, resolved_discipline.lower()),
+                'project_map_confirmed',
+            )
 
         if project_root_by_id:
             _add_candidate(
@@ -20820,6 +22549,170 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         notify(f"{reason} Choose the drawings to prepare...")
         return []
 
+    def _resolve_project_xrefs_folder(self, project_root):
+        """Returns the project's Xrefs (or Xref) folder path, preferring an existing directory."""
+        root = str(project_root or '').strip()
+        if not root:
+            return ''
+        confirmed = project_map.read_project_map_folder(root, 'xrefs')
+        if confirmed:
+            return confirmed
+        for candidate_name in ('Xrefs', 'Xref', 'XREFs', 'XREF'):
+            candidate = os.path.join(root, candidate_name)
+            if os.path.isdir(candidate):
+                return os.path.normpath(candidate)
+        return os.path.normpath(os.path.join(root, 'Xrefs'))
+
+    def preview_new_backgrounds(self, launch_context=None, activity_id=None):
+        """Inspects active discipline DWGs, Xrefs/, and Arch/ and builds a verified decision plan.
+
+        Uses Google's gemini-decision-1 Decisions API (falling back to local filename/date rules)
+        so the user can inspect every proposed replacement, confidence score, and assumption
+        before archiving existing XREFs or cleaning any new architectural drawings.
+        """
+        import new_backgrounds
+
+        def notify(message):
+            self._notify_tool_status('toolCleanXrefs', message, activity_id=activity_id)
+
+        try:
+            if self.test_mode:
+                return {'status': 'fallback_manual', 'reason': 'Test mode uses direct selection.'}
+
+            settings = self.get_user_settings()
+            acad_path = str(settings.get('autocadPath') or '').strip()
+            if not acad_path or not os.path.isfile(acad_path):
+                raise Exception("No AutoCAD version selected in settings.")
+
+            context = self._resolve_workroom_context(settings, launch_context)
+            project_path = self._get_workflow_project_path(settings, launch_context)
+            if not project_path or not os.path.isdir(project_path):
+                return {
+                    'status': 'fallback_manual',
+                    'reason': 'No project folder selected. Choose DWG or ZIP files manually.',
+                }
+
+            discipline = context.get('discipline') or self._primary_discipline_from_settings(settings)
+            discipline_short = self._clean_xrefs_discipline_short(discipline)
+            folder_resolution = self._resolve_workroom_discipline_folder(project_path, discipline)
+            discipline_folder = folder_resolution.get('resolved_folder') or ''
+            discipline_dwgs = self._list_base_level_dwgs(discipline_folder) if discipline_folder else []
+            if not discipline_dwgs:
+                return {
+                    'status': 'fallback_manual',
+                    'reason': f"No {discipline} DWG files were found in this project. Choose files manually.",
+                }
+
+            arch_resolution = self._resolve_workroom_discipline_folder(project_path, 'Arch')
+            arch_folder = arch_resolution.get('resolved_folder') or ''
+            if not arch_folder or not os.path.isdir(arch_folder):
+                return {
+                    'status': 'fallback_manual',
+                    'reason': 'No Arch folder was found in this project. Choose DWG or ZIP files manually.',
+                }
+
+            project_root = (
+                self._find_workroom_project_root_by_id(project_path)
+                or os.path.normpath(project_path)
+            )
+            xrefs_folder = self._resolve_project_xrefs_folder(project_root)
+
+            notify(f"Scanning {len(discipline_dwgs)} {discipline} drawing(s) for XREFs in use...")
+            scan_results = self._read_workflow_xref_scan_results(
+                settings, discipline_dwgs, notify=notify)
+
+            include_zips = _normalize_workflow_cad_defaults(
+                (settings or {}).get('workflowCadDefaults')
+            ).get('cleanXrefsSearchZipArchives', True)
+            notify("Inventorying Arch subfolders and ZIP packages...")
+            raw_candidates = self._iter_arch_dwg_source_candidates(
+                arch_folder, project_root, include_zips=include_zips)
+            for candidate in raw_candidates:
+                candidate['targetKey'] = self._clean_xrefs_target_basename(
+                    candidate.get('matchKey'), discipline_short).lower()
+
+            api_key = self._resolve_panel_schedule_api_key()
+            if api_key and raw_candidates and scan_results:
+                notify("Evaluating background replacements with Google gemini-decision-1...")
+            else:
+                notify("Evaluating background replacements with local filename & date rules...")
+
+            clean_options = dict(settings.get('cleanDwgOptions') or {})
+            preview = new_backgrounds.build_new_backgrounds_preview(
+                project_root=project_root,
+                discipline=discipline,
+                discipline_short=discipline_short,
+                discipline_folder=discipline_folder,
+                xrefs_folder=xrefs_folder,
+                arch_folder=arch_folder,
+                discipline_dwgs=discipline_dwgs,
+                scan_results=scan_results,
+                raw_candidates=raw_candidates,
+                clean_options=clean_options,
+                api_key=api_key,
+                use_ai=True,
+            )
+
+            if not preview.get('items'):
+                return {
+                    'status': 'fallback_manual',
+                    'reason': f"The {discipline} drawings do not reference any external DWGs. Choose files manually.",
+                }
+
+            notify("Waiting for background replacement verification...")
+            return preview
+        except Exception as exc:
+            logging.error("preview_new_backgrounds failed: %s", exc)
+            return {'status': 'error', 'message': str(exc)}
+
+    def pick_new_background_source_file(self, default_directory=None):
+        """Opens the existing DWG/ZIP picker so the user can manually assign a source file in the review dialog."""
+        try:
+            script_path = os.path.join(BASE_DIR, "scripts", "removeXREFPaths.ps1")
+            if not os.path.exists(script_path):
+                raise Exception("removeXREFPaths.ps1 not found in scripts directory.")
+            settings = self.get_user_settings()
+            acad_path = str(settings.get('autocadPath') or '').strip()
+            if not acad_path:
+                raise Exception("No AutoCAD version selected in settings.")
+
+            output_fd, output_path = tempfile.mkstemp(
+                prefix='xref-pick-', suffix='.json',
+                dir=self._get_cad_handoff_dir())
+            os.close(output_fd)
+            try:
+                command = self._build_powershell_script_command(
+                    script_path,
+                    '-AcadCore',
+                    acad_path,
+                    '-SelectionOutputPath',
+                    output_path,
+                )
+                if default_directory and os.path.isdir(str(default_directory)):
+                    command.extend(['-DefaultDirectory', str(default_directory)])
+                return_code, last_error = self._run_selection_script(command)
+                if return_code != 0:
+                    raise Exception(
+                        last_error or f"File selection finished with error code {return_code}.")
+                try:
+                    with open(output_path, 'r', encoding='utf-8-sig') as handle:
+                        raw_sources = json.load(handle)
+                except (OSError, ValueError):
+                    raw_sources = []
+            finally:
+                try:
+                    os.remove(output_path)
+                except OSError:
+                    pass
+
+            sources = self._normalize_dwg_file_sources(raw_sources, require_exists=True)
+            if not sources:
+                return {'status': 'cancelled'}
+            return {'status': 'success', 'sources': sources}
+        except Exception as exc:
+            logging.error("pick_new_background_source_file failed: %s", exc)
+            return {'status': 'error', 'message': str(exc)}
+
     def select_clean_xrefs_sources(self, launch_context=None, activity_id=None):
         """Settles which drawings New Backgrounds prepares before the run waits for its turn.
 
@@ -21713,19 +23606,28 @@ def _show_startup_problem(message, download_url=None):
             logging.warning("Could not open %s: %s", download_url, exc)
 
 
-def _preload_slow_modules(stop_event, delay_seconds=2.0):
-    """Imports the lazily loaded libraries once the window has had time to appear.
+def _preload_slow_modules(stop_event, delay_seconds=2.0, page_loaded_event=None):
+    """Imports the lazily loaded libraries once the window has finished loading.
 
-    Startup no longer waits for them, but without this the first AI request, Excel
-    export or symbol count would pay their combined import time (~2.5s) on demand.
+    Waiting until WebView2 finishes initial page load (plus a brief settle window)
+    prevents background imports from competing for the Python GIL during first render.
     """
+    if page_loaded_event is not None:
+        # Wait up to 8s for initial UI boot so startup IPC calls stay uncontended.
+        deadline = time.monotonic() + 8.0
+        while not page_loaded_event.is_set() and not stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            page_loaded_event.wait(min(0.25, remaining))
     if stop_event.wait(delay_seconds):
         return
     loaders = (
-        ("google.genai", genai.preload),
-        ("google.genai.types", types.preload),
+        ("PIL.Image", PILImage.preload),
         ("requests", requests.preload),
         ("openpyxl", openpyxl.preload),
+        ("google.genai", genai.preload),
+        ("google.genai.types", types.preload),
         ("symbol counter dependencies", symbol_counter_module.preload_dependencies),
     )
     started = time.monotonic()
@@ -21737,6 +23639,25 @@ def _preload_slow_modules(stop_event, delay_seconds=2.0):
         except Exception as exc:
             logging.warning("Could not preload %s: %s", name, exc)
     logging.info("Preloaded slow modules in %.2fs", time.monotonic() - started)
+
+
+APP_ICON_FILE_NAME = 'acies.ico'
+APP_USER_MODEL_ID = 'ACIESEngineering.ACIESScheduler'
+
+
+def _use_own_taskbar_identity():
+    """Groups the window under ACIES on the taskbar instead of python.exe.
+
+    Without its own AppUserModelID, a window opened by python.exe (run.cmd, pm.exe)
+    is grouped with Python and shows Python's icon on the taskbar.
+    """
+    if sys.platform != 'win32':
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception as exc:
+        logging.warning("Could not set the taskbar identity: %s", exc)
 
 
 def run():
@@ -21754,13 +23675,8 @@ def run():
     _export_pdf_helper_python()
     # Ensure current working directory is set to ProjectManagement folder so relative paths (styles.css, script.js, assets) resolve properly
     os.chdir(str(BASE_DIR))
+    _use_own_taskbar_identity()
     api = Api()
-    threading.Thread(
-        target=_preload_slow_modules,
-        args=(api._application_closing,),
-        name='preload-slow-modules',
-        daemon=True,
-    ).start()
     index_html_path = str(BASE_DIR / 'index.html')
     window = webview.create_window(
         'ACIES Desktop Application',
@@ -21772,10 +23688,20 @@ def run():
         min_size=(1024, 768)
     )
     window.events.closing += api.begin_shutdown
+    window.events.closing += api.close_ai_popout_for_shutdown
     page_loaded = threading.Event()
     window.events.loaded += lambda: page_loaded.set()
+    threading.Thread(
+        target=_preload_slow_modules,
+        args=(api._application_closing,),
+        kwargs={'delay_seconds': 2.0, 'page_loaded_event': page_loaded},
+        name='preload-slow-modules',
+        daemon=True,
+    ).start()
     try:
-        webview.start()
+        # pywebview applies this icon to every window it opens (title bar and taskbar).
+        app_icon = BASE_DIR / 'assets' / APP_ICON_FILE_NAME
+        webview.start(icon=str(app_icon) if app_icon.is_file() else None)
     except Exception:
         # Without a console the user would otherwise see nothing at all.
         if not page_loaded.is_set():
@@ -21815,6 +23741,26 @@ def run():
         )
         logging.shutdown()
         os._exit(0)
+
+
+def __getattr__(name):
+    """Lazily expose heavy optional symbols on `main` without eager startup imports."""
+    if name in (
+        "BaseModel",
+        "Field",
+        "CircuitItem",
+        "PanelData",
+        "CanvasPanelImageRole",
+        "CanvasPanelClassification",
+    ):
+        return _get_panel_schema_models()[name]
+    if name == "UnidentifiedImageError":
+        return _get_unidentified_image_error()
+    if name in ("LightingPlanValidationError", "analyze_lighting_plan"):
+        return getattr(lighting_plan_module.preload(), name)
+    if name in ("SymbolCounterError", "SymbolCounterService"):
+        return getattr(symbol_counter_module.preload(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # --- Main Application Setup ---

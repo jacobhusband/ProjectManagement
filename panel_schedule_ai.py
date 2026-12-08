@@ -445,13 +445,23 @@ def inspect_sources(
             dest.write_bytes(raw_bytes)
             resolved_files.append((dest, name, True))
 
+    image_file_count = sum(1 for fp, _, _ in resolved_files if fp.suffix.lower() in IMAGE_EXTENSIONS)
+    eager_viewer_encoding = image_file_count <= 6
+
     for file_path, display_name, is_temp in resolved_files:
         ext = file_path.suffix.lower()
         if ext in IMAGE_EXTENSIONS:
             try:
-                viewer_img = _open_normalized_pil(file_path, STUDIO_MAX_VIEWER_IMAGE_EDGE)
-                thumb_img = _resize_pil_image(viewer_img, STUDIO_MAX_THUMB_EDGE)
-                width, height = viewer_img.size
+                if eager_viewer_encoding:
+                    viewer_img = _open_normalized_pil(file_path, STUDIO_MAX_VIEWER_IMAGE_EDGE)
+                    thumb_img = _resize_pil_image(viewer_img, STUDIO_MAX_THUMB_EDGE)
+                    width, height = viewer_img.size
+                    viewer_data_url = _pil_to_data_url(viewer_img, fmt="JPEG", quality=86)
+                else:
+                    # Large photo batches defer 3200px base64 encoding until viewed in lightbox/review.
+                    thumb_img = _open_normalized_pil(file_path, STUDIO_MAX_THUMB_EDGE)
+                    width, height = thumb_img.size
+                    viewer_data_url = ""
                 items.append(
                     {
                         "id": f"src_{uuid.uuid4().hex[:10]}",
@@ -469,7 +479,7 @@ def inspect_sources(
                         "height": height,
                         "dhash": _compute_image_dhash(thumb_img),
                         "thumbDataUrl": _pil_to_data_url(thumb_img, fmt="JPEG", quality=78),
-                        "viewerDataUrl": _pil_to_data_url(viewer_img, fmt="JPEG", quality=86),
+                        "viewerDataUrl": viewer_data_url,
                     }
                 )
             except Exception as exc:
