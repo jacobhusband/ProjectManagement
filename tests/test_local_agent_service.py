@@ -333,7 +333,8 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
 
         proj_ts = json.loads((ws / "PROJECT_TIMESHEETS.json").read_text(encoding="utf-8"))
         self.assertIn("2026-12-07", proj_ts["weeks"])
-        self.assertTrue((ws / ".agy_headless_settings.json").is_file())
+        agy_settings = json.loads((ws / ".agy_headless_settings.json").read_text(encoding="utf-8"))
+        self.assertIn("read_file(*)", agy_settings["permissions"]["allow"])
         self.assertTrue((ws / "INTAKE_PROPOSALS_SCHEMA.md").is_file())
 
         prompt = svc.build_prompt("What is left on this deliverable?", info, is_resuming=False, include_project_folder=True)

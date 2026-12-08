@@ -766,7 +766,9 @@ def format_antigravity_stream_input(prompt: str) -> str:
 def ensure_antigravity_headless_settings_file(workspace_dir: str) -> str:
     os.makedirs(workspace_dir, exist_ok=True)
     path = os.path.join(workspace_dir, ".agy_headless_settings.json")
-    payload = {"permissions": {"allow": ["command(*)"]}}
+    # Headless agy auto-denies any tool without an allow-rule. read_file(*) lets
+    # it open project files (including UNC paths on the P: share) and attachments.
+    payload = {"permissions": {"allow": ["command(*)", "read_file(*)"]}}
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     return path
