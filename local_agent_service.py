@@ -78,9 +78,35 @@ MAX_FOLDER_ENTRIES = 60
 MAX_FILE_ATTACHMENTS = 10
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_ATTACHMENT_TEXT_CHARS = 60000
+# What a chat can attach as context. The engineer picks any combination in the UI.
+CONTEXT_SOURCE_DELIVERABLES = "deliverables"  # project data: deliverables, notes, tasks, pages
+CONTEXT_SOURCE_EMAILS = "emails"  # recent Outlook emails, collected by the app
+CONTEXT_SOURCE_FOLDER = "folder"  # read access to the focused project's folder
+CONTEXT_SOURCE_TIMESHEETS = "timesheets"
+CONTEXT_SOURCE_NOTES = "notes"  # global pages and scratchpad
+CONTEXT_SOURCES = (
+    CONTEXT_SOURCE_DELIVERABLES,
+    CONTEXT_SOURCE_EMAILS,
+    CONTEXT_SOURCE_FOLDER,
+    CONTEXT_SOURCE_TIMESHEETS,
+    CONTEXT_SOURCE_NOTES,
+)
+# Kept between runs; every other top-level workspace file is rewritten each run.
+_PERSISTENT_WORKSPACE_FILES = frozenset({".agy_headless_settings.json"})
+
 PLAIN_TEXT_ATTACHMENT_EXTS = {
     ".txt", ".md", ".csv", ".tsv", ".json", ".log", ".xml", ".html", ".htm", ".ini", ".yaml", ".yml",
 }
+
+
+def normalize_context_sources(sources: Optional[Sequence[str]]) -> frozenset:
+    """Keeps only known context source names (case-insensitive)."""
+    if not sources:
+        return frozenset()
+    if isinstance(sources, str):
+        sources = [sources]
+    wanted = {str(s or "").strip().lower() for s in sources}
+    return frozenset(s for s in CONTEXT_SOURCES if s in wanted)
 
 
 def _utc_now_iso() -> str:
@@ -1010,6 +1036,23 @@ def _list_project_folder_shallow(folder_path: str) -> List[str]:
     return entries
 
 
+def _build_project_folder_markdown(project: Dict[str, Any], folder: str) -> str:
+    pid = project.get("id") or ""
+    pname = project.get("name") or ""
+    lines = [f"# Project Folder: {pid} — {pname}".strip(), ""]
+    if not folder:
+        lines.append("*(No project folder is set for this project.)*")
+        return "\n".join(lines)
+    lines.append(f"Folder: `{folder}`")
+    lines.append("")
+    listing = _list_project_folder_shallow(folder)
+    if listing:
+        lines.extend(f"- {entry}" for entry in listing)
+    else:
+        lines.append("*(Folder not accessible or empty from this workstation.)*")
+    return "\n".join(lines)
+
+
 def _build_active_project_markdown(
     raw_project: Dict[str, Any],
     indexed_project: Dict[str, Any],
@@ -1841,25 +1884,41 @@ class LocalAgentService:
         session_id: str = "",
         include_workspace_context: bool = True,
         attached_file_paths: Optional[Sequence[str]] = None,
+        context_sources: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Writes fresh, clean context snapshots into a scope-isolated workspace directory.
 
         When `focus_project_id` matches a project, the workspace contains ONLY that project's
         context (so the agent stays strictly focused on just that project and its selected
-        deliverable). Otherwise, it stages all projects, notes, and recent timesheets.
+        deliverable). Otherwise, it covers all projects.
 
-        When `include_workspace_context` is False, no project, notes, or timesheet data is
-        staged: the agent gets only the message, attachments, and the action-card schema.
+        `context_sources` picks what is staged (see CONTEXT_SOURCES): project data
+        ("deliverables"), read access to the project folder ("folder"), timesheets, and
+        global notes. Emails are a source too, but the app collects them from Outlook and
+        passes them in `extra_context_files`. With no sources, nothing but the message,
+        attachments, and the action-card schema is staged. When `context_sources` is None,
+        `include_workspace_context` and `include_project_folder` pick the classic defaults.
         """
         os.makedirs(self.workspace_dir, exist_ok=True)
 
-        if not include_workspace_context:
+        if context_sources is not None:
+            sources = normalize_context_sources(context_sources)
+            if not sources:
+                return self._prepare_message_only_workspace(
+                    attached_image_paths=attached_image_paths,
+                    extra_context_files=extra_context_files,
+                    session_id=session_id,
+                    attached_file_paths=attached_file_paths,
+                )
+        elif not include_workspace_context:
             return self._prepare_message_only_workspace(
                 attached_image_paths=attached_image_paths,
                 extra_context_files=extra_context_files,
                 session_id=session_id,
                 attached_file_paths=attached_file_paths,
             )
+        else:
+            sources = None  # classic defaults, resolved once the scope is known
 
         raw_tasks = self._safe_read_json("tasks.json", [])
         projects_raw = raw_tasks if isinstance(raw_tasks, list) else []
@@ -1880,10 +1939,33 @@ class LocalAgentService:
                     focused_project = idx_p
                     break
 
+        if sources is None:
+            classic = {CONTEXT_SOURCE_DELIVERABLES, CONTEXT_SOURCE_TIMESHEETS}
+            if focused_project is None:
+                classic.add(CONTEXT_SOURCE_NOTES)
+            if include_project_folder:
+                classic.add(CONTEXT_SOURCE_FOLDER)
+            sources = frozenset(classic)
+        want_deliverables = CONTEXT_SOURCE_DELIVERABLES in sources
+        want_timesheets = CONTEXT_SOURCE_TIMESHEETS in sources
+        want_notes = CONTEXT_SOURCE_NOTES in sources
+        want_folder = CONTEXT_SOURCE_FOLDER in sources and focused_project is not None
+
         target_ws = self._scope_workspace_dir(focused_project, session_id=session_id)
         os.makedirs(target_ws, exist_ok=True)
+        self._clear_staged_context_files(target_ws)
 
-        raw_ts = self._safe_read_json("timesheets.json", {})
+        context_files: List[Dict[str, str]] = []
+
+        def _write(name: str, payload: Any, description: str) -> None:
+            with open(os.path.join(target_ws, name), "w", encoding="utf-8") as fh:
+                if isinstance(payload, str):
+                    fh.write(payload)
+                else:
+                    json.dump(payload, fh, indent=2, ensure_ascii=False)
+            context_files.append({"name": name, "description": description})
+
+        raw_ts = self._safe_read_json("timesheets.json", {}) if want_timesheets else {}
         schema_path = os.path.join(target_ws, "INTAKE_PROPOSALS_SCHEMA.md")
         with open(schema_path, "w", encoding="utf-8") as fh:
             fh.write(INTAKE_PROPOSALS_SCHEMA_MD)
@@ -1901,23 +1983,29 @@ class LocalAgentService:
                         }
                         break
 
-            active_md = _build_active_project_markdown(
-                focused_raw,
-                focused_project,
-                include_project_folder=include_project_folder,
-                focus_deliverable_id=focus_deliverable_id,
-            )
-            with open(os.path.join(target_ws, "ACTIVE_PROJECT_CONTEXT.md"), "w", encoding="utf-8") as fh:
-                fh.write(active_md)
+            if want_deliverables:
+                _write(
+                    "ACTIVE_PROJECT_CONTEXT.md",
+                    _build_active_project_markdown(
+                        focused_raw,
+                        focused_project,
+                        include_project_folder=want_folder,
+                        focus_deliverable_id=focus_deliverable_id,
+                    ),
+                    "Full deep-dive for this project (selected deliverable, metadata, notes, project page, "
+                    "subpages, all deliverables, tasks, linked emails, coordination items, lighting schedule"
+                    + (", and a folder snapshot)." if want_folder else ")."),
+                )
+                _write("PROJECT_DATA.json", focused_project, "Complete structured JSON for this project only.")
 
-            with open(os.path.join(target_ws, "PROJECT_DATA.json"), "w", encoding="utf-8") as fh:
-                json.dump(focused_project, fh, indent=2, ensure_ascii=False)
+            if want_timesheets:
+                _write(
+                    "PROJECT_TIMESHEETS.json",
+                    _build_recent_timesheets(raw_ts, filter_project_id=focused_project.get("id", "")),
+                    "Recent timesheet entries logged to this project.",
+                )
 
-            proj_ts = _build_recent_timesheets(raw_ts, filter_project_id=focused_project.get("id", ""))
-            with open(os.path.join(target_ws, "PROJECT_TIMESHEETS.json"), "w", encoding="utf-8") as fh:
-                json.dump(proj_ts, fh, indent=2, ensure_ascii=False)
-
-            if include_project_folder:
+            if want_folder:
                 cand_dir = (
                     focused_project.get("localProjectPath")
                     if focused_project.get("workLocally") and focused_project.get("localProjectPath")
@@ -1925,6 +2013,12 @@ class LocalAgentService:
                 )
                 if cand_dir and os.path.isdir(cand_dir):
                     extra_readable_dirs.append(cand_dir)
+                if not want_deliverables:
+                    _write(
+                        "PROJECT_FOLDER.md",
+                        _build_project_folder_markdown(focused_project, cand_dir or ""),
+                        "Top-level listing of this project's folder on disk.",
+                    )
             scope = "project"
             active_deliverables = sum(
                 1
@@ -1932,23 +2026,35 @@ class LocalAgentService:
                 if not _is_completed_status(d.get("status", ""))
             )
         else:
-            overview_md = _build_projects_overview_markdown(indexed_projects)
-            with open(os.path.join(target_ws, "PROJECTS_OVERVIEW.md"), "w", encoding="utf-8") as fh:
-                fh.write(overview_md)
-
-            with open(os.path.join(target_ws, "PROJECTS_INDEX.json"), "w", encoding="utf-8") as fh:
-                json.dump(indexed_projects, fh, indent=2, ensure_ascii=False)
-
-            raw_notes = self._safe_read_json("notes.json", {})
-            notes_summary = _build_notes_summary(raw_notes)
-            with open(os.path.join(target_ws, "NOTES_SUMMARY.json"), "w", encoding="utf-8") as fh:
-                json.dump(notes_summary, fh, indent=2, ensure_ascii=False)
-
-            ts_summary = _build_recent_timesheets(raw_ts)
-            with open(os.path.join(target_ws, "TIMESHEETS_RECENT.json"), "w", encoding="utf-8") as fh:
-                json.dump(ts_summary, fh, indent=2, ensure_ascii=False)
-
+            if want_deliverables:
+                _write(
+                    "PROJECTS_OVERVIEW.md",
+                    _build_projects_overview_markdown(indexed_projects),
+                    f"Summary of all {len(indexed_projects)} projects, pinned projects, overdue items, "
+                    "and upcoming 14-day deliverables.",
+                )
+                _write(
+                    "PROJECTS_INDEX.json",
+                    indexed_projects,
+                    "Full structured JSON of every project, deliverable, due date, status, notes, tasks, "
+                    "email references, and folder paths.",
+                )
+            if want_timesheets:
+                _write(
+                    "TIMESHEETS_RECENT.json",
+                    _build_recent_timesheets(raw_ts),
+                    "Recent weekly timesheet entries and hours by project.",
+                )
             scope = "all"
+
+        if want_notes:
+            _write(
+                "NOTES_SUMMARY.json",
+                _build_notes_summary(self._safe_read_json("notes.json", {})),
+                "Global pages and scratchpad notes.",
+            )
+
+        if focused_project is None:
             active_deliverables = sum(
                 1
                 for p in indexed_projects
@@ -1981,8 +2087,25 @@ class LocalAgentService:
             "stagedImages": staged_images,
             "stagedExtraFiles": staged_extra_files,
             "stagedFiles": staged_files,
+            "contextSources": sorted(sources),
+            "contextFiles": context_files,
             "syncedAt": _utc_now_iso(),
         }
+
+    @staticmethod
+    def _clear_staged_context_files(target_ws: str) -> None:
+        """Removes the previous run's snapshot files so a source switched off stays off."""
+        try:
+            names = os.listdir(target_ws)
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(target_ws, name)
+            if os.path.isfile(path) and name not in _PERSISTENT_WORKSPACE_FILES:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
 
     def _prepare_message_only_workspace(
         self,
@@ -1994,6 +2117,7 @@ class LocalAgentService:
         """Stages a workspace with no project data: just the schema and attachments."""
         target_ws = self._scope_workspace_dir(None, session_id=session_id, include_workspace_context=False)
         os.makedirs(target_ws, exist_ok=True)
+        self._clear_staged_context_files(target_ws)
         with open(os.path.join(target_ws, "INTAKE_PROPOSALS_SCHEMA.md"), "w", encoding="utf-8") as fh:
             fh.write(INTAKE_PROPOSALS_SCHEMA_MD)
         staged_images = self._stage_images_into_workspace(attached_image_paths or [], workspace_dir=target_ws)
@@ -2011,6 +2135,8 @@ class LocalAgentService:
             "stagedImages": staged_images,
             "stagedExtraFiles": staged_extra_files,
             "stagedFiles": staged_files,
+            "contextSources": [],
+            "contextFiles": [],
             "syncedAt": _utc_now_iso(),
         }
 
@@ -2122,22 +2248,50 @@ class LocalAgentService:
         extra_dirs: List[str] = context_info.get("extraReadableDirs") or []
         is_project_only = context_info.get("scope") == "project" and focused is not None
         is_message_only = context_info.get("scope") == "none"
+        context_files: List[Dict[str, str]] = context_info.get("contextFiles") or []
+        sources = set(context_info.get("contextSources") or [])
+        folder_dir = extra_dirs[0] if extra_dirs and CONTEXT_SOURCE_FOLDER in sources else ""
+        if not folder_dir and include_project_folder and extra_dirs:
+            folder_dir = extra_dirs[0]
+        source_labels = {
+            CONTEXT_SOURCE_DELIVERABLES: "deliverables & project notes",
+            CONTEXT_SOURCE_EMAILS: "emails",
+            CONTEXT_SOURCE_FOLDER: "project folder",
+            CONTEXT_SOURCE_TIMESHEETS: "timesheets",
+            CONTEXT_SOURCE_NOTES: "global notes",
+        }
+        left_out = [
+            source_labels[s]
+            for s in CONTEXT_SOURCES
+            if s not in sources and not (s == CONTEXT_SOURCE_FOLDER and focused is None)
+        ]
 
-        if is_resuming and not staged_images and not staged_extra and not staged_files:
+        # Follow-up messages restate which context files are current, since the
+        # engineer can change the sources between messages.
+        resume_note = ""
+        if is_resuming and not is_message_only:
+            names = ", ".join(f["name"] for f in context_files) or "none"
+            folder_note = f" Project folder: {folder_dir}." if folder_dir else ""
+            off_note = f" Not attached: {', '.join(left_out)}." if left_out else ""
             if is_project_only and focused is not None:
                 dlv_note = (
                     f" | Selected deliverable: {focused_dlv['name']}"
                     if focused_dlv and focused_dlv.get("name")
                     else ""
                 )
-                return (
-                    f"[Context refreshed — focused exclusively on project {focused['id']} {focused['name']}{dlv_note}. "
-                    f"Latest snapshots are in ACTIVE_PROJECT_CONTEXT.md and PROJECT_DATA.json.]\n\n"
-                    f"{user_message.strip()}"
-                )
-            return user_message.strip()
+                header = f"Context refreshed — focused exclusively on project {focused['id']} {focused['name']}{dlv_note}."
+            else:
+                header = "Context refreshed."
+            resume_note = f"[{header} Files: {names}.{folder_note}{off_note}]"
+
+        if is_resuming and not staged_images and not staged_extra and not staged_files:
+            if not resume_note:
+                return user_message.strip()
+            return f"{resume_note}\n\n{user_message.strip()}"
 
         parts: List[str] = []
+        if resume_note:
+            parts.extend([resume_note, ""])
         if not is_resuming:
             parts.extend([
                 "You are the AI assistant built into **ACIES Project Management**, a desktop app used by ACIES Engineering electrical engineers to track projects, deliverables, due dates, notes, pages, and timesheets.",
@@ -2160,26 +2314,27 @@ class LocalAgentService:
                     parts.append(
                         f"- **Currently Selected Deliverable**: `{focused_dlv['name']}` ({focused_dlv.get('status', 'In progress')}{due_note})"
                     )
-                parts.extend([
-                    "- Stay focused strictly on this single project — other projects are intentionally excluded from this workspace.",
-                    "- `ACTIVE_PROJECT_CONTEXT.md` — Full deep-dive for this project (selected deliverable, metadata, notes, project page, subpages, all deliverables, tasks, emails, coordination items, and lighting schedule).",
-                    "- `PROJECT_DATA.json` — Complete structured JSON for this project only.",
-                    "- `PROJECT_TIMESHEETS.json` — Recent timesheet entries logged to this project.",
-                    "- `INTAKE_PROPOSALS_SCHEMA.md` — Read this before outputting a `proposals` JSON block when proposing new deliverables or updates for this project.",
-                ])
-                if include_project_folder and extra_dirs:
+                parts.append(
+                    "- Stay focused strictly on this single project — other projects are intentionally excluded from this workspace."
+                )
+                parts.append("")
+            if not is_message_only:
+                parts.append("### Context Files (in the current working directory)")
+                for item in context_files:
+                    parts.append(f"- `{item['name']}` — {item['description']}")
+                if folder_dir:
                     parts.append(
-                        f"- Project folder on disk (readable if the user asks about drawings/submittals/files): `{extra_dirs[0]}`"
+                        f"- Project folder on disk (readable if the user asks about drawings/submittals/files): `{folder_dir}`"
                     )
-            else:
-                parts.extend([
-                    "### Live Project Context Files (in the current working directory)",
-                    f"- `PROJECTS_OVERVIEW.md` — Summary of all {context_info.get('projectCount', 0)} projects, pinned projects, overdue items, and upcoming 14-day deliverables.",
-                    "- `PROJECTS_INDEX.json` — Full structured JSON of every project, deliverable, due date, status, notes, tasks, email references, and folder paths.",
-                    "- `NOTES_SUMMARY.json` — Global pages and scratchpad notes.",
-                    "- `TIMESHEETS_RECENT.json` — Recent weekly timesheet entries and hours by project.",
-                    "- `INTAKE_PROPOSALS_SCHEMA.md` — Read this before outputting a `proposals` JSON block when the engineer asks to add or update projects/deliverables.",
-                ])
+                parts.append(
+                    "- `INTAKE_PROPOSALS_SCHEMA.md` — Read this before outputting an action-card JSON block "
+                    "(proposals, timesheet entries, email draft, PDF editor)."
+                )
+                if left_out:
+                    parts.append(
+                        f"- Not attached by the engineer: {', '.join(left_out)}. Do not go looking for them; "
+                        "ask if you need that information."
+                    )
 
             if is_message_only:
                 parts.extend([
@@ -2381,6 +2536,7 @@ class LocalAgentService:
         quick_command: str = "",
         include_workspace_context: bool = True,
         attached_file_paths: Optional[Sequence[str]] = None,
+        context_sources: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         text = str(user_message or "").strip()
         if not text and not attached_image_paths and not attached_image_data_urls and not attached_file_paths:
@@ -2414,6 +2570,7 @@ class LocalAgentService:
             session_id=sid,
             include_workspace_context=include_workspace_context,
             attached_file_paths=attached_file_paths,
+            context_sources=context_sources,
         )
         run_workspace_dir = context_info["workspaceDir"]
 

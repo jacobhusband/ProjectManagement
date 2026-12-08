@@ -6,7 +6,25 @@
   // of all projects, deliverables, due dates, notes, and timesheets.
 
   const STORAGE_AGENT_KEY = "acies_ai_assistant_agent_v1";
-  const STORAGE_WORKSPACE_CONTEXT_KEY = "acies_ai_assistant_workspace_context_v1";
+  const STORAGE_WORKSPACE_CONTEXT_KEY = "acies_ai_assistant_workspace_context_v1"; // legacy on/off
+  const STORAGE_CONTEXT_SOURCES_KEY = "acies_ai_assistant_context_sources_v1";
+
+  // What a chat can attach as context. Mirrors CONTEXT_SOURCES in local_agent_service.py.
+  const CONTEXT_SOURCE_DEFS = [
+    { key: "deliverables", icon: "📋", label: "Deliverables & notes", hint: "Deliverables, tasks, project notes, and pages" },
+    { key: "emails", icon: "✉️", label: "Emails", hint: "Recent Outlook emails: the project's last 30 days, or your last 7 days" },
+    { key: "folder", icon: "📂", label: "Project folder", hint: "Lets the agent read files in the project's folder", needsFolder: true },
+    { key: "timesheets", icon: "⏱️", label: "Timesheets", hint: "Recent timesheet hours" },
+    { key: "notes", icon: "🗒️", label: "Global notes", hint: "Your pages and scratchpad" },
+  ];
+  const CONTEXT_PRESETS = [
+    { id: "message", label: "💬 Message only", sources: [] },
+    { id: "deliverables_emails", label: "📋 Deliverables + emails", sources: ["deliverables", "emails"] },
+    { id: "folder", label: "📂 Folder only", sources: ["folder"], needsFolder: true },
+    { id: "folder_emails", label: "📂 Folder + emails", sources: ["folder", "emails"], needsFolder: true },
+    { id: "everything", label: "🧠 Everything", sources: ["deliverables", "emails", "folder", "timesheets", "notes"] },
+  ];
+  const DEFAULT_CONTEXT_SOURCES = ["deliverables", "timesheets", "notes"];
   const STORAGE_WIDTH_KEY = "acies_ai_assistant_width_v1"; // legacy: width only
   const STORAGE_LAYOUT_KEY = "acies_ai_assistant_layout_v1";
   const STORAGE_POPOUT_GEOMETRY_KEY = "acies_ai_assistant_popout_geometry_v1";
@@ -55,10 +73,10 @@
     focusDeliverableId: "",
     focusDeliverableName: "",
     manualScopeOverride: false,
-    includeProjectFolder: false,
-    // When false, the agent gets only the message and attachments, not the
-    // project/notes/timesheet snapshots. Saves input tokens for quick questions.
-    includeWorkspaceContext: readWorkspaceContextPreference(),
+    // Context attached to the chat ({ deliverables, emails, folder, timesheets, notes }).
+    // All off = message only: just the message and attachments, fewest input tokens.
+    contextSources: readContextSourcesPreference(),
+    contextMenuOpen: false,
     pendingImages: [], // { id, path, name, dataUrl }
     pendingFiles: [], // { id, path, name, size, uploading } — emails, PDFs, Office docs, text
     historyViewOpen: false,
@@ -89,20 +107,57 @@
   let activeAssistantNodes = null;
   let activeAssistantChatId = "";
 
-  function readWorkspaceContextPreference() {
-    try {
-      return window.localStorage?.getItem(STORAGE_WORKSPACE_CONTEXT_KEY) !== "off";
-    } catch {
-      return true;
-    }
+  function makeContextSources(keys) {
+    const set = new Set(Array.isArray(keys) ? keys : []);
+    const out = {};
+    for (const def of CONTEXT_SOURCE_DEFS) out[def.key] = set.has(def.key);
+    return out;
   }
 
-  function saveWorkspaceContextPreference(enabled) {
+  function normalizeContextSources(value) {
+    if (Array.isArray(value)) return makeContextSources(value);
+    if (value && typeof value === "object") {
+      return makeContextSources(CONTEXT_SOURCE_DEFS.map((d) => d.key).filter((k) => value[k]));
+    }
+    return null;
+  }
+
+  // Chats saved before per-source context only had an on/off flag and a folder flag.
+  function contextSourcesFromLegacy(seed) {
+    if (seed && seed.includeWorkspaceContext === false) return makeContextSources([]);
+    const keys = DEFAULT_CONTEXT_SOURCES.slice();
+    if (seed?.includeProjectFolder) keys.push("folder");
+    return makeContextSources(keys);
+  }
+
+  function readContextSourcesPreference() {
     try {
-      window.localStorage?.setItem(STORAGE_WORKSPACE_CONTEXT_KEY, enabled ? "on" : "off");
+      const saved = normalizeContextSources(JSON.parse(window.localStorage?.getItem(STORAGE_CONTEXT_SOURCES_KEY) || "null"));
+      if (saved) return saved;
+      if (window.localStorage?.getItem(STORAGE_WORKSPACE_CONTEXT_KEY) === "off") return makeContextSources([]);
+    } catch {
+      /* storage unavailable or unreadable */
+    }
+    return makeContextSources(DEFAULT_CONTEXT_SOURCES);
+  }
+
+  function saveContextSourcesPreference(sources) {
+    try {
+      window.localStorage?.setItem(STORAGE_CONTEXT_SOURCES_KEY, JSON.stringify(sources));
     } catch {
       /* storage unavailable */
     }
+  }
+
+  function focusedProjectFolder(project) {
+    if (!project) return "";
+    return String((project.workLocally && project.localProjectPath) || project.path || project.localProjectPath || "").trim();
+  }
+
+  // The sources that actually apply right now (folder needs a focused project with a folder).
+  function activeContextSourceKeys(sources = state.contextSources, focused = getFocusedProject()) {
+    const hasFolder = Boolean(focusedProjectFolder(focused));
+    return CONTEXT_SOURCE_DEFS.filter((d) => sources?.[d.key] && (!d.needsFolder || hasFolder)).map((d) => d.key);
   }
 
   function makeChatId() {
@@ -119,11 +174,11 @@
       focusProjectId: seed.focusProjectId || "",
       focusDeliverableId: seed.focusDeliverableId || "",
       focusDeliverableName: seed.focusDeliverableName || "",
-      includeProjectFolder: Boolean(seed.includeProjectFolder),
-      includeWorkspaceContext:
-        typeof seed.includeWorkspaceContext === "boolean"
-          ? seed.includeWorkspaceContext
-          : readWorkspaceContextPreference(),
+      contextSources:
+        normalizeContextSources(seed.contextSources) ||
+        ("includeWorkspaceContext" in seed || "includeProjectFolder" in seed
+          ? contextSourcesFromLegacy(seed)
+          : readContextSourcesPreference()),
       manualScopeOverride: Boolean(seed.manualScopeOverride),
       messages: Array.isArray(seed.messages) ? seed.messages : [],
       busy: false,
@@ -148,8 +203,7 @@
       focusProjectId: state.focusProjectId,
       focusDeliverableId: state.focusDeliverableId,
       focusDeliverableName: state.focusDeliverableName,
-      includeProjectFolder: state.includeProjectFolder,
-      includeWorkspaceContext: state.includeWorkspaceContext,
+      contextSources: { ...state.contextSources },
       manualScopeOverride: state.manualScopeOverride,
     });
     state.activeChatId = created.id;
@@ -166,8 +220,7 @@
     state.focusProjectId = chat.focusProjectId;
     state.focusDeliverableId = chat.focusDeliverableId;
     state.focusDeliverableName = chat.focusDeliverableName;
-    state.includeProjectFolder = chat.includeProjectFolder;
-    state.includeWorkspaceContext = chat.includeWorkspaceContext !== false;
+    state.contextSources = { ...(chat.contextSources || readContextSourcesPreference()) };
     state.manualScopeOverride = chat.manualScopeOverride;
     state.lastQuickCommand = chat.lastQuickCommand || "";
   }
@@ -178,8 +231,7 @@
     chat.focusProjectId = state.focusProjectId;
     chat.focusDeliverableId = state.focusDeliverableId;
     chat.focusDeliverableName = state.focusDeliverableName;
-    chat.includeProjectFolder = state.includeProjectFolder;
-    chat.includeWorkspaceContext = state.includeWorkspaceContext;
+    chat.contextSources = { ...state.contextSources };
     chat.manualScopeOverride = state.manualScopeOverride;
   }
 
@@ -799,6 +851,9 @@
     state.moreMenuOpen = false;
     state.layoutMenuOpen = false;
     state.projectPickerOpen = false;
+    state.contextMenuOpen = false;
+    const contextMenu = byId("aiContextMenuPopover");
+    if (contextMenu) contextMenu.hidden = true;
     const agentMenu = byId("aiAgentMenu");
     const moreMenu = byId("aiMoreMenu");
     const projPicker = byId("aiProjectPickerPopover");
@@ -923,42 +978,46 @@
 
     const projects = getProjectsDb();
     const focused = getFocusedProject();
-    const withContext = state.includeWorkspaceContext;
+    const activeKeys = activeContextSourceKeys(state.contextSources, focused);
+    const withContext = activeKeys.length > 0;
 
-    // Workspace context on/off: off sends only the message and attachments.
+    // Context chip: opens the menu of sources (deliverables, emails, folder, ...).
+    const activeDefs = CONTEXT_SOURCE_DEFS.filter((d) => activeKeys.includes(d.key));
+    const contextLabel = !withContext
+      ? "Message only"
+      : activeDefs.length === 1
+        ? activeDefs[0].label
+        : activeDefs.map((d) => d.icon).join(" ");
     const contextChip = el(
       "button",
       {
         type: "button",
         className: `ai-context-chip ai-context-toggle${withContext ? " is-active" : " is-off"}`,
-        "aria-pressed": withContext ? "true" : "false",
+        "aria-haspopup": "true",
+        "aria-expanded": state.contextMenuOpen ? "true" : "false",
         title: withContext
-          ? "Workspace context is on: project data, notes, and timesheets are attached. Click to turn off and send only your message and attachments (fewer input tokens)."
-          : "Workspace context is off: only your message and attachments are sent. Click to attach project data, notes, and timesheets again.",
+          ? `Context attached: ${activeDefs.map((d) => d.label).join(", ")}. Click to choose what to include.`
+          : "Only your message and attachments are sent. Click to choose context to include.",
       },
       [
         el("span", { textContent: withContext ? "🧠" : "💬" }),
-        el("span", {
-          className: "ai-context-chip-label",
-          textContent: withContext ? "Workspace context" : "Message only",
-        }),
+        el("span", { className: "ai-context-chip-label", textContent: contextLabel }),
+        el("span", { className: "ai-context-chip-clear", textContent: "▾" }),
       ]
     );
-    contextChip.addEventListener("click", () => {
-      state.includeWorkspaceContext = !state.includeWorkspaceContext;
-      saveWorkspaceContextPreference(state.includeWorkspaceContext);
-      syncActiveChatScopeFromView();
+    contextChip.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = !state.contextMenuOpen;
+      closeAllPopovers();
+      if (willOpen) {
+        state.contextMenuOpen = true;
+        renderContextMenu();
+      }
       refreshContextChips();
-      renderQuickRecsBar();
-      if (state.messages.length === 0) renderEmptyState();
     });
     host.appendChild(contextChip);
 
     const input = byId("aiChatInput");
-    if (!withContext) {
-      if (input) input.placeholder = "Ask anything — no workspace context attached…";
-      return;
-    }
 
     // Primary scope chip: All Projects vs Focused Project
     const scopeChip = el(
@@ -968,7 +1027,7 @@
         className: `ai-context-chip${focused ? " is-active" : ""}`,
         title: focused
           ? `Focused on just ${formatProjectShortLabel(focused)} (other projects excluded). Click to switch scope.`
-          : `All ${projects.length} projects, deliverables, notes, and recent timesheets are attached. Click to focus on one project.`,
+          : `Covers all ${projects.length} projects. Click to focus on one project.`,
       },
       [
         el("span", { textContent: focused ? "📁" : "🌐" }),
@@ -1034,39 +1093,113 @@
         setFocusProject("", { manual: true });
       });
       host.appendChild(clearBtn);
-
-      // Toggle include project folder on disk
-      const hasFolder = Boolean(focused.path || focused.localProjectPath);
-      if (hasFolder) {
-        const folderChip = el(
-          "button",
-          {
-            type: "button",
-            className: `ai-context-chip${state.includeProjectFolder ? " is-active" : ""}`,
-            title: state.includeProjectFolder
-              ? "Agent can inspect files inside this project's folder on disk. Click to disable."
-              : "Allow the agent to inspect files/submittals/plans inside this project's folder on disk.",
-          },
-          [
-            el("span", { textContent: state.includeProjectFolder ? "✓ 📂 Folder access" : "+ 📂 Folder access" }),
-          ]
-        );
-        folderChip.addEventListener("click", () => {
-          state.includeProjectFolder = !state.includeProjectFolder;
-          syncActiveChatScopeFromView();
-          refreshContextChips();
-        });
-        host.appendChild(folderChip);
-      }
     }
 
-    if (input) {
+    if (state.contextMenuOpen) renderContextMenu();
+
+    if (input && !withContext) {
+      input.placeholder = "Ask anything — no workspace context attached…";
+    } else if (input) {
       input.placeholder = focused
         ? state.focusDeliverableName
           ? `Ask about ${state.focusDeliverableName} (${formatProjectShortLabel(focused)})…`
           : `Ask about ${formatProjectShortLabel(focused)}…`
         : "Ask anything across all your projects…";
     }
+  }
+
+  function setContextSources(sources) {
+    state.contextSources = makeContextSources(CONTEXT_SOURCE_DEFS.map((d) => d.key).filter((k) => sources[k]));
+    saveContextSourcesPreference(state.contextSources);
+    syncActiveChatScopeFromView();
+    refreshContextChips();
+    renderQuickRecsBar();
+    if (state.messages.length === 0) renderEmptyState();
+  }
+
+  function renderContextMenu() {
+    const composer = byId("aiComposerArea");
+    if (!composer) return;
+    let pop = byId("aiContextMenuPopover");
+    if (!pop) {
+      pop = el("div", {
+        id: "aiContextMenuPopover",
+        className: "ai-project-picker-popover ai-context-menu",
+        role: "dialog",
+        "aria-label": "Context to include",
+      });
+      composer.prepend(pop);
+    }
+    pop.textContent = "";
+    pop.hidden = !state.contextMenuOpen;
+    if (!state.contextMenuOpen) return;
+
+    const focused = getFocusedProject();
+    const hasFolder = Boolean(focusedProjectFolder(focused));
+    const current = activeContextSourceKeys(state.contextSources, focused);
+
+    pop.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Quick picks" }));
+    const presetRow = el("div", { className: "ai-context-presets" });
+    for (const preset of CONTEXT_PRESETS) {
+      const applies = !preset.needsFolder || hasFolder;
+      const usable = preset.sources.filter((k) => k !== "folder" || hasFolder);
+      const isCurrent =
+        applies && usable.length === current.length && usable.every((k) => current.includes(k));
+      const btn = el("button", {
+        type: "button",
+        className: `ai-context-preset${isCurrent ? " is-active" : ""}`,
+        textContent: preset.label,
+        title: applies ? "" : "Focus on a project that has a folder first.",
+      });
+      btn.disabled = !applies;
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setContextSources(makeContextSources(preset.sources));
+      });
+      presetRow.appendChild(btn);
+    }
+    pop.appendChild(presetRow);
+
+    pop.appendChild(
+      el("div", {
+        className: "ai-popover-section-label",
+        textContent: focused ? `Include for ${formatProjectShortLabel(focused)}` : "Include (all projects)",
+      })
+    );
+    const list = el("div", { className: "ai-context-source-list" });
+    for (const def of CONTEXT_SOURCE_DEFS) {
+      const unavailable = def.needsFolder && !hasFolder;
+      const box = el("input", { type: "checkbox" });
+      box.checked = Boolean(state.contextSources[def.key]) && !unavailable;
+      box.disabled = unavailable;
+      box.addEventListener("change", () => {
+        setContextSources({ ...state.contextSources, [def.key]: box.checked });
+      });
+      list.appendChild(
+        el("label", { className: `ai-context-source${unavailable ? " is-disabled" : ""}` }, [
+          box,
+          el("span", { className: "ai-context-source-icon", textContent: def.icon }),
+          el("span", { className: "ai-context-source-text" }, [
+            el("span", { className: "ai-context-source-label", textContent: def.label }),
+            el("span", {
+              className: "ai-context-source-hint",
+              textContent: unavailable
+                ? focused
+                  ? "This project has no folder set."
+                  : "Focus on a project to include its folder."
+                : def.hint,
+            }),
+          ]),
+        ])
+      );
+    }
+    pop.appendChild(list);
+    pop.appendChild(
+      el("div", {
+        className: "ai-context-menu-foot",
+        textContent: "Fewer sources = fewer input tokens. Quick actions always include what they need.",
+      })
+    );
   }
 
   function setFocusProject(projectId, { deliverableId = "", deliverableName = "", manual = false, announce = false } = {}) {
@@ -1081,7 +1214,6 @@
     state.focusProjectId = normalized;
     state.focusDeliverableId = normDlvId;
     state.focusDeliverableName = normDlvName;
-    if (!normalized) state.includeProjectFolder = false;
     syncActiveChatScopeFromView();
 
     if (projectChanged && state.sessionId && api()?.ai_agent_reset_session) {
@@ -1338,7 +1470,8 @@
         await runQuickCommand("open_pdf_editor");
         return;
       }
-      state.includeProjectFolder = true;
+      state.contextSources = { ...state.contextSources, folder: true };
+      syncActiveChatScopeFromView();
       refreshContextChips();
 
       let autoOpenedNote = "";
@@ -2468,15 +2601,22 @@
 
     const agent = getSelectedAgent();
     const focused = getFocusedProject();
-    // Quick commands are built on the project snapshots, so they always attach them.
-    const withContext = state.includeWorkspaceContext || Boolean(quickCommand);
+    // Quick commands are built on the full project snapshots; the backend gives them the defaults.
+    const sourceKeys = activeContextSourceKeys(state.contextSources, focused);
+    const withContext = sourceKeys.length > 0 || Boolean(quickCommand);
     const tags = [];
     if (!withContext) {
       tags.push("💬 Message only");
     } else {
       tags.push(focused ? `📁 ${formatProjectShortLabel(focused)}` : `🌐 All projects (${getProjectsDb().length})`);
       if (focused && state.focusDeliverableName) tags.push(`📌 ${state.focusDeliverableName}`);
-      if (focused && state.includeProjectFolder) tags.push("📂 Folder");
+      if (!quickCommand) {
+        tags.push(
+          CONTEXT_SOURCE_DEFS.filter((d) => sourceKeys.includes(d.key))
+            .map((d) => `${d.icon} ${d.label}`)
+            .join(", ")
+        );
+      }
     }
     if (displayTag) tags.push(displayTag);
     if (images.length) tags.push(images.length === 1 ? "🖼 1 image" : `🖼 ${images.length} images`);
@@ -2558,8 +2698,9 @@
         sessionId: chat.id,
         focusProjectId: chat.focusProjectId || "",
         focusDeliverableId: chat.focusDeliverableId || "",
-        includeProjectFolder: Boolean(withContext && chat.focusProjectId && chat.includeProjectFolder),
+        includeProjectFolder: Boolean(withContext && chat.focusProjectId && sourceKeys.includes("folder")),
         includeWorkspaceContext: withContext,
+        contextSources: sourceKeys,
         quickCommand: quickCommand || "",
         attachedImagePaths: attachedPaths,
         attachedImageDataUrls: attachedDataUrls,
@@ -3334,7 +3475,7 @@
           if (!bridge?.ai_agent_refresh_context) return;
           const res = await bridge.ai_agent_refresh_context(
             state.focusProjectId,
-            Boolean(state.focusProjectId && state.includeProjectFolder),
+            Boolean(state.focusProjectId && state.contextSources.folder),
             state.focusDeliverableId || ""
           );
           if (res?.status === "ok") {
@@ -3694,8 +3835,7 @@
       focusProjectId: c.focusProjectId,
       focusDeliverableId: c.focusDeliverableId,
       focusDeliverableName: c.focusDeliverableName,
-      includeProjectFolder: c.includeProjectFolder,
-      includeWorkspaceContext: c.includeWorkspaceContext !== false,
+      contextSources: { ...(c.contextSources || {}) },
       manualScopeOverride: c.manualScopeOverride,
       messages: c.messages,
       busy: Boolean(c.busy && c.activeRunId),
@@ -4360,13 +4500,14 @@
 
     // Close popovers on outside click
     document.addEventListener("click", (e) => {
-      if (!state.agentMenuOpen && !state.moreMenuOpen && !state.layoutMenuOpen && !state.projectPickerOpen) return;
+      if (!state.agentMenuOpen && !state.moreMenuOpen && !state.layoutMenuOpen && !state.projectPickerOpen && !state.contextMenuOpen) return;
       const target = e.target;
       if (
         target?.closest?.("#aiAgentMenu") ||
         target?.closest?.("#aiMoreMenu") ||
         target?.closest?.("#aiLayoutMenu") ||
-        target?.closest?.("#aiProjectPickerPopover")
+        target?.closest?.("#aiProjectPickerPopover") ||
+        target?.closest?.("#aiContextMenuPopover")
       ) {
         return;
       }
@@ -4380,7 +4521,7 @@
         if (IS_POPOUT) byId("aiChatInput")?.focus();
         else toggleDrawer();
       } else if (e.key === "Escape" && state.open) {
-        if (state.agentMenuOpen || state.moreMenuOpen || state.layoutMenuOpen || state.projectPickerOpen) {
+        if (state.agentMenuOpen || state.moreMenuOpen || state.layoutMenuOpen || state.projectPickerOpen || state.contextMenuOpen) {
           e.preventDefault();
           closeAllPopovers();
         }

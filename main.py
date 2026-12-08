@@ -10452,6 +10452,34 @@ Return ONLY the JSON object.
                 return p
         return None
 
+    def _collect_agent_email_context(self, focus_project_id=""):
+        """Recent Outlook emails for the chat's "emails" context source.
+
+        With a focused project: the last 30 days of inbox and sent mail that mention the
+        project number or nickname. Without one: the last 7 days of inbox and sent mail.
+        """
+        proj = self._find_project_record_by_id(focus_project_id) if focus_project_id else None
+        if proj:
+            terms = [str(v).strip() for v in (proj.get("id"), proj.get("nick")) if v and str(v).strip()]
+            if not terms and proj.get("name"):
+                terms.append(str(proj["name"]).split(",")[0].strip())
+            return {
+                "PROJECT_EMAILS_RECENT.json": {
+                    "inbox": self._collect_agent_outlook_emails(
+                        folder_id=6, days_back=30, limit=15, filter_terms=terms
+                    ),
+                    "sent": self._collect_agent_outlook_emails(
+                        folder_id=5, days_back=30, limit=15, filter_terms=terms
+                    ),
+                }
+            }
+        return {
+            "RECENT_EMAILS.json": {
+                "inbox": self._collect_agent_outlook_emails(folder_id=6, days_back=7, limit=25),
+                "sent": self._collect_agent_outlook_emails(folder_id=5, days_back=7, limit=15),
+            }
+        }
+
     def _collect_agent_extra_context_files(self, quick_command="", focus_project_id=""):
         """Collects live Outlook, today's activity, or project submittal PDFs for quick commands."""
         cmd = str(quick_command or "").strip().lower()
@@ -10816,17 +10844,28 @@ Return ONLY the JSON object.
             quick_command = str(data.get('quickCommand') or '')
             if not quick_command and local_agent_service_module.is_email_proposal_request(user_msg):
                 quick_command = 'check_email_deliverables'
-            # Quick commands are built on the project snapshots, so they always get them.
+            # Which context the chat attaches: deliverables, emails, folder, timesheets, notes.
+            # Quick commands are built on the full project snapshots, so they keep the defaults.
+            raw_sources = data.get('contextSources')
+            context_sources = None
+            if isinstance(raw_sources, list) and not quick_command:
+                context_sources = sorted(local_agent_service_module.normalize_context_sources(raw_sources))
             include_context = bool(data.get('includeWorkspaceContext', True)) or bool(quick_command)
+            if context_sources is not None:
+                include_context = bool(context_sources)
             if not include_context:
                 focus_pid = ''
             extra_files = self._collect_agent_extra_context_files(
                 quick_command=quick_command,
                 focus_project_id=focus_pid,
             )
+            if context_sources and local_agent_service_module.CONTEXT_SOURCE_EMAILS in context_sources:
+                extra_files = {**self._collect_agent_email_context(focus_pid), **(extra_files or {})}
             include_folder = include_context and (
                 bool(data.get('includeProjectFolder', False)) or quick_command == 'review_submittal'
             )
+            if context_sources is not None:
+                include_folder = local_agent_service_module.CONTEXT_SOURCE_FOLDER in context_sources
             return svc.start_run(
                 agent_kind=str(data.get('agentKind') or 'codex'),
                 user_message=user_msg,
@@ -10842,6 +10881,7 @@ Return ONLY the JSON object.
                 attached_file_paths=[
                     str(p) for p in (data.get('attachedFilePaths') or []) if isinstance(p, str) and p.strip()
                 ],
+                context_sources=context_sources,
             )
         except Exception as e:
             logging.error(f"Error starting local AI agent run: {e}")

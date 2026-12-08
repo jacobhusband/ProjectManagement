@@ -367,6 +367,85 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertNotIn("250421", prompt)
         self.assertEqual("Follow up", svc.build_prompt("Follow up", info, is_resuming=True))
 
+    def test_empty_context_sources_is_message_only(self):
+        svc = las.LocalAgentService(self.app_dir)
+        info = svc.prepare_context_workspace(focus_project_id="250421", context_sources=[])
+        self.assertEqual("none", info["scope"])
+        self.assertEqual([], info["contextFiles"])
+
+    def test_folder_only_sources_stage_folder_listing_without_project_data(self):
+        svc = las.LocalAgentService(self.app_dir)
+        info = svc.prepare_context_workspace(
+            focus_project_id="250421",
+            context_sources=["folder"],
+            session_id="chat_folder",
+        )
+
+        self.assertEqual("project", info["scope"])
+        self.assertEqual(["folder"], info["contextSources"])
+        self.assertEqual([self.proj_folder], info["extraReadableDirs"])
+        ws = Path(info["workspaceDir"])
+        self.assertEqual(
+            [".agy_headless_settings.json", "INTAKE_PROPOSALS_SCHEMA.md", "PROJECT_FOLDER.md"],
+            sorted(p.name for p in ws.iterdir() if p.is_file()),
+        )
+        self.assertIn("E01.00 Power.dwg", (ws / "PROJECT_FOLDER.md").read_text(encoding="utf-8"))
+
+        prompt = svc.build_prompt("Which drawings are in the set?", info, is_resuming=False)
+        self.assertIn("`PROJECT_FOLDER.md`", prompt)
+        self.assertIn(self.proj_folder, prompt)
+        self.assertNotIn("ACTIVE_PROJECT_CONTEXT.md", prompt)
+        self.assertIn("Not attached by the engineer: deliverables & project notes, emails, timesheets, global notes", prompt)
+
+    def test_deliverables_and_emails_sources_and_stale_files_are_removed(self):
+        svc = las.LocalAgentService(self.app_dir)
+        everything = svc.prepare_context_workspace(
+            focus_project_id="250421",
+            context_sources=["deliverables", "emails", "folder", "timesheets", "notes"],
+            session_id="chat_switch",
+            extra_context_files={"PROJECT_EMAILS_RECENT.json": {"inbox": {"messages": []}}},
+        )
+        ws = Path(everything["workspaceDir"])
+        for name in ("ACTIVE_PROJECT_CONTEXT.md", "PROJECT_DATA.json", "PROJECT_TIMESHEETS.json", "NOTES_SUMMARY.json"):
+            self.assertTrue((ws / name).is_file(), name)
+        self.assertFalse((ws / "PROJECT_FOLDER.md").exists())  # folder snapshot lives in the deep-dive
+        self.assertIn("E01.00 Power.dwg", (ws / "ACTIVE_PROJECT_CONTEXT.md").read_text(encoding="utf-8"))
+
+        # Same chat, narrower sources: the earlier snapshot files must not linger.
+        narrowed = svc.prepare_context_workspace(
+            focus_project_id="250421",
+            context_sources=["deliverables", "emails"],
+            session_id="chat_switch",
+            extra_context_files={"PROJECT_EMAILS_RECENT.json": {"inbox": {"messages": []}}},
+        )
+        self.assertEqual(str(ws), narrowed["workspaceDir"])
+        self.assertEqual([], narrowed["extraReadableDirs"])
+        self.assertEqual(
+            [
+                ".agy_headless_settings.json",
+                "ACTIVE_PROJECT_CONTEXT.md",
+                "INTAKE_PROPOSALS_SCHEMA.md",
+                "PROJECT_DATA.json",
+                "PROJECT_EMAILS_RECENT.json",
+            ],
+            sorted(p.name for p in ws.iterdir() if p.is_file()),
+        )
+        self.assertNotIn("E01.00 Power.dwg", (ws / "ACTIVE_PROJECT_CONTEXT.md").read_text(encoding="utf-8"))
+
+        resumed = svc.build_prompt("And the panel schedule?", narrowed, is_resuming=True)
+        self.assertIn("Files: ACTIVE_PROJECT_CONTEXT.md, PROJECT_DATA.json.", resumed)
+        self.assertIn("Not attached: project folder, timesheets, global notes.", resumed)
+        self.assertTrue(resumed.endswith("And the panel schedule?"))
+
+    def test_all_projects_scope_honors_sources(self):
+        svc = las.LocalAgentService(self.app_dir)
+        info = svc.prepare_context_workspace(context_sources=["timesheets", "folder"])
+        self.assertEqual("all", info["scope"])
+        self.assertEqual([], info["extraReadableDirs"])
+        self.assertEqual(["TIMESHEETS_RECENT.json"], [f["name"] for f in info["contextFiles"]])
+        prompt = svc.build_prompt("Hours this week?", info, is_resuming=False)
+        self.assertNotIn("project folder", prompt.split("Not attached by the engineer:")[1].split(".")[0])
+
     def test_file_attachments_are_staged_with_text_versions(self):
         src_dir = Path(self.app_dir) / "incoming"
         src_dir.mkdir()

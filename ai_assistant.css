@@ -1555,6 +1555,104 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
   border-style: dashed;
 }
 
+/* Context menu: which sources the chat attaches */
+.ai-context-menu {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-bottom: 6px;
+}
+
+.ai-context-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 10px 8px;
+}
+
+.ai-context-preset {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ai-context-preset:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.ai-context-preset.is-active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.ai-context-preset:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ai-context-source-list {
+  display: flex;
+  flex-direction: column;
+  padding: 0 6px;
+}
+
+.ai-context-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ai-context-source:hover:not(.is-disabled) {
+  background: var(--accent-dim);
+}
+
+.ai-context-source.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ai-context-source input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ai-context-source-icon {
+  width: 18px;
+  text-align: center;
+}
+
+.ai-context-source-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-context-source-label {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ai-context-source-hint {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.ai-context-menu-foot {
+  padding: 6px 12px 2px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--glass-border-subtle);
+  margin-top: 4px;
+}
+
 /* Composer box */
 .ai-composer-box {
   border-radius: 13px;
