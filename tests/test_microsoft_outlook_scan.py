@@ -149,6 +149,122 @@ class DesktopOutlookScanTests(unittest.TestCase):
                 result["desktopOutlook"]["installPath"],
             )
 
+    def _email_access(self, *, bridge_ok, codex_signed_in=True, codex_apps=True, bridge_error="COM failed"):
+        fake_service = types.SimpleNamespace(
+            detect_installed_agents=lambda: [],
+            probe_codex_integration=lambda agent: {"signedIn": codex_signed_in, "appsEnabled": codex_apps},
+        )
+
+        def collect(**kwargs):
+            self.api._remember_agent_outlook_bridge(bridge_ok, "" if bridge_ok else bridge_error)
+            return {"available": bridge_ok}
+
+        with patch.object(main_module, "local_agent_service_module", fake_service), patch.object(
+            self.api, "_get_desktop_outlook_availability", return_value=(True, "")
+        ), patch.object(self.api, "_collect_agent_outlook_emails", side_effect=collect):
+            return self.api.ai_agent_get_email_access(refresh=True)
+
+    def test_email_access_allows_every_agent_when_desktop_outlook_reads(self):
+        result = self._email_access(bridge_ok=True)
+        self.assertEqual("ok", result["status"], result.get("message"))
+        for kind in ("codex", "claude", "antigravity"):
+            self.assertEqual({"available": True, "via": "desktop_outlook", "message": ""}, result["agents"][kind])
+
+    def test_email_access_without_desktop_outlook_leaves_only_codex_connector(self):
+        result = self._email_access(bridge_ok=False)
+        self.assertFalse(result["desktopOutlook"]["available"])
+        self.assertEqual("codex_connector", result["agents"]["codex"]["via"])
+        self.assertTrue(result["agents"]["codex"]["available"])
+        for kind in ("claude", "antigravity"):
+            self.assertFalse(result["agents"][kind]["available"])
+            self.assertEqual("COM failed", result["agents"][kind]["message"])
+
+    def test_email_access_blocks_codex_without_its_connector(self):
+        result = self._email_access(bridge_ok=False, codex_apps=False)
+        self.assertFalse(result["agents"]["codex"]["available"])
+
+    def test_email_access_reports_missing_classic_outlook_without_probing(self):
+        fake_service = types.SimpleNamespace(
+            detect_installed_agents=lambda: [],
+            probe_codex_integration=lambda agent: {"signedIn": False, "appsEnabled": True},
+        )
+        with patch.object(main_module, "local_agent_service_module", fake_service), patch.object(
+            self.api, "_get_desktop_outlook_availability", return_value=(False, "Classic Outlook is not installed on this machine.")
+        ), patch.object(self.api, "_collect_agent_outlook_emails") as collect_mock:
+            result = self.api.ai_agent_get_email_access(refresh=True)
+        collect_mock.assert_not_called()
+        self.assertEqual("Classic Outlook is not installed on this machine.", result["agents"]["claude"]["message"])
+
+    def _start_run(self, payload, *, claude_ok):
+        access = {
+            "status": "ok",
+            "agents": {
+                "codex": {"available": True, "via": "codex_connector", "message": ""},
+                "claude": {"available": claude_ok, "via": "", "message": "" if claude_ok else "Desktop Outlook did not respond."},
+                "antigravity": {"available": False, "via": "", "message": "Desktop Outlook did not respond."},
+            },
+        }
+        start_calls = []
+        fake_svc = types.SimpleNamespace(
+            start_run=lambda **kwargs: start_calls.append(kwargs) or {"status": "started", "runId": "run_1"}
+        )
+        with patch.object(self.api, "ai_agent_get_email_access", return_value=access), patch.object(
+            self.api, "_get_local_agent_service", return_value=fake_svc
+        ), patch.object(self.api, "_collect_agent_extra_context_files", return_value={}):
+            result = self.api.ai_agent_start_run(payload)
+        return result, start_calls
+
+    def test_typed_email_scan_runs_as_normal_chat_for_model_without_outlook(self):
+        result, calls = self._start_run(
+            {"agentKind": "claude", "message": "Check my email for new deliverables"}, claude_ok=False
+        )
+        self.assertEqual("started", result["status"])
+        self.assertEqual("", calls[0]["quick_command"])
+        self.assertFalse(calls[0]["email_scan_allowed"])
+        self.assertEqual(
+            "Claude Code can't read your Outlook here: Desktop Outlook did not respond. "
+            "Switch to Codex CLI for emails. This message was sent without checking your inbox.",
+            result["notice"],
+        )
+
+    def test_typed_email_scan_still_scans_for_model_with_outlook(self):
+        result, calls = self._start_run(
+            {"agentKind": "claude", "message": "Check my email for new deliverables"}, claude_ok=True
+        )
+        self.assertEqual("check_email_deliverables", calls[0]["quick_command"])
+        self.assertTrue(calls[0]["email_scan_allowed"])
+        self.assertNotIn("notice", result)
+
+    def test_email_quick_command_is_refused_for_model_without_outlook(self):
+        for cmd in ("check_email_deliverables", "fill_timesheet_today"):
+            with self.subTest(cmd=cmd):
+                result, calls = self._start_run(
+                    {"agentKind": "claude", "message": "go", "quickCommand": cmd}, claude_ok=False
+                )
+                self.assertEqual("error", result["status"])
+                self.assertEqual("email_unavailable", result["code"])
+                self.assertEqual([], calls)
+
+    def test_ordinary_message_skips_the_email_check(self):
+        with patch.object(self.api, "ai_agent_get_email_access") as access_mock:
+            fake_svc = types.SimpleNamespace(start_run=lambda **kwargs: {"status": "started", "runId": "run_1"})
+            with patch.object(self.api, "_get_local_agent_service", return_value=fake_svc), patch.object(
+                self.api, "_collect_agent_extra_context_files", return_value={}
+            ):
+                self.api.ai_agent_start_run({"agentKind": "claude", "message": "What's due this week?"})
+        access_mock.assert_not_called()
+
+    def test_codex_connector_fallback_marks_only_empty_email_snapshots(self):
+        extra = {
+            "RECENT_EMAILS.json": {"inbox": {"available": False}, "sent": {"available": False}},
+            "PROJECT_SUBMITTALS.json": {"submittals": []},
+            "OUTLOOK_INBOX_RECENT.json": {"available": True, "messages": []},
+        }
+        Api._add_codex_outlook_connector_fallback(extra)
+        self.assertIn("outlookConnectorFallback", extra["RECENT_EMAILS.json"])
+        self.assertNotIn("outlookConnectorFallback", extra["PROJECT_SUBMITTALS.json"])
+        self.assertNotIn("outlookConnectorFallback", extra["OUTLOOK_INBOX_RECENT.json"])
+
     def test_scan_outlook_inbox_returns_desktop_unavailable_error(self):
         with patch.object(
             self.api,

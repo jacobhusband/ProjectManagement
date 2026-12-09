@@ -397,6 +397,40 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertNotIn("ACTIVE_PROJECT_CONTEXT.md", prompt)
         self.assertIn("Not attached by the engineer: deliverables & project notes, emails, timesheets, global notes", prompt)
 
+    def test_deliverable_folder_and_emails_sources_exclude_other_context(self):
+        svc = las.LocalAgentService(self.app_dir)
+        info = svc.prepare_context_workspace(
+            focus_project_id="250421",
+            focus_deliverable_id="dlv_1",
+            context_sources=["emails", "folder"],
+            session_id="chat_dlv_default",
+            extra_context_files={"PROJECT_EMAILS_RECENT.json": {"inbox": {"messages": []}}},
+        )
+
+        self.assertEqual("project", info["scope"])
+        self.assertEqual(["emails", "folder"], info["contextSources"])
+        self.assertEqual([self.proj_folder], info["extraReadableDirs"])
+        self.assertEqual("dlv_1", info["focusedDeliverable"]["id"])
+        ws = Path(info["workspaceDir"])
+        self.assertEqual(
+            [
+                ".agy_headless_settings.json",
+                "INTAKE_PROPOSALS_SCHEMA.md",
+                "PROJECT_EMAILS_RECENT.json",
+                "PROJECT_FOLDER.md",
+            ],
+            sorted(p.name for p in ws.iterdir() if p.is_file()),
+        )
+
+        prompt = svc.build_prompt("Any updates on this deliverable?", info, is_resuming=False)
+        self.assertIn("Currently Selected Deliverable", prompt)
+        self.assertIn("`PROJECT_FOLDER.md`", prompt)
+        self.assertIn("`PROJECT_EMAILS_RECENT.json`", prompt)
+        self.assertIn(self.proj_folder, prompt)
+        self.assertNotIn("ACTIVE_PROJECT_CONTEXT.md", prompt)
+        self.assertNotIn("250422", prompt)
+        self.assertIn("Not attached by the engineer: deliverables & project notes, timesheets, global notes", prompt)
+
     def test_deliverables_and_emails_sources_and_stale_files_are_removed(self):
         svc = las.LocalAgentService(self.app_dir)
         everything = svc.prepare_context_workspace(
@@ -677,6 +711,46 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertIsNone(store.load_session("chat_test1"))
 
 
+class EmailScanAllowedTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="acies-email-scan-test-")
+        self.app_dir = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run(self, email_scan_allowed):
+        stage_calls = []
+        svc = las.LocalAgentService(
+            self.app_dir,
+            stage_proposals_fn=lambda raw, source: stage_calls.append(raw)
+            or {"status": "ok", "addedCount": 0, "duplicateCount": 0, "pendingCount": 0},
+        )
+        agent = las.DetectedLocalAgent(las.AGENT_CLAUDE, "Claude Code", "claude", True)
+        run_state = las._AgentRunState(
+            run_id="run_x", agent_kind=agent.kind, agent_display_name=agent.display_name,
+            session_id="chat_x", started_at=0.0,
+        )
+        cli_result = {"succeeded": True, "outputText": "Here's the draft.", "errorMessage": "", "isAuthError": False}
+        with patch.object(svc, "build_prompt", return_value="prompt"), patch.object(
+            svc, "_execute_cli_once", return_value=cli_result
+        ):
+            svc._run_worker(
+                run_state, agent, "Draft an email to the architect about the deliverable",
+                {"workspaceDir": self.app_dir}, False, False, "", email_scan_allowed,
+            )
+        return run_state, stage_calls
+
+    def test_email_sounding_message_is_treated_as_inbox_scan_by_default(self):
+        _, stage_calls = self._run(True)
+        self.assertEqual([None], stage_calls)
+
+    def test_blocked_email_scan_runs_as_a_normal_chat(self):
+        run_state, stage_calls = self._run(False)
+        self.assertEqual([], stage_calls)
+        self.assertEqual("Here's the draft.", run_state.final_output)
+
+
 class AiAssistantWiringTests(unittest.TestCase):
     def test_html_and_specs_include_ai_assistant_assets(self):
         html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
@@ -782,6 +856,158 @@ class IntegrationsHelperTests(unittest.TestCase):
         self.assertIn("Outlook Email connector", prompt)
         self.assertIn("intake_queue", prompt)
         self.assertIn("NEVER edit `tasks.json` directly", prompt)
+
+
+class PanelScheduleActionTests(unittest.TestCase):
+    def test_extracts_and_strips_panel_schedule_export_action(self):
+        reply = (
+            "I prepared **LP-AA (Existing)** for project `260944`.\n\n"
+            "```json\n"
+            + json.dumps(
+                {
+                    "panelScheduleExport": {
+                        "projectId": "260944",
+                        "outputPath": "C:/Users/JacobH/Documents/Local Projects/260944/Electrical/260944 Panels.xlsx",
+                        "mode": "auto",
+                        "panels": [
+                            {
+                                "panelName": "Panel LP-AA",
+                                "condition": "EXISTING",
+                                "voltage": "480/277V",
+                                "phase": 3,
+                                "wire": 4,
+                                "busRating": "100A",
+                                "mainType": "MLO",
+                                "mounting": "SURFACE",
+                                "enclosure": "NEMA 1",
+                                "aicRating": "22kAIC",
+                                "fedFrom": "DP-AA (100A/3P)",
+                                "circuits": [
+                                    {
+                                        "circuitNumber": 1,
+                                        "description": "Lighting - Floor",
+                                        "breakerAmps": "20",
+                                        "poles": 1,
+                                        "loadType": "C",
+                                        "va": 250,
+                                    },
+                                    {
+                                        "circuitNumber": 8,
+                                        "description": "EUH-1",
+                                        "breakerAmps": "25",
+                                        "poles": 1,
+                                        "loadType": "D",
+                                        "phaseKva": [4.8],
+                                    },
+                                    {
+                                        "circuitNumber": 7,
+                                        "description": "SPARE",
+                                        "breakerAmps": "20",
+                                        "poles": 1,
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                },
+                indent=2,
+            )
+            + "\n```"
+        )
+
+        actions = las.extract_agent_actions_from_text(reply)
+        ps = actions["panelScheduleExport"]
+        self.assertIsNotNone(ps)
+        self.assertEqual("260944", ps["projectId"])
+        self.assertEqual("auto", ps["mode"])
+        self.assertEqual(1, ps["panelCount"])
+
+        pnl = ps["panels"][0]
+        self.assertEqual("LP-AA", pnl["panelName"])
+        self.assertEqual("100A MLO", pnl["mainRequirement"])
+        self.assertEqual(2, pnl["activeCircuitCount"])
+        self.assertEqual(5.05, pnl["connectedKva"])
+        self.assertEqual([0.25], pnl["circuits"][0]["phaseKva"])
+        self.assertEqual([], pnl["circuits"][1]["phaseKva"])  # ckt 7 SPARE
+        self.assertEqual([4.8], pnl["circuits"][2]["phaseKva"])  # ckt 8 EUH-1
+
+        cleaned = las.strip_action_json_blocks(reply)
+        self.assertIn("LP-AA (Existing)", cleaned)
+        self.assertNotIn("panelScheduleExport", cleaned)
+
+    def test_schema_and_prompt_document_panel_schedule_export(self):
+        self.assertIn("panelScheduleExport", las.INTAKE_PROPOSALS_SCHEMA_MD)
+        self.assertIn("Template.xlsx", las.INTAKE_PROPOSALS_SCHEMA_MD)
+        with tempfile.TemporaryDirectory(prefix="acies-prompt-test-") as tmp_dir:
+            svc = las.LocalAgentService(tmp_dir)
+            prompt = svc.build_prompt(
+                user_message="Make a panel schedule for LP-AA",
+                context_info={
+                    "scope": "project",
+                    "focusedProject": {"id": "260944", "name": "Northville"},
+                    "contextSources": [las.CONTEXT_SOURCE_FOLDER],
+                    "contextFiles": [{"name": "ACTIVE_PROJECT_CONTEXT.md", "description": "Active project"}],
+                },
+                is_resuming=False,
+            )
+        self.assertIn("panelScheduleExport", prompt)
+        self.assertIn("read-only", prompt)
+
+        main_src = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn("def ai_agent_resolve_panel_schedule_target", main_src)
+        self.assertIn("def ai_agent_export_panel_schedule", main_src)
+
+    def test_extracted_panel_schedule_action_exports_to_template_xlsx(self):
+        import panel_schedule_ai as psa
+
+        template_path = REPO_ROOT / "CircuitBreakerAI" / "ElectricalPanels" / "Template.xlsx"
+        if not template_path.is_file():
+            self.skipTest("Template.xlsx not present")
+
+        actions = las.extract_agent_actions_from_text(
+            "```json\n"
+            + json.dumps(
+                {
+                    "panelScheduleExport": {
+                        "projectId": "260944",
+                        "panels": [
+                            {
+                                "panelName": "LP-AA",
+                                "condition": "EXISTING",
+                                "voltage": "480/277V",
+                                "phase": 3,
+                                "wire": 4,
+                                "busRating": "100A",
+                                "mainType": "MLO",
+                                "mounting": "SURFACE",
+                                "enclosure": "NEMA 1",
+                                "aicRating": "22kAIC",
+                                "fedFrom": "DP-AA (100A/3P)",
+                                "circuits": [
+                                    {"circuitNumber": 1, "description": "LIGHTING - FLOOR", "breakerAmps": "20", "poles": 1, "loadType": "C", "va": 250},
+                                    {"circuitNumber": 8, "description": "EUH-1", "breakerAmps": "25", "poles": 1, "loadType": "D", "va": 4800},
+                                ],
+                            }
+                        ],
+                    }
+                }
+            )
+            + "\n```"
+        )
+        ps = actions["panelScheduleExport"]
+        self.assertIsNotNone(ps)
+
+        with tempfile.TemporaryDirectory(prefix="acies-ps-export-") as tmp_dir:
+            out_path = os.path.join(tmp_dir, "Electrical", "260944 Panels.xlsx")
+            normalized = [psa.normalize_extracted_panel(p, idx) for idx, p in enumerate(ps["panels"], start=1)]
+            res = psa.export_panels_to_excel(
+                panels=normalized,
+                output_path=out_path,
+                template_path=template_path,
+                mode="new",
+            )
+            self.assertTrue(os.path.isfile(out_path))
+            self.assertEqual(["LP-AA"], res["sheets"])
 
 
 if __name__ == "__main__":

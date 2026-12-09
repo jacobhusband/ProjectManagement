@@ -1261,6 +1261,55 @@ Instead, whenever appropriate, include ONE fenced ```json code block at the end 
   ]
 }
 ```
+
+## 5. Create / Save Panel Schedule Excel Workbook (`panelScheduleExport`)
+Your CLI session runs in a read-only sandbox and CANNOT write Excel files to disk directly.
+Whenever the engineer asks to create, build, update, or save a panel schedule (from as-built PDFs, drawings, photos, or panel schedule data), do NOT attempt to write the workbook yourself — instead emit `panelScheduleExport` so the app shows one-click **Save to Excel** and **Open in Panel Schedule Studio** buttons backed by ACIES `Template.xlsx`:
+```json
+{
+  "panelScheduleExport": {
+    "projectId": "260944",
+    "outputPath": "C:\\\\Users\\\\...\\\\Electrical\\\\260944 Panels.xlsx",
+    "mode": "auto",
+    "replaceExistingSheets": false,
+    "panels": [
+      {
+        "panelName": "LP-AA",
+        "condition": "EXISTING",
+        "voltage": "480/277V",
+        "phase": 3,
+        "wire": 4,
+        "busRating": "100A",
+        "mainType": "MLO",
+        "mainBreakerAmps": "",
+        "mainRequirement": "100A MLO",
+        "mounting": "SURFACE",
+        "enclosure": "NEMA 1",
+        "aicRating": "22kAIC",
+        "fedFrom": "DP-AA (100A/3P)",
+        "circuitCount": 42,
+        "notes": "",
+        "circuits": [
+          {
+            "circuitNumber": 1,
+            "description": "LIGHTING - FLOOR",
+            "breakerAmps": "20",
+            "poles": 1,
+            "loadType": "C",
+            "note": "1",
+            "phaseKva": [0.25]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+- `phaseKva` is in **kVA per pole** (e.g., `250 VA` -> `[0.25]`, `4,800 VA` -> `[4.8]`, 3-pole `4.5 kVA` total -> `[1.5, 1.5, 1.5]`). For `SPARE` or `SPACE` circuits, omit `phaseKva` or pass `[]`.
+- `loadType`: `"C"` (Continuous/Lighting), `"D"` (Dedicated), `"G"` (General Receptacle), `"K"` (Kitchen), `"M"` (Motor), `"ML"` (Largest Motor), or `""` for SPARE/SPACE.
+- `condition`: `"EXISTING"`, `"NEW"`, or `"EXISTING / MODIFIED"`.
+- `outputPath` is optional; omit it or point to `<projectFolder>/Electrical/<projectId> Panels.xlsx` (using the project's local folder when `workLocally` is active).
+- `mode`: `"auto"` (creates a new workbook from `Template.xlsx`, or safely appends to an existing workbook with an automatic backup), `"new"`, or `"existing"`.
 """
 
 
@@ -1451,6 +1500,227 @@ def _build_recent_timesheets(
     return {"weeks": trimmed_weeks}
 
 
+def _coerce_float(val: Any) -> Optional[float]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    text = str(val).strip().replace(",", "")
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _coerce_int(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    m = re.search(r"\d+", str(val))
+    return int(m.group(0)) if m else None
+
+
+def _normalize_panel_schedule_circuit(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    c_num = _coerce_int(raw.get("circuitNumber") if "circuitNumber" in raw else raw.get("circuit_number"))
+    if c_num is None or c_num < 1 or c_num > 84:
+        return None
+    desc = str(raw.get("description") or "").strip().upper()
+    poles_raw = _coerce_int(raw.get("poles"))
+    amps_raw = _coerce_int(raw.get("breakerAmps") if "breakerAmps" in raw else raw.get("breaker_amps"))
+    is_space = desc in ("SPACE", "UNUSED", "BLANK") or desc.startswith("SPACE ") or (poles_raw == 0 and not amps_raw)
+    is_spare = (not is_space) and (desc == "SPARE" or desc.startswith("SPARE ") or " SPARE" in desc)
+
+    if is_space:
+        poles = 0
+        breaker_amps = ""
+    else:
+        poles = poles_raw if poles_raw in (1, 2, 3) else 1
+        breaker_amps = str(amps_raw) if amps_raw else ""
+
+    load_type = str(raw.get("loadType") if "loadType" in raw else raw.get("load_type") or "").strip().upper()
+    if is_space or is_spare or load_type not in {"C", "D", "G", "K", "M", "ML"}:
+        load_type = ""
+
+    note_raw = raw.get("note")
+    if note_raw is None:
+        note_val = "" if is_space else "1"
+    else:
+        note_val = str(note_raw).strip().upper()
+
+    phase_kva: List[Optional[float]] = []
+    phase_kva_raw = raw.get("phaseKva") if "phaseKva" in raw else raw.get("phase_kva")
+    if isinstance(phase_kva_raw, (list, tuple)) and phase_kva_raw:
+        phase_kva = [round(v, 4) if v is not None and v >= 0 else None for v in (_coerce_float(x) for x in phase_kva_raw)]
+    else:
+        phase_va_raw = raw.get("phaseVa") if "phaseVa" in raw else raw.get("phase_va")
+        if isinstance(phase_va_raw, (list, tuple)) and phase_va_raw:
+            phase_kva = [
+                round(v / 1000.0, 4) if v is not None and v >= 0 else None
+                for v in (_coerce_float(x) for x in phase_va_raw)
+            ]
+        else:
+            single_kva = _coerce_float(raw.get("kva"))
+            if single_kva is not None and single_kva >= 0:
+                phase_kva = [round(single_kva, 4)]
+            else:
+                single_va = _coerce_float(raw.get("va"))
+                if single_va is not None and single_va >= 0:
+                    phase_kva = [round(single_va / 1000.0, 4)]
+
+    if is_space or is_spare:
+        phase_kva = []
+    elif poles > 1:
+        if len(phase_kva) == 1 and phase_kva[0] is not None:
+            per_pole = round(phase_kva[0] / poles, 4)
+            phase_kva = [per_pole] * poles
+        elif len(phase_kva) < poles:
+            phase_kva.extend([None] * (poles - len(phase_kva)))
+        phase_kva = phase_kva[:poles]
+    else:
+        phase_kva = phase_kva[:1] if phase_kva else [None]
+
+    conf = str(raw.get("confidence") or "high").strip().lower()
+    if conf not in {"high", "medium", "low"}:
+        conf = "high"
+    review_note = str(raw.get("reviewNote") if "reviewNote" in raw else raw.get("review_note") or "").strip()
+
+    return {
+        "circuitNumber": c_num,
+        "description": desc,
+        "breakerAmps": breaker_amps,
+        "poles": poles,
+        "loadType": load_type,
+        "note": note_val,
+        "phaseKva": phase_kva,
+        "kvaEstimated": bool(raw.get("kvaEstimated", False)),
+        "confidence": conf,
+        "reviewNote": review_note,
+    }
+
+
+def _normalize_panel_schedule_export(raw_payload: Any) -> Optional[Dict[str, Any]]:
+    """Normalizes a `panelScheduleExport` action payload using pure stdlib."""
+    if not isinstance(raw_payload, dict):
+        return None
+    raw_panels = raw_payload.get("panels")
+    if not isinstance(raw_panels, list):
+        if raw_payload.get("panelName") or raw_payload.get("panel_name") or isinstance(raw_payload.get("circuits"), list):
+            raw_panels = [raw_payload]
+        else:
+            return None
+
+    normalized_panels: List[Dict[str, Any]] = []
+    for idx, rp in enumerate(raw_panels, start=1):
+        if not isinstance(rp, dict):
+            continue
+        panel_name = str(rp.get("panelName") or rp.get("panel_name") or f"PANEL_{idx}").strip().upper()
+        panel_name = re.sub(r"^PANEL\s+", "", panel_name).strip() or f"PANEL_{idx}"
+        condition = str(rp.get("condition") or "EXISTING").strip().upper()
+        if condition not in {"EXISTING", "NEW", "EXISTING / MODIFIED"}:
+            condition = "EXISTING"
+        voltage = str(rp.get("voltage") or "120/208V").strip().upper()
+        phase = _coerce_int(rp.get("phase")) or (1 if "120/240" in voltage else 3)
+        wire = _coerce_int(rp.get("wire")) or (3 if phase == 1 else 4)
+        bus_rating = str(rp.get("busRating") or rp.get("bus_rating") or "").strip().upper()
+        main_type = str(rp.get("mainType") or rp.get("main_type") or "").strip().upper()
+        main_breaker_amps = str(rp.get("mainBreakerAmps") or rp.get("main_breaker_amps") or "").strip().upper()
+        main_req = str(rp.get("mainRequirement") or rp.get("main_requirement") or "").strip().upper()
+        if not main_req:
+            if main_type == "MCB" and main_breaker_amps:
+                main_req = f"{main_breaker_amps} MCB"
+            elif main_type == "MLO":
+                main_req = f"{bus_rating} MLO".strip() if bus_rating else "MLO"
+            elif main_type:
+                main_req = main_type
+        mounting = str(rp.get("mounting") or "SURFACE").strip().upper()
+        enclosure = str(rp.get("enclosure") or "NEMA 1").strip().upper()
+        aic_rating = str(rp.get("aicRating") or rp.get("aic_rating") or "EXISTING").strip().upper()
+        fed_from = str(rp.get("fedFrom") or rp.get("fed_from") or "").strip().upper()
+        notes = str(rp.get("notes") or "").strip()
+
+        raw_ckts = rp.get("circuits") if isinstance(rp.get("circuits"), list) else []
+        circuits: List[Dict[str, Any]] = []
+        max_ckt = 42
+        connected_kva = 0.0
+        active_circuit_count = 0
+        for rc in raw_ckts:
+            if not isinstance(rc, dict):
+                continue
+            ckt = _normalize_panel_schedule_circuit(rc)
+            if not ckt:
+                continue
+            circuits.append(ckt)
+            end_ckt = ckt["circuitNumber"] + (max(ckt["poles"], 1) - 1) * 2
+            if end_ckt > max_ckt:
+                max_ckt = end_ckt
+            desc_u = ckt["description"]
+            is_empty = (
+                not desc_u
+                or desc_u in ("SPARE", "SPACE", "UNUSED", "BLANK")
+                or desc_u.startswith(("SPARE ", "SPACE "))
+                or " SPARE" in desc_u
+            )
+            if not is_empty:
+                active_circuit_count += 1
+            for kv in ckt["phaseKva"]:
+                if isinstance(kv, (int, float)) and kv > 0:
+                    connected_kva += kv
+
+        declared_count = _coerce_int(rp.get("circuitCount") or rp.get("circuit_count")) or 42
+        circuit_count = 84 if max(max_ckt, declared_count) > 42 else 42
+
+        normalized_panels.append({
+            "id": str(rp.get("id") or f"pnl_{uuid.uuid4().hex[:8]}"),
+            "includeInExport": bool(rp.get("includeInExport", True)),
+            "panelName": panel_name,
+            "condition": condition,
+            "voltage": voltage,
+            "phase": phase,
+            "wire": wire,
+            "busRating": bus_rating,
+            "mainType": main_type,
+            "mainBreakerAmps": main_breaker_amps,
+            "mainRequirement": main_req,
+            "mounting": mounting,
+            "enclosure": enclosure,
+            "aicRating": aic_rating,
+            "fedFrom": fed_from,
+            "circuitCount": circuit_count,
+            "notes": notes,
+            "headerWarnings": [str(w).strip() for w in (rp.get("headerWarnings") or rp.get("header_warnings") or []) if str(w).strip()],
+            "circuits": sorted(circuits, key=lambda c: c["circuitNumber"]),
+            "activeCircuitCount": active_circuit_count,
+            "connectedKva": round(connected_kva, 2),
+        })
+
+    if not normalized_panels:
+        return None
+
+    raw_mode = str(raw_payload.get("mode") or "auto").strip().lower()
+    if raw_mode in ("existing", "append"):
+        mode = "existing"
+    elif raw_mode == "new":
+        mode = "new"
+    else:
+        mode = "auto"
+
+    return {
+        "projectId": str(raw_payload.get("projectId") or raw_payload.get("project_id") or "").strip(),
+        "outputPath": str(raw_payload.get("outputPath") or raw_payload.get("output_path") or "").strip(),
+        "mode": mode,
+        "replaceExistingSheets": bool(
+            raw_payload.get("replaceExistingSheets")
+            if "replaceExistingSheets" in raw_payload
+            else raw_payload.get("replace_existing_sheets", False)
+        ),
+        "panelCount": len(normalized_panels),
+        "panels": normalized_panels,
+    }
+
+
 def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
     """Extracts interactive action payloads from fenced JSON blocks in an assistant reply.
 
@@ -1459,12 +1729,14 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
     - `timesheetEntries`: applied to the live Timesheet
     - `emailDraft`: opened as a ready-to-send Outlook draft
     - `pdfEditorActions`: launched directly in AciesPDFEditor
+    - `panelScheduleExport`: saved to ACIES Template.xlsx or opened in Panel Schedule Studio
     """
     actions: Dict[str, Any] = {
         "proposals": None,
         "timesheetEntries": None,
         "emailDraft": None,
         "pdfEditorActions": None,
+        "panelScheduleExport": None,
     }
     if not text:
         return actions
@@ -1541,10 +1813,15 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
             if valid_pdfs:
                 actions["pdfEditorActions"] = valid_pdfs
 
+        if actions["panelScheduleExport"] is None and isinstance(parsed.get("panelScheduleExport"), dict):
+            normalized_ps = _normalize_panel_schedule_export(parsed["panelScheduleExport"])
+            if normalized_ps:
+                actions["panelScheduleExport"] = normalized_ps
+
     return actions
 
 
-ACTION_JSON_KEYS = ("proposals", "timesheetEntries", "emailDraft", "pdfEditorActions")
+ACTION_JSON_KEYS = ("proposals", "timesheetEntries", "emailDraft", "pdfEditorActions", "panelScheduleExport")
 
 
 def strip_action_json_blocks(text: str) -> str:
@@ -2303,7 +2580,7 @@ class LocalAgentService:
                     "### Message-Only Mode",
                     "- The engineer turned off workspace context for this chat: no project, notes, or timesheet files are attached.",
                     "- Answer from the message and any attachments below. Do not search for project files; if you need project details, ask for them.",
-                    "- `INTAKE_PROPOSALS_SCHEMA.md` is available if the engineer asks for an action card (email draft, proposal, timesheet entry).",
+                    "- `INTAKE_PROPOSALS_SCHEMA.md` is available if the engineer asks for an action card (email draft, proposal, timesheet entry, panel schedule export).",
                 ])
             elif is_project_only and focused is not None:
                 parts.append(
@@ -2328,7 +2605,7 @@ class LocalAgentService:
                     )
                 parts.append(
                     "- `INTAKE_PROPOSALS_SCHEMA.md` — Read this before outputting an action-card JSON block "
-                    "(proposals, timesheet entries, email draft, PDF editor)."
+                    "(proposals, timesheet entries, email draft, PDF editor, panel schedule export)."
                 )
                 if left_out:
                     parts.append(
@@ -2341,7 +2618,7 @@ class LocalAgentService:
                     "",
                     "### Response Guidelines",
                     "- Reply in clear, concise Markdown.",
-                    "- NEVER modify `tasks.json` or `timesheets.json` directly.",
+                    "- NEVER modify `tasks.json` or `timesheets.json` directly, and do NOT try to write Excel panel schedules to disk (your CLI runs read-only); emit `panelScheduleExport` per `INTAKE_PROPOSALS_SCHEMA.md` when asked to create or save a panel schedule.",
                     "",
                 ])
             else:
@@ -2350,7 +2627,7 @@ class LocalAgentService:
                     "### Response Guidelines",
                     "- Read the context files above as needed before answering — never guess project numbers, due dates, or deliverable statuses.",
                     "- Reply in clear, concise Markdown. Cite exact project numbers (e.g. `250421`), deliverable names, statuses, and due dates.",
-                    "- NEVER modify `tasks.json` or `timesheets.json` directly. Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), or opening a PDF in AciesPDFEditor (`pdfEditorActions`).",
+                    "- NEVER modify `tasks.json` or `timesheets.json` directly, and do NOT try to write Excel panel schedules to disk (your CLI runs read-only). Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), opening a PDF in AciesPDFEditor (`pdfEditorActions`), or creating/saving a panel schedule workbook (`panelScheduleExport`).",
                     "",
                 ])
 
@@ -2537,7 +2814,11 @@ class LocalAgentService:
         include_workspace_context: bool = True,
         attached_file_paths: Optional[Sequence[str]] = None,
         context_sources: Optional[Sequence[str]] = None,
+        email_scan_allowed: bool = True,
     ) -> Dict[str, Any]:
+        """Starts a CLI run. `email_scan_allowed=False` keeps a message that merely
+        mentions email and deliverables from being treated as an inbox scan (the app
+        passes it when the agent can't read Outlook)."""
         text = str(user_message or "").strip()
         if not text and not attached_image_paths and not attached_image_data_urls and not attached_file_paths:
             return {"status": "error", "message": "Message cannot be empty."}
@@ -2620,6 +2901,7 @@ class LocalAgentService:
                 can_resume,
                 include_project_folder,
                 quick_command,
+                email_scan_allowed,
             ),
             daemon=True,
             name=f"acies-agent-{run_id}",
@@ -2644,6 +2926,7 @@ class LocalAgentService:
         can_resume: bool,
         include_project_folder: bool,
         quick_command: str = "",
+        email_scan_allowed: bool = True,
     ) -> None:
         try:
             prompt_text = self.build_prompt(
@@ -2678,7 +2961,7 @@ class LocalAgentService:
             raw_output = result["outputText"]
             extracted: Dict[str, Any] = {}
             auto_stage_res: Optional[Dict[str, Any]] = None
-            email_prop_req = is_email_proposal_request(user_text, quick_command)
+            email_prop_req = email_scan_allowed and is_email_proposal_request(user_text, quick_command)
             clean_output = raw_output
 
             if not run_state.cancel_requested and result["succeeded"]:

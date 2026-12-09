@@ -25,6 +25,7 @@
     { id: "everything", label: "🧠 Everything", sources: ["deliverables", "emails", "folder", "timesheets", "notes"] },
   ];
   const DEFAULT_CONTEXT_SOURCES = ["deliverables", "timesheets", "notes"];
+  const DELIVERABLE_DEFAULT_CONTEXT_SOURCES = ["folder", "emails"];
   const STORAGE_WIDTH_KEY = "acies_ai_assistant_width_v1"; // legacy: width only
   const STORAGE_LAYOUT_KEY = "acies_ai_assistant_layout_v1";
   const STORAGE_POPOUT_GEOMETRY_KEY = "acies_ai_assistant_popout_geometry_v1";
@@ -73,10 +74,13 @@
     focusDeliverableId: "",
     focusDeliverableName: "",
     manualScopeOverride: false,
+    manualContextOverride: false,
     // Context attached to the chat ({ deliverables, emails, folder, timesheets, notes }).
     // All off = message only: just the message and attachments, fewest input tokens.
     contextSources: readContextSourcesPreference(),
     contextMenuOpen: false,
+    emailAccess: null, // { desktopOutlook, agents: { codex|claude|antigravity: { available, via, message } } }
+    emailAccessLoading: false,
     pendingImages: [], // { id, path, name, dataUrl }
     pendingFiles: [], // { id, path, name, size, uploading } — emails, PDFs, Office docs, text
     historyViewOpen: false,
@@ -149,15 +153,94 @@
     }
   }
 
+  function defaultContextSourcesForScope(focusDeliverableId = "") {
+    if (String(focusDeliverableId || "").trim()) {
+      return makeContextSources(DELIVERABLE_DEFAULT_CONTEXT_SOURCES);
+    }
+    return readContextSourcesPreference();
+  }
+
   function focusedProjectFolder(project) {
     if (!project) return "";
     return String((project.workLocally && project.localProjectPath) || project.path || project.localProjectPath || "").trim();
   }
 
-  // The sources that actually apply right now (folder needs a focused project with a folder).
+  // The sources that actually apply right now (folder needs a focused project with a
+  // folder; emails need a way for the selected agent to read Outlook).
   function activeContextSourceKeys(sources = state.contextSources, focused = getFocusedProject()) {
     const hasFolder = Boolean(focusedProjectFolder(focused));
-    return CONTEXT_SOURCE_DEFS.filter((d) => sources?.[d.key] && (!d.needsFolder || hasFolder)).map((d) => d.key);
+    return CONTEXT_SOURCE_DEFS.filter(
+      (d) => sources?.[d.key] && (!d.needsFolder || hasFolder) && (d.key !== "emails" || !emailsBlockedForAgent())
+    ).map((d) => d.key);
+  }
+
+  // Email access per agent, from ai_agent_get_email_access: { available, via, message }.
+  // Unknown (not checked yet) counts as allowed; the app re-checks when the menu opens.
+  function emailAccessFor(kind = state.chosenAgentKind) {
+    return state.emailAccess?.agents?.[kind] || null;
+  }
+
+  function emailsBlockedForAgent(kind = state.chosenAgentKind) {
+    const access = emailAccessFor(kind);
+    return Boolean(access && !access.available);
+  }
+
+  function agentDisplayNameFor(kind) {
+    const found = state.agents.find((a) => a.kind === kind);
+    if (found?.displayName) return found.displayName;
+    return { codex: "Codex CLI", claude: "Claude Code", antigravity: "Antigravity" }[kind] || "This model";
+  }
+
+  function emailSourceHint(kind = state.chosenAgentKind) {
+    const access = emailAccessFor(kind);
+    if (!access) {
+      return state.emailAccessLoading ? "Checking Outlook access…" : CONTEXT_SOURCE_DEFS.find((d) => d.key === "emails").hint;
+    }
+    if (access.available) {
+      return access.via === "codex_connector"
+        ? "Read through Codex's Outlook connector (desktop Outlook isn't reachable)"
+        : CONTEXT_SOURCE_DEFS.find((d) => d.key === "emails").hint;
+    }
+    const others = Object.entries(state.emailAccess?.agents || {})
+      .filter(([k, a]) => k !== kind && a?.available)
+      .map(([k]) => agentDisplayNameFor(k));
+    const reason = String(access.message || "Desktop Outlook isn't reachable.").replace(/\.$/, "");
+    return `${agentDisplayNameFor(kind)} can't read your Outlook here: ${reason}.${
+      others.length ? ` Switch to ${others.join(" or ")} for emails.` : ""
+    }`;
+  }
+
+  // Quick actions that are about reading the user's mail: no point running them
+  // with a model that can't see Outlook. (Drafting an email doesn't need to read any.)
+  const EMAIL_READING_COMMANDS = new Set(["check_email_deliverables", "fill_timesheet_today"]);
+
+  function quickCommandBlockedReason(commandId, kind = state.chosenAgentKind) {
+    return EMAIL_READING_COMMANDS.has(commandId) && emailsBlockedForAgent(kind) ? emailSourceHint(kind) : "";
+  }
+
+  let emailAccessPromise = null;
+
+  function refreshEmailAccess({ force = false } = {}) {
+    const bridge = api();
+    if (!bridge?.ai_agent_get_email_access) return Promise.resolve();
+    if (emailAccessPromise) return emailAccessPromise;
+    state.emailAccessLoading = true;
+    if (state.contextMenuOpen) renderContextMenu();
+    emailAccessPromise = (async () => {
+      try {
+        const res = await bridge.ai_agent_get_email_access(Boolean(force));
+        if (res?.status === "ok") state.emailAccess = res;
+      } catch (err) {
+        console.error("[ai-assistant] email access check failed", err);
+      } finally {
+        state.emailAccessLoading = false;
+        emailAccessPromise = null;
+        refreshContextChips();
+        renderQuickRecsBar();
+        if (state.messages.length === 0) renderEmptyState();
+      }
+    })();
+    return emailAccessPromise;
   }
 
   function makeChatId() {
@@ -166,20 +249,25 @@
 
   function createChatThread(seed = {}) {
     const id = seed.id || makeChatId();
+    const focusProjectId = seed.focusProjectId || "";
+    const focusDeliverableId = focusProjectId ? seed.focusDeliverableId || "" : "";
+    const focusDeliverableName = focusDeliverableId ? seed.focusDeliverableName || "" : "";
+    const explicitSources =
+      normalizeContextSources(seed.contextSources) ||
+      ("includeWorkspaceContext" in seed || "includeProjectFolder" in seed
+        ? contextSourcesFromLegacy(seed)
+        : null);
     const chat = {
       id,
       title: seed.title || "New chat",
       agentKind: seed.agentKind || state.chosenAgentKind || "codex",
       agentDisplayName: seed.agentDisplayName || "",
-      focusProjectId: seed.focusProjectId || "",
-      focusDeliverableId: seed.focusDeliverableId || "",
-      focusDeliverableName: seed.focusDeliverableName || "",
-      contextSources:
-        normalizeContextSources(seed.contextSources) ||
-        ("includeWorkspaceContext" in seed || "includeProjectFolder" in seed
-          ? contextSourcesFromLegacy(seed)
-          : readContextSourcesPreference()),
+      focusProjectId,
+      focusDeliverableId,
+      focusDeliverableName,
+      contextSources: explicitSources || defaultContextSourcesForScope(focusDeliverableId),
       manualScopeOverride: Boolean(seed.manualScopeOverride),
+      manualContextOverride: Boolean(seed.manualContextOverride),
       messages: Array.isArray(seed.messages) ? seed.messages : [],
       busy: false,
       activeRunId: null,
@@ -205,6 +293,7 @@
       focusDeliverableName: state.focusDeliverableName,
       contextSources: { ...state.contextSources },
       manualScopeOverride: state.manualScopeOverride,
+      manualContextOverride: state.manualContextOverride,
     });
     state.activeChatId = created.id;
     syncViewStateFromChat(created);
@@ -220,8 +309,9 @@
     state.focusProjectId = chat.focusProjectId;
     state.focusDeliverableId = chat.focusDeliverableId;
     state.focusDeliverableName = chat.focusDeliverableName;
-    state.contextSources = { ...(chat.contextSources || readContextSourcesPreference()) };
+    state.contextSources = { ...(chat.contextSources || defaultContextSourcesForScope(chat.focusDeliverableId)) };
     state.manualScopeOverride = chat.manualScopeOverride;
+    state.manualContextOverride = Boolean(chat.manualContextOverride);
     state.lastQuickCommand = chat.lastQuickCommand || "";
   }
 
@@ -233,6 +323,7 @@
     chat.focusDeliverableName = state.focusDeliverableName;
     chat.contextSources = { ...state.contextSources };
     chat.manualScopeOverride = state.manualScopeOverride;
+    chat.manualContextOverride = state.manualContextOverride;
   }
 
   function getRunningChats() {
@@ -544,41 +635,333 @@
   //  Safe DOM-based Markdown Renderer (CSP & XSS safe)
   // =========================================================================
 
-  function appendInlineMarkdown(parent, text) {
+  // file:///P:/Folder%20Name/file.xlsx#L10-L20 -> P:\Folder Name\file.xlsx
+  // file://server/share/x                      -> \\server\share\x
+  function isLocalFilesystemPath(str) {
+    const s = String(str || "").trim();
+    return /^[A-Za-z]:[\\/]/.test(s) || /^\\\\[^\\\s]+\\[^\\\s]/.test(s);
+  }
+
+  function fileUrlToLocalPath(url) {
+    const raw = String(url || "").trim();
+    if (isLocalFilesystemPath(raw)) {
+      return raw.replace(/\//g, "\\");
+    }
+    let rest = raw.replace(/^file:/i, "");
+    const hashIdx = rest.indexOf("#");
+    if (hashIdx >= 0) rest = rest.slice(0, hashIdx);
+    let decoded;
+    try {
+      decoded = decodeURIComponent(rest);
+    } catch {
+      decoded = rest;
+    }
+    if (/^\/\/\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(3);
+    else if (/^\/\/[^/]/.test(decoded)) decoded = "\\\\" + decoded.slice(2);
+    else if (/^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1);
+    return decoded.replace(/\//g, "\\");
+  }
+
+  function makeLocalFileLink(label, url) {
+    const localPath = fileUrlToLocalPath(url);
+    const link = el("a", {
+      href: "#",
+      className: "ai-md-file-link",
+      title: localPath,
+    });
+    appendInlineMarkdown(link, label, { inLink: true });
+    link.addEventListener("click", async (event) => {
+      event.preventDefault();
+      const bridge = api();
+      if (!bridge?.open_path) {
+        notify("Opening files works only in the desktop app.");
+        return;
+      }
+      try {
+        const res = await bridge.open_path(localPath);
+        if (res?.status === "error") notify(`Could not open ${localPath}: ${res.message || "unknown error"}`);
+      } catch (err) {
+        notify(`Could not open ${localPath}: ${err?.message || err}`);
+      }
+    });
+    return link;
+  }
+
+  function findInlineClose(str, fromIdx, marker) {
+    const len = str.length;
+    const mLen = marker.length;
+    let i = fromIdx;
+    while (i <= len - mLen) {
+      const ch = str[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        const endCode = str.indexOf("`", i + 1);
+        if (endCode > i) {
+          i = endCode + 1;
+          continue;
+        }
+      }
+      if (marker === "*" && str.startsWith("**", i)) {
+        const endBold = findInlineClose(str, i + 2, "**");
+        if (endBold >= 0) {
+          i = endBold + 2;
+          continue;
+        }
+      }
+      if (str.startsWith(marker, i)) {
+        if (marker === "*" && str.startsWith("**", i)) {
+          i += 1;
+          continue;
+        }
+        if (i > fromIdx && !/\s/.test(str[i - 1])) {
+          return i;
+        }
+      }
+      i += 1;
+    }
+    return -1;
+  }
+
+  function parseMarkdownLinkAt(str, startIdx) {
+    if (str[startIdx] !== "[") return null;
+    let i = startIdx + 1;
+    let bracketDepth = 1;
+    while (i < str.length && bracketDepth > 0) {
+      const ch = str[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        const endCode = str.indexOf("`", i + 1);
+        if (endCode > i) {
+          i = endCode + 1;
+          continue;
+        }
+      }
+      if (ch === "[") bracketDepth += 1;
+      else if (ch === "]") bracketDepth -= 1;
+      if (bracketDepth > 0) i += 1;
+    }
+    if (bracketDepth !== 0 || str[i] !== "]") return null;
+    const label = str.slice(startIdx + 1, i);
+    if (!label || str[i + 1] !== "(") return null;
+
+    const urlStart = i + 2;
+    let url = "";
+    let endIdx = -1;
+
+    if (str[urlStart] === "<") {
+      const gtIdx = str.indexOf(">", urlStart + 1);
+      if (gtIdx > urlStart && str[gtIdx + 1] === ")") {
+        url = str.slice(urlStart + 1, gtIdx).trim();
+        endIdx = gtIdx + 2;
+      } else {
+        return null;
+      }
+    } else {
+      const tail = str.slice(urlStart);
+      const isFileUrl = /^file:\/\//i.test(tail);
+      const allowsSpaces = isFileUrl || isLocalFilesystemPath(tail);
+      if (!allowsSpaces && !/^(?:https?:\/\/|mailto:)/i.test(tail)) return null;
+
+      let j = urlStart;
+      let parenDepth = 1;
+      while (j < str.length && parenDepth > 0) {
+        const ch = str[j];
+        if (ch === "\n" || ch === "\r") return null;
+        if (!allowsSpaces && /\s/.test(ch)) return null;
+        if (ch === "(") parenDepth += 1;
+        else if (ch === ")") parenDepth -= 1;
+        if (parenDepth > 0) j += 1;
+      }
+      if (parenDepth !== 0 || str[j] !== ")") return null;
+      url = str.slice(urlStart, j).trim();
+      endIdx = j + 1;
+    }
+
+    const isLocalFile = /^file:\/\//i.test(url) || isLocalFilesystemPath(url);
+    if (!isLocalFile && !/^(?:https?:\/\/|mailto:)/i.test(url)) return null;
+    return { label, url, isLocalFile, endIdx };
+  }
+
+  function appendInlineMarkdown(parent, text, opts = {}) {
     const str = String(text || "");
-    // Matches: `code`, **bold**, *italic*, [label](url)
-    const tokenRe = /(`[^`]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
-    let lastIndex = 0;
-    let match;
-    while ((match = tokenRe.exec(str)) !== null) {
-      if (match.index > lastIndex) {
-        parent.appendChild(document.createTextNode(str.slice(lastIndex, match.index)));
-      }
-      const token = match[0];
-      if (token.startsWith("`") && token.endsWith("`")) {
-        parent.appendChild(el("code", { textContent: token.slice(1, -1) }));
-      } else if (token.startsWith("**") && token.endsWith("**")) {
-        parent.appendChild(el("strong", { textContent: token.slice(2, -2) }));
-      } else if (token.startsWith("*") && token.endsWith("*")) {
-        parent.appendChild(el("em", { textContent: token.slice(1, -1) }));
-      } else if (token.startsWith("[")) {
-        const splitIdx = token.indexOf("](");
-        const label = token.slice(1, splitIdx);
-        const url = token.slice(splitIdx + 2, -1);
-        parent.appendChild(
-          el("a", {
-            href: url,
-            target: "_blank",
-            rel: "noopener noreferrer",
-            textContent: label,
-          })
-        );
-      }
-      lastIndex = match.index + token.length;
+    // Agents often put <br> inside table cells to break lines; honor it
+    // without parsing any other HTML.
+    if (/<br\s*\/?>/i.test(str)) {
+      str.split(/<br\s*\/?>/i).forEach((part, idx) => {
+        if (idx > 0) parent.appendChild(document.createElement("br"));
+        appendInlineMarkdown(parent, part, opts);
+      });
+      return;
     }
-    if (lastIndex < str.length) {
-      parent.appendChild(document.createTextNode(str.slice(lastIndex)));
+
+    let i = 0;
+    let plainBuf = "";
+    const flushPlain = () => {
+      if (plainBuf) {
+        parent.appendChild(document.createTextNode(plainBuf));
+        plainBuf = "";
+      }
+    };
+
+    while (i < str.length) {
+      const ch = str[i];
+
+      // Backslash-escaped markdown punctuation (e.g. \* in footnotes)
+      if (ch === "\\" && i + 1 < str.length && /[\\`*_{}[\]()#+\-.!~|]/.test(str[i + 1])) {
+        plainBuf += str[i + 1];
+        i += 2;
+        continue;
+      }
+
+      // Inline code (`code`)
+      if (ch === "`") {
+        const endCode = str.indexOf("`", i + 1);
+        if (endCode > i + 1 && !str.slice(i + 1, endCode).includes("\n")) {
+          flushPlain();
+          parent.appendChild(el("code", { textContent: str.slice(i + 1, endCode) }));
+          i = endCode + 1;
+          continue;
+        }
+      }
+
+      // Links: [label](url) with balanced parentheses & optional <url>
+      if (ch === "[" && !opts.inLink) {
+        const parsed = parseMarkdownLinkAt(str, i);
+        if (parsed) {
+          flushPlain();
+          if (parsed.isLocalFile) {
+            parent.appendChild(makeLocalFileLink(parsed.label, parsed.url));
+          } else {
+            const attrs = /^mailto:/i.test(parsed.url)
+              ? { href: parsed.url }
+              : { href: parsed.url, target: "_blank", rel: "noopener noreferrer" };
+            const link = el("a", attrs);
+            appendInlineMarkdown(link, parsed.label, { inLink: true });
+            parent.appendChild(link);
+          }
+          i = parsed.endIdx;
+          continue;
+        }
+      }
+
+      // Bold + italic (***text***)
+      if (str.startsWith("***", i) && i + 3 < str.length && !/\s/.test(str[i + 3])) {
+        const endIdx = findInlineClose(str, i + 3, "***");
+        if (endIdx > i + 3) {
+          flushPlain();
+          const strong = el("strong");
+          const em = el("em");
+          appendInlineMarkdown(em, str.slice(i + 3, endIdx), opts);
+          strong.appendChild(em);
+          parent.appendChild(strong);
+          i = endIdx + 3;
+          continue;
+        }
+      }
+
+      // Bold (**text**) — supports nested inline code, links, italic
+      if (str.startsWith("**", i) && i + 2 < str.length && !/\s/.test(str[i + 2])) {
+        const endIdx = findInlineClose(str, i + 2, "**");
+        if (endIdx > i + 2) {
+          flushPlain();
+          const strong = el("strong");
+          appendInlineMarkdown(strong, str.slice(i + 2, endIdx), opts);
+          parent.appendChild(strong);
+          i = endIdx + 2;
+          continue;
+        }
+      }
+
+      // Strikethrough (~~text~~)
+      if (str.startsWith("~~", i) && i + 2 < str.length && !/\s/.test(str[i + 2])) {
+        const endIdx = findInlineClose(str, i + 2, "~~");
+        if (endIdx > i + 2) {
+          flushPlain();
+          const del = el("del");
+          appendInlineMarkdown(del, str.slice(i + 2, endIdx), opts);
+          parent.appendChild(del);
+          i = endIdx + 2;
+          continue;
+        }
+      }
+
+      // Italic (*text*) — supports nested bold, inline code, links
+      if (ch === "*" && !str.startsWith("**", i) && i + 1 < str.length && !/\s/.test(str[i + 1])) {
+        const endIdx = findInlineClose(str, i + 1, "*");
+        if (endIdx > i + 1) {
+          flushPlain();
+          const em = el("em");
+          appendInlineMarkdown(em, str.slice(i + 1, endIdx), opts);
+          parent.appendChild(em);
+          i = endIdx + 1;
+          continue;
+        }
+      }
+
+      plainBuf += ch;
+      i += 1;
     }
+
+    flushPlain();
+  }
+
+  function matchListLine(line) {
+    const ulMatch = line.match(/^([ \t]*)[-*•]\s+(.*)$/);
+    if (ulMatch) return { type: "ul", indent: ulMatch[1].replace(/\t/g, "  ").length, content: ulMatch[2] };
+    const olMatch = line.match(/^([ \t]*)\d+\.\s+(.*)$/);
+    if (olMatch) return { type: "ol", indent: olMatch[1].replace(/\t/g, "  ").length, content: olMatch[2] };
+    return null;
+  }
+
+  function renderListBlock(lines, startIdx) {
+    const first = matchListLine(lines[startIdx]);
+    if (!first) return { node: null, nextIndex: startIdx };
+    const listEl = el(first.type);
+    const baseIndent = first.indent;
+    let i = startIdx;
+
+    while (i < lines.length) {
+      const item = matchListLine(lines[i]);
+      if (!item || item.type !== first.type || item.indent !== baseIndent) break;
+
+      const li = el("li");
+      appendInlineMarkdown(li, item.content);
+      i += 1;
+
+      // Consume nested sub-lists and indented continuation lines belonging to this list item.
+      while (i < lines.length) {
+        const nextLine = lines[i];
+        if (!nextLine.trim()) break;
+        const nextIndent = nextLine.match(/^([ \t]*)/)[1].replace(/\t/g, "  ").length;
+        const nextList = matchListLine(nextLine);
+        if (nextList) {
+          if (nextList.indent > baseIndent) {
+            const nested = renderListBlock(lines, i);
+            if (nested.node) li.appendChild(nested.node);
+            i = nested.nextIndex;
+            continue;
+          }
+          break;
+        }
+        if (nextIndent > baseIndent) {
+          li.appendChild(document.createElement("br"));
+          appendInlineMarkdown(li, nextLine.trim());
+          i += 1;
+          continue;
+        }
+        break;
+      }
+
+      listEl.appendChild(li);
+    }
+
+    return { node: listEl, nextIndex: i };
   }
 
   function renderMarkdownDom(markdownText) {
@@ -632,7 +1015,7 @@
       }
 
       // Headings
-      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
       if (hMatch) {
         const level = Math.min(4, hMatch[1].length);
         const hNode = el(`h${level}`);
@@ -657,25 +1040,50 @@
             .map((c) => c.trim());
         const headers = parseRow(line);
         i += 2;
-        const tbody = el("tbody");
+        const rows = [];
         while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-          const cells = parseRow(lines[i]);
+          rows.push(parseRow(lines[i]));
+          i += 1;
+        }
+        // Columns holding prose get a minimum width so they stay readable;
+        // short columns (IDs, priorities, sheet numbers) size to their words.
+        // When the panel is too narrow for both, the table scrolls sideways
+        // instead of crushing short columns to one letter per line.
+        const cellLen = (c) => String(c || "").replace(/[`*]/g, "").length;
+        const colClass = headers.map((_, idx) => {
+          if (rows.some((cells) => cellLen(cells[idx]) > 48)) return "ai-md-col-wide";
+          if (rows.every((cells) => cellLen(cells[idx]) <= 12)) return "ai-md-col-short";
+          return "";
+        });
+        const wideCols = colClass.map((c) => c === "ai-md-col-wide");
+        const tbody = el("tbody");
+        rows.forEach((cells) => {
           const tr = el("tr");
           headers.forEach((_, idx) => {
-            const td = el("td");
+            const td = el("td", colClass[idx] ? { className: colClass[idx] } : {});
             appendInlineMarkdown(td, cells[idx] || "");
             tr.appendChild(td);
           });
           tbody.appendChild(tr);
-          i += 1;
-        }
+        });
         const theadRow = el("tr");
-        headers.forEach((h) => {
-          const th = el("th");
+        headers.forEach((h, idx) => {
+          const th = el("th", wideCols[idx] ? { className: "ai-md-col-wide" } : {});
           appendInlineMarkdown(th, h);
           theadRow.appendChild(th);
         });
-        root.appendChild(el("table", {}, [el("thead", {}, [theadRow]), tbody]));
+        root.appendChild(
+          el("div", { className: "ai-markdown-table-wrap" }, [
+            el("table", {}, [el("thead", {}, [theadRow]), tbody]),
+          ])
+        );
+        continue;
+      }
+
+      // Horizontal rule (---, ***, ___)
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        root.appendChild(el("hr"));
+        i += 1;
         continue;
       }
 
@@ -687,34 +1095,19 @@
           i += 1;
         }
         const bq = el("blockquote");
-        appendInlineMarkdown(bq, qLines.join("\n"));
+        const inner = renderMarkdownDom(qLines.join("\n"));
+        for (const child of Array.from(inner.childNodes || inner.children || [])) {
+          bq.appendChild(child);
+        }
         root.appendChild(bq);
         continue;
       }
 
-      // Unordered list
-      if (/^\s*[-*•]\s+/.test(line)) {
-        const ul = el("ul");
-        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-          const li = el("li");
-          appendInlineMarkdown(li, lines[i].replace(/^\s*[-*•]\s+/, ""));
-          ul.appendChild(li);
-          i += 1;
-        }
-        root.appendChild(ul);
-        continue;
-      }
-
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const ol = el("ol");
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          const li = el("li");
-          appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
-          ol.appendChild(li);
-          i += 1;
-        }
-        root.appendChild(ol);
+      // Unordered or ordered list (with nested sub-lists and indented continuations)
+      if (matchListLine(line)) {
+        const { node: listNode, nextIndex } = renderListBlock(lines, i);
+        if (listNode) root.appendChild(listNode);
+        i = nextIndex;
         continue;
       }
 
@@ -724,10 +1117,15 @@
         i < lines.length &&
         lines[i].trim() &&
         !lines[i].startsWith("```") &&
-        !/^(#{1,4})\s+/.test(lines[i]) &&
-        !/^\s*[-*•]\s+/.test(lines[i]) &&
-        !/^\s*\d+\.\s+/.test(lines[i]) &&
-        !/^\s*>\s?/.test(lines[i])
+        !/^(#{1,6})\s+/.test(lines[i]) &&
+        !matchListLine(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i]) &&
+        !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) &&
+        !(
+          lines[i].includes("|") &&
+          i + 1 < lines.length &&
+          /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+        )
       ) {
         paraLines.push(lines[i]);
         i += 1;
@@ -943,6 +1341,8 @@
     } catch {}
     updateAgentHeader();
     renderAgentMenu();
+    refreshContextChips(); // email context and email actions depend on the agent
+    renderQuickRecsBar();
     if (state.messages.length === 0) {
       renderEmptyState();
     } else {
@@ -1012,6 +1412,7 @@
       if (willOpen) {
         state.contextMenuOpen = true;
         renderContextMenu();
+        void refreshEmailAccess();
       }
       refreshContextChips();
     });
@@ -1071,10 +1472,7 @@
           ]
         );
         dlvChip.addEventListener("click", () => {
-          state.focusDeliverableId = "";
-          state.focusDeliverableName = "";
-          refreshContextChips();
-          if (state.messages.length === 0) renderEmptyState();
+          setFocusProject(state.focusProjectId, { deliverableId: "", deliverableName: "", manual: true });
         });
         host.appendChild(dlvChip);
       }
@@ -1110,7 +1508,10 @@
 
   function setContextSources(sources) {
     state.contextSources = makeContextSources(CONTEXT_SOURCE_DEFS.map((d) => d.key).filter((k) => sources[k]));
-    saveContextSourcesPreference(state.contextSources);
+    state.manualContextOverride = true;
+    if (!state.focusDeliverableId) {
+      saveContextSourcesPreference(state.contextSources);
+    }
     syncActiveChatScopeFromView();
     refreshContextChips();
     renderQuickRecsBar();
@@ -1137,11 +1538,13 @@
     const focused = getFocusedProject();
     const hasFolder = Boolean(focusedProjectFolder(focused));
     const current = activeContextSourceKeys(state.contextSources, focused);
+    const emailsBlocked = emailsBlockedForAgent();
 
     pop.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Quick picks" }));
     const presetRow = el("div", { className: "ai-context-presets" });
     for (const preset of CONTEXT_PRESETS) {
-      const applies = !preset.needsFolder || hasFolder;
+      const needsEmails = preset.sources.includes("emails");
+      const applies = (!preset.needsFolder || hasFolder) && !(needsEmails && emailsBlocked);
       const usable = preset.sources.filter((k) => k !== "folder" || hasFolder);
       const isCurrent =
         applies && usable.length === current.length && usable.every((k) => current.includes(k));
@@ -1149,7 +1552,11 @@
         type: "button",
         className: `ai-context-preset${isCurrent ? " is-active" : ""}`,
         textContent: preset.label,
-        title: applies ? "" : "Focus on a project that has a folder first.",
+        title: applies
+          ? ""
+          : needsEmails && emailsBlocked
+            ? emailSourceHint()
+            : "Focus on a project that has a folder first.",
       });
       btn.disabled = !applies;
       btn.addEventListener("click", (e) => {
@@ -1168,7 +1575,8 @@
     );
     const list = el("div", { className: "ai-context-source-list" });
     for (const def of CONTEXT_SOURCE_DEFS) {
-      const unavailable = def.needsFolder && !hasFolder;
+      const isEmails = def.key === "emails";
+      const unavailable = (def.needsFolder && !hasFolder) || (isEmails && emailsBlocked);
       const box = el("input", { type: "checkbox" });
       box.checked = Boolean(state.contextSources[def.key]) && !unavailable;
       box.disabled = unavailable;
@@ -1183,11 +1591,13 @@
             el("span", { className: "ai-context-source-label", textContent: def.label }),
             el("span", {
               className: "ai-context-source-hint",
-              textContent: unavailable
-                ? focused
-                  ? "This project has no folder set."
-                  : "Focus on a project to include its folder."
-                : def.hint,
+              textContent: isEmails
+                ? emailSourceHint()
+                : unavailable
+                  ? focused
+                    ? "This project has no folder set."
+                    : "Focus on a project to include its folder."
+                  : def.hint,
             }),
           ]),
         ])
@@ -1211,9 +1621,17 @@
     if (manual) state.manualScopeOverride = true;
     if (!projectChanged && !dlvChanged) return;
 
+    const hadDeliverable = Boolean(state.focusDeliverableId);
+    const hasDeliverable = Boolean(normDlvId);
     state.focusProjectId = normalized;
     state.focusDeliverableId = normDlvId;
     state.focusDeliverableName = normDlvName;
+    if (hadDeliverable !== hasDeliverable || (hasDeliverable && dlvChanged && state.messages.length === 0)) {
+      state.manualContextOverride = false;
+      state.contextSources = defaultContextSourcesForScope(normDlvId);
+    } else if (!state.manualContextOverride) {
+      state.contextSources = defaultContextSourcesForScope(normDlvId);
+    }
     syncActiveChatScopeFromView();
 
     if (projectChanged && state.sessionId && api()?.ai_agent_reset_session) {
@@ -1401,11 +1819,12 @@
         ];
 
     for (const item of items) {
+      const blocked = quickCommandBlockedReason(item.cmd);
       const btn = el("button", {
         type: "button",
         className: "ai-quick-rec-pill",
-        title: item.title,
-        disabled: state.busy,
+        title: blocked || item.title,
+        disabled: state.busy || Boolean(blocked),
         textContent: item.label,
       });
       btn.addEventListener("click", () => void runQuickCommand(item.cmd));
@@ -1415,6 +1834,14 @@
 
   async function runQuickCommand(commandId, { extraNote = "" } = {}) {
     if (state.busy) return;
+    if (EMAIL_READING_COMMANDS.has(commandId)) {
+      if (!state.emailAccess) await refreshEmailAccess();
+      const blocked = quickCommandBlockedReason(commandId);
+      if (blocked) {
+        notify(blocked);
+        return;
+      }
+    }
     const focused = getFocusedProject();
     const dlvName = state.focusDeliverableName || "";
     const projLabel = focused ? `${focused.id} (${focused.name})` : "";
@@ -1611,6 +2038,7 @@
             emoji: "📧",
             title: "Check emails for this project",
             desc: "Scan Outlook inbox for updates or new deliverables to stage",
+            cmd: "check_email_deliverables",
             action: () => void runQuickCommand("check_email_deliverables"),
           },
           {
@@ -1623,6 +2051,7 @@
             emoji: "⏱️",
             title: "Fill out my timesheet for today",
             desc: "Use today's completed work & emails to log hours with 1 click",
+            cmd: "fill_timesheet_today",
             action: () => void runQuickCommand("fill_timesheet_today"),
           },
         ]
@@ -1631,12 +2060,14 @@
             emoji: "📧",
             title: "Check my email for new deliverables",
             desc: "Scan recent Outlook emails & stage new deliverables in AI Intake",
+            cmd: "check_email_deliverables",
             action: () => void runQuickCommand("check_email_deliverables"),
           },
           {
             emoji: "⏱️",
             title: "Fill out my timesheet for today",
             desc: "Summarize what I completed & emailed today and apply hours",
+            cmd: "fill_timesheet_today",
             action: () => void runQuickCommand("fill_timesheet_today"),
           },
           {
@@ -1660,13 +2091,23 @@
         ];
 
     for (const s of suggestions) {
-      const card = el("button", { type: "button", className: "ai-suggestion-card", disabled: state.busy }, [
-        el("span", { className: "ai-suggestion-emoji", textContent: s.emoji }),
-        el("span", { className: "ai-suggestion-copy" }, [
-          el("span", { className: "ai-suggestion-title", textContent: s.title }),
-          el("span", { className: "ai-suggestion-desc", textContent: s.desc }),
-        ]),
-      ]);
+      const blocked = s.cmd ? quickCommandBlockedReason(s.cmd) : "";
+      const card = el(
+        "button",
+        {
+          type: "button",
+          className: "ai-suggestion-card",
+          disabled: state.busy || Boolean(blocked),
+          title: blocked,
+        },
+        [
+          el("span", { className: "ai-suggestion-emoji", textContent: s.emoji }),
+          el("span", { className: "ai-suggestion-copy" }, [
+            el("span", { className: "ai-suggestion-title", textContent: s.title }),
+            el("span", { className: "ai-suggestion-desc", textContent: blocked || s.desc }),
+          ]),
+        ]
+      );
       card.addEventListener("click", s.action);
       suggHost.appendChild(card);
     }
@@ -1910,14 +2351,19 @@
     const str = String(rawText || "");
     if (!str.trim()) return "";
     // Hide raw action JSON fences while streaming so .json never flashes in the chat
-    const fenceIdx = str.search(/```(?:json)?\s*\{[\s\S]*?"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions)"/i);
+    const fenceIdx = str.search(/```(?:json)?\s*\{[\s\S]*?"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport)"/i);
     if (fenceIdx >= 0) {
       const before = str.slice(0, fenceIdx).trim();
-      return before || "Staging proposals into your AI Intake inbox…";
+      if (before) return before;
+      return /"panelScheduleExport"/i.test(str.slice(fenceIdx))
+        ? "Preparing Panel Schedule export action…"
+        : "Staging proposals into your AI Intake inbox…";
     }
     const trimmed = str.trim();
-    if (trimmed.startsWith("{") && /"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions)"/i.test(trimmed)) {
-      return "Staging proposals into your AI Intake inbox…";
+    if (trimmed.startsWith("{") && /"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport)"/i.test(trimmed)) {
+      return /"panelScheduleExport"/i.test(trimmed)
+        ? "Preparing Panel Schedule export action…"
+        : "Staging proposals into your AI Intake inbox…";
     }
     return str;
   }
@@ -2234,6 +2680,290 @@
     ]);
   }
 
+  function resolveClientPanelScheduleTarget(psInfo) {
+    const projectId = String(psInfo?.projectId || state.focusProjectId || "").trim();
+    const explicit = String(psInfo?.outputPath || "").trim();
+    const proj = projectId
+      ? getProjectsDb().find((p) => String(p?.id || "").trim() === projectId) || null
+      : getFocusedProject();
+    const projectFolder = proj ? focusedProjectFolder(proj) : "";
+    const electricalDir = projectFolder ? `${projectFolder.replace(/[\\/]+$/, "")}\\Electrical` : "";
+    let outputPath = explicit ? explicit.replace(/\//g, "\\") : "";
+    if (!outputPath && electricalDir) {
+      const defaultFile = projectId
+        ? `${projectId} Panels.xlsx`
+        : psInfo?.panels?.length === 1 && psInfo.panels[0]?.panelName
+        ? `Panel ${psInfo.panels[0].panelName}.xlsx`
+        : "Panel Schedules.xlsx";
+      outputPath = `${electricalDir}\\${defaultFile}`;
+    }
+    const parts = outputPath.split(/[\\/]/).filter(Boolean);
+    const fileName = parts.length ? parts[parts.length - 1] : "";
+    return {
+      projectId,
+      projectFolder,
+      electricalDir,
+      outputPath,
+      fileName,
+      exists: false,
+      suggestedMode: psInfo?.mode === "existing" ? "existing" : "new",
+    };
+  }
+
+  function openPanelScheduleStudioWithPayload(panels, launchContext) {
+    if (IS_POPOUT) {
+      void sendToMainWindow("openPanelScheduleStudio", { panels, launchContext });
+      return;
+    }
+    if (typeof window.openPanelScheduleStudio === "function") {
+      window.openPanelScheduleStudio({
+        ...(launchContext || {}),
+        preloadPanels: panels,
+      });
+    } else {
+      notify("Panel Schedule AI Studio is unavailable.");
+    }
+  }
+
+  function buildPanelScheduleActionCard(psInfo) {
+    if (!psInfo || !Array.isArray(psInfo.panels) || !psInfo.panels.length) return null;
+    const panels = psInfo.panels;
+    const panelNames = panels.map((p) => p.panelName || "Panel").join(", ");
+    const targetState = resolveClientPanelScheduleTarget(psInfo);
+
+    const rowsEl = el("div", { className: "ai-reply-action-list" });
+    for (const pnl of panels) {
+      const leftMeta = [
+        `Panel ${pnl.panelName || "Panel"}`,
+        pnl.condition || "",
+        pnl.voltage || "",
+        pnl.mainRequirement || pnl.busRating || "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const cktCount = Number.isFinite(Number(pnl.activeCircuitCount))
+        ? Number(pnl.activeCircuitCount)
+        : Array.isArray(pnl.circuits)
+        ? pnl.circuits.length
+        : 0;
+      const kvaVal = Number(pnl.connectedKva || 0);
+      const rightMeta = [
+        `${cktCount} ckt${cktCount === 1 ? "" : "s"}`,
+        kvaVal > 0 ? `${kvaVal.toFixed(2)} kVA` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      rowsEl.appendChild(
+        el("div", { className: "ai-reply-action-row" }, [
+          el("span", { textContent: leftMeta }),
+          el("span", { className: "ai-reply-action-row-hours", textContent: rightMeta }),
+        ])
+      );
+    }
+
+    const pathEl = el("div", {
+      className: "ai-panel-export-path",
+      textContent: targetState.outputPath
+        ? `Target: ${targetState.outputPath}`
+        : "Choose destination workbook on save",
+      title: targetState.outputPath || "",
+    });
+    const resultEl = el("div", { className: "ai-panel-export-result", hidden: true });
+
+    const saveBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary tiny",
+      textContent: targetState.fileName ? `💾 Save ${targetState.fileName}` : "💾 Save Excel Workbook…",
+    });
+    const saveAsBtn = el("button", {
+      type: "button",
+      className: "btn ghost tiny",
+      textContent: "Save As…",
+    });
+    const studioBtn = el("button", {
+      type: "button",
+      className: "btn ghost tiny",
+      textContent: "Open in Panel Schedule Studio",
+    });
+    const openExcelBtn = el("button", {
+      type: "button",
+      className: "btn ghost tiny",
+      textContent: "Open Excel",
+      hidden: true,
+    });
+    const showFolderBtn = el("button", {
+      type: "button",
+      className: "btn ghost tiny",
+      textContent: "Show in Folder",
+      hidden: true,
+    });
+
+    let lastSavedPath = "";
+
+    const refreshSaveLabel = () => {
+      if (targetState.fileName) {
+        saveBtn.textContent = targetState.exists
+          ? `💾 Add to ${targetState.fileName}`
+          : `💾 Save ${targetState.fileName}`;
+      } else {
+        saveBtn.textContent = "💾 Save Excel Workbook…";
+      }
+      pathEl.textContent = targetState.outputPath
+        ? `${targetState.exists ? "Append to existing" : "Target"}: ${targetState.outputPath}`
+        : "Choose destination workbook on save";
+      pathEl.title = targetState.outputPath || "";
+    };
+
+    const bridge = api();
+    if (bridge?.ai_agent_resolve_panel_schedule_target) {
+      void bridge
+        .ai_agent_resolve_panel_schedule_target({
+          projectId: targetState.projectId,
+          outputPath: psInfo.outputPath || "",
+          panels,
+        })
+        .then((res) => {
+          if (res?.status !== "ok") return;
+          if (res.outputPath) targetState.outputPath = res.outputPath;
+          if (res.fileName) targetState.fileName = res.fileName;
+          if (res.electricalDir) targetState.electricalDir = res.electricalDir;
+          if (res.projectFolder) targetState.projectFolder = res.projectFolder;
+          targetState.exists = Boolean(res.exists);
+          targetState.suggestedMode = res.suggestedMode || targetState.suggestedMode;
+          if (!lastSavedPath) refreshSaveLabel();
+        })
+        .catch(() => {});
+    }
+
+    const runExport = async (choosePathFirst = false) => {
+      const activeBridge = api();
+      if (!activeBridge?.ai_agent_export_panel_schedule) {
+        notify("Panel schedule export works only in the desktop app.");
+        return;
+      }
+
+      let destPath = targetState.outputPath;
+      let exportMode = psInfo.mode || "auto";
+
+      if (choosePathFirst || !destPath) {
+        if (!activeBridge.panel_studio_choose_save_path) {
+          notify("Save dialog is unavailable.");
+          return;
+        }
+        const defaultName =
+          targetState.fileName ||
+          (targetState.projectId
+            ? `${targetState.projectId} Panels.xlsx`
+            : panels.length === 1
+            ? `Panel ${panels[0].panelName || "Schedule"}.xlsx`
+            : "Panel Schedules.xlsx");
+        const fmt = defaultName.toLowerCase().endsWith(".xls") ? "xls" : "xlsx";
+        const picked = await activeBridge.panel_studio_choose_save_path(
+          defaultName,
+          fmt,
+          targetState.electricalDir || targetState.projectFolder || null
+        );
+        if (!picked || picked.status === "cancelled") return;
+        if (picked.status === "error" || !picked.path) {
+          notify(picked?.message || "Could not choose a save path.");
+          return;
+        }
+        destPath = picked.path;
+        targetState.outputPath = destPath;
+        const pParts = destPath.split(/[\\/]/).filter(Boolean);
+        targetState.fileName = pParts.length ? pParts[pParts.length - 1] : defaultName;
+        exportMode = "auto";
+      }
+
+      saveBtn.disabled = true;
+      saveAsBtn.disabled = true;
+      saveBtn.textContent = "Saving…";
+      try {
+        const res = await activeBridge.ai_agent_export_panel_schedule({
+          projectId: targetState.projectId,
+          outputPath: destPath,
+          mode: exportMode,
+          replaceExistingSheets: Boolean(psInfo.replaceExistingSheets),
+          panels,
+        });
+        if (res?.status !== "success") {
+          saveBtn.disabled = false;
+          saveAsBtn.disabled = false;
+          refreshSaveLabel();
+          notify(`Panel schedule export failed: ${res?.message || "unknown error"}`);
+          return;
+        }
+        lastSavedPath = res.path || destPath;
+        targetState.outputPath = lastSavedPath;
+        targetState.exists = true;
+        const sheetsLabel = Array.isArray(res.sheets) && res.sheets.length ? res.sheets.join(", ") : panelNames;
+        const backupNote = res.backupPath ? " (backup saved)" : "";
+        saveBtn.disabled = false;
+        saveAsBtn.disabled = false;
+        saveBtn.textContent = `✓ Saved ${targetState.fileName || "Workbook"}`;
+        pathEl.textContent = `Saved: ${lastSavedPath}`;
+        pathEl.title = lastSavedPath;
+        resultEl.hidden = false;
+        resultEl.textContent = `Exported sheet${Array.isArray(res.sheets) && res.sheets.length === 1 ? "" : "s"}: ${sheetsLabel}${backupNote}`;
+        openExcelBtn.hidden = false;
+        showFolderBtn.hidden = false;
+        notify(`Saved panel schedule (${sheetsLabel}) to ${targetState.fileName || lastSavedPath}.`);
+      } catch (err) {
+        saveBtn.disabled = false;
+        saveAsBtn.disabled = false;
+        refreshSaveLabel();
+        notify(`Panel schedule export failed: ${err?.message || err}`);
+      }
+    };
+
+    saveBtn.addEventListener("click", () => void runExport(false));
+    saveAsBtn.addEventListener("click", () => void runExport(true));
+    studioBtn.addEventListener("click", () => {
+      openPanelScheduleStudioWithPayload(panels, {
+        projectId: targetState.projectId,
+        projectPath: targetState.projectFolder,
+        electricalDir: targetState.electricalDir,
+        outputPath: targetState.outputPath,
+        mode: targetState.exists ? "existing" : "new",
+        replaceExistingSheets: Boolean(psInfo.replaceExistingSheets),
+      });
+    });
+    openExcelBtn.addEventListener("click", async () => {
+      if (!lastSavedPath) return;
+      const activeBridge = api();
+      const res = activeBridge?.panel_studio_open_path
+        ? await activeBridge.panel_studio_open_path(lastSavedPath, false)
+        : await activeBridge?.open_path?.(lastSavedPath);
+      if (res?.status === "error") notify(res.message || "Could not open Excel file.");
+    });
+    showFolderBtn.addEventListener("click", async () => {
+      if (!lastSavedPath) return;
+      const activeBridge = api();
+      const res = await activeBridge?.panel_studio_open_path?.(lastSavedPath, true);
+      if (res?.status === "error") notify(res.message || "Could not open folder.");
+    });
+
+    return el("div", { className: "ai-reply-action-card" }, [
+      el("div", {
+        className: "ai-reply-action-title",
+        textContent:
+          panels.length === 1
+            ? `⚡ Panel Schedule ready — ${panels[0].panelName || "Panel"}`
+            : `⚡ ${panels.length} Panel Schedules ready (${panelNames})`,
+      }),
+      rowsEl,
+      pathEl,
+      resultEl,
+      el("div", { className: "ai-reply-action-btns" }, [
+        saveBtn,
+        saveAsBtn,
+        studioBtn,
+        openExcelBtn,
+        showFolderBtn,
+      ]),
+    ]);
+  }
+
   function buildFollowUpChips(msg) {
     const focused = getFocusedProject();
     const cmd = msg.quickCommand || "";
@@ -2242,26 +2972,27 @@
     if (cmd === "deliverable_briefing") {
       chips.push({ label: "✉️ Draft me an email about this", run: () => void runQuickCommand("draft_email", { extraNote: "Follow up on the action items and open questions from the briefing above" }) });
       chips.push({ label: "📄 Review submittal in PDF Editor", run: () => void runQuickCommand("review_submittal") });
-      chips.push({ label: "⏱️ Log hours for today", run: () => void runQuickCommand("fill_timesheet_today") });
+      chips.push({ label: "⏱️ Log hours for today", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
     } else if (cmd === "check_email_deliverables") {
       chips.push({ label: "✉️ Draft a reply email", run: () => void runQuickCommand("draft_email", { extraNote: "Draft a concise reply acknowledging the highest-priority email above" }) });
-      chips.push({ label: "⏱️ Fill today's timesheet", run: () => void runQuickCommand("fill_timesheet_today") });
+      chips.push({ label: "⏱️ Fill today's timesheet", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
     } else if (cmd === "review_submittal") {
       chips.push({ label: "✉️ Draft submittal review email", run: () => void runQuickCommand("draft_email", { extraNote: "Draft a submittal review transmittal / comment summary email based on the review above" }) });
-      chips.push({ label: "⏱️ Log submittal review hours", run: () => void runQuickCommand("fill_timesheet_today") });
+      chips.push({ label: "⏱️ Log submittal review hours", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
     } else if (cmd === "fill_timesheet_today") {
       chips.push({ label: "📅 What's due next?", run: () => void runQuickCommand("whats_due_week") });
-      chips.push({ label: "📧 Check email for new deliverables", run: () => void runQuickCommand("check_email_deliverables") });
+      chips.push({ label: "📧 Check email for new deliverables", cmd: "check_email_deliverables", run: () => void runQuickCommand("check_email_deliverables") });
     } else {
       chips.push({ label: "✉️ Draft me an email", run: () => void runQuickCommand("draft_email") });
       if (focused) {
         chips.push({ label: "📄 Open submittal in PDF Editor", run: () => void runQuickCommand("review_submittal") });
       }
-      chips.push({ label: "⏱️ Fill today's timesheet", run: () => void runQuickCommand("fill_timesheet_today") });
+      chips.push({ label: "⏱️ Fill today's timesheet", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
     }
 
     const row = el("div", { className: "ai-followups-row" });
     for (const c of chips) {
+      if (c.cmd && quickCommandBlockedReason(c.cmd)) continue;
       const btn = el("button", {
         type: "button",
         className: "ai-followup-chip",
@@ -2397,6 +3128,10 @@
       const pdfEl = buildPdfEditorActionCard(actions.pdfEditorActions);
       if (pdfEl) card.appendChild(pdfEl);
     }
+    if (actions.panelScheduleExport) {
+      const psEl = buildPanelScheduleActionCard(actions.panelScheduleExport);
+      if (psEl) card.appendChild(psEl);
+    }
 
     const children = [head, card];
     if (isLatestAssistant && !msg.isError && !state.busy) {
@@ -2425,6 +3160,25 @@
     }
   }
 
+  function updateLiveStreamPreview(nodes, rawText) {
+    if (!nodes?.streamPre) return;
+    const cleanPreview = sanitizeLiveStreamPreview(rawText || "");
+    if (!cleanPreview || !cleanPreview.trim()) {
+      if (nodes.lastRenderedPreview) {
+        nodes.lastRenderedPreview = "";
+        nodes.streamPre.textContent = "";
+      }
+      nodes.streamPre.hidden = true;
+      return false;
+    }
+    nodes.streamPre.hidden = false;
+    if (cleanPreview === nodes.lastRenderedPreview) return false;
+    nodes.lastRenderedPreview = cleanPreview;
+    nodes.streamPre.textContent = "";
+    nodes.streamPre.appendChild(renderMarkdownDom(cleanPreview));
+    return true;
+  }
+
   function createLiveAssistantRow(agentName, chat = null) {
     const elapsedText = chat && chat.elapsedSeconds ? `${chat.elapsedSeconds.toFixed(1)}s` : "0.0s";
     const timerSpan = el("span", { textContent: elapsedText });
@@ -2442,12 +3196,9 @@
       el("span", { className: "ai-spinner" }),
       phraseSpan,
     ]);
-    const previewText = sanitizeLiveStreamPreview(chat?.streamText || "");
-    const hasStream = Boolean(previewText && previewText.trim());
     const streamPre = el("div", {
       className: "ai-stream-preview",
-      hidden: !hasStream,
-      textContent: hasStream ? previewText : "",
+      hidden: true,
     });
     const actList = Array.isArray(chat?.activity) ? chat.activity : [];
     const activitySummary = el("summary", {
@@ -2469,7 +3220,18 @@
     ]);
 
     const row = el("div", { className: "ai-msg-row is-assistant" }, [head, card]);
-    return { row, timerSpan, phraseSpan, streamPre, activityDetails, activitySummary, activityPre };
+    const nodes = {
+      row,
+      timerSpan,
+      phraseSpan,
+      streamPre,
+      activityDetails,
+      activitySummary,
+      activityPre,
+      lastRenderedPreview: "",
+    };
+    updateLiveStreamPreview(nodes, chat?.streamText || "");
+    return nodes;
   }
 
   // =========================================================================
@@ -2599,6 +3361,12 @@
     const chat = getActiveChat();
     if (chat.busy || !userText?.trim()) return;
 
+    // Emails ticked but never checked for this session: find out before attaching them.
+    if (!quickCommand && state.contextSources.emails && !state.emailAccess) {
+      await refreshEmailAccess();
+      if (chat.busy) return;
+    }
+
     const agent = getSelectedAgent();
     const focused = getFocusedProject();
     // Quick commands are built on the full project snapshots; the backend gives them the defaults.
@@ -2708,6 +3476,14 @@
       });
 
       if (startRes?.context) state.lastContextInfo = startRes.context;
+      // e.g. the model can't read Outlook, so an email-sounding message ran without the inbox.
+      if (startRes?.notice) {
+        chat.messages.push({ role: "system", text: startRes.notice });
+        if (chat.id === state.activeChatId) {
+          renderTranscript();
+          scrollTranscriptToBottom(true);
+        }
+      }
 
       if (startRes?.status === "desktop_handoff") {
         chat.busy = false;
@@ -2838,10 +3614,7 @@
           activeAssistantNodes.timerSpan.textContent = `${res.elapsedSeconds.toFixed(1)}s`;
         }
         if (res.streamText && res.streamText.trim()) {
-          const cleanPreview = sanitizeLiveStreamPreview(res.streamText);
-          if (cleanPreview) {
-            activeAssistantNodes.streamPre.hidden = false;
-            activeAssistantNodes.streamPre.textContent = cleanPreview;
+          if (updateLiveStreamPreview(activeAssistantNodes, res.streamText)) {
             scrollTranscriptToBottom(false);
           }
         }
@@ -3837,6 +4610,7 @@
       focusDeliverableName: c.focusDeliverableName,
       contextSources: { ...(c.contextSources || {}) },
       manualScopeOverride: c.manualScopeOverride,
+      manualContextOverride: Boolean(c.manualContextOverride),
       messages: c.messages,
       busy: Boolean(c.busy && c.activeRunId),
       activeRunId: c.busy ? c.activeRunId || null : null,
@@ -4074,7 +4848,7 @@
         return { status: "error", message: "The main window is not available." };
       }
       main.aciesAiAssistant.handleFromPopout(action, payload);
-      if (action === "openIntakeProposals" || action === "openTimesheets") main.focus();
+      if (action === "openIntakeProposals" || action === "openTimesheets" || action === "openPanelScheduleStudio") main.focus();
       return { status: "ok" };
     } catch (err) {
       return { status: "error", message: err?.message || String(err) };
@@ -4100,6 +4874,8 @@
       const { message } = await applyTimesheetEntries(payload || {});
       notify(message);
       void sendToPopout("notify", { message });
+    } else if (action === "openPanelScheduleStudio") {
+      openPanelScheduleStudioWithPayload(payload?.panels || [], payload?.launchContext || null);
     }
   }
 
@@ -4277,6 +5053,7 @@
     }
     renderEmptyState();
     if (!state.agents.length) void detectAgents({ silent: true });
+    if (!state.emailAccess) void refreshEmailAccess();
     lastSyncedSnapshot = JSON.stringify(serializeAssistantState());
     window.setInterval(syncPopoutState, 1000);
     window.addEventListener("focus", () => void loadPopoutProjects());
@@ -4348,6 +5125,8 @@
     if (!state.agents.length) {
       void detectAgents({ silent: true });
     }
+    // Which models can read Outlook decides the email actions and context source.
+    if (!state.emailAccess) void refreshEmailAccess();
     window.setTimeout(() => byId("aiChatInput")?.focus(), 40);
   }
 
@@ -4533,6 +5312,12 @@
     });
 
     getActiveChat();
+    if (!IS_POPOUT && typeof window.getAciesSelectedContext === "function") {
+      const sel = window.getAciesSelectedContext();
+      if (sel?.project?.id) {
+        syncFromSelection(sel);
+      }
+    }
     refreshContextChips();
     renderQuickRecsBar();
     renderActiveChatsBar();

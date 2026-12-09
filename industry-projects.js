@@ -3108,7 +3108,12 @@ const ROW_DETAIL_QUICK_KEYS = [
   "duplicate-deliverable",
 ];
 
+// The side details panel for the selected list row is turned off; the
+// command line at the bottom stays the place to act on a selection.
+const ROW_DETAIL_ENABLED = false;
+
 function getRowDetailTarget() {
+  if (!ROW_DETAIL_ENABLED) return null;
   const dock = industryCommandDock;
   if (!dock || projectsViewMode !== "list") return null;
   if (!getRowDetailMedia()?.matches) return null;

@@ -2840,6 +2840,36 @@
     hideReadyToast();
     const dlg = byId("panelStudioDlg");
     if (!dlg) return;
+
+    const preloadPanels = Array.isArray(launchContext?.preloadPanels) ? launchContext.preloadPanels : null;
+    if (preloadPanels && preloadPanels.length) {
+      state.panels = preloadPanels.map((p, idx) => ({
+        ...p,
+        id: p.id || `pnl_ai_${idx + 1}`,
+        includeInExport: p.includeInExport !== false,
+        circuits: Array.isArray(p.circuits) ? p.circuits.map((c) => ({ ...c })) : [],
+      }));
+      state.activePanelId = state.panels[0]?.id || "";
+      state.step = "review";
+      state.flagCursor = -1;
+      state.lastExportedPath = "";
+      if (launchContext.outputPath) {
+        state.exportPath = String(launchContext.outputPath);
+        state.exportFormat = state.exportPath.toLowerCase().endsWith(".xls") ? "xls" : "xlsx";
+      }
+      if (launchContext.mode === "existing" || launchContext.mode === "new") {
+        state.exportMode = launchContext.mode;
+      }
+      if (typeof launchContext.replaceExistingSheets === "boolean") {
+        state.replaceExistingSheets = launchContext.replaceExistingSheets;
+      }
+      void selectViewerSource(0);
+      setStatus(
+        `Loaded ${state.panels.length} panel${state.panels.length === 1 ? "" : "s"} from AI Assistant — review and export when ready.`,
+        "success"
+      );
+    }
+
     setModalScrollLock(true);
     if (!dlg.open) dlg.showModal();
     void refreshStatus();

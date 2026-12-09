@@ -778,6 +778,12 @@ OUTLOOK_SCAN_DEDUPE_SKIP_REASON_DUPLICATE = (
 )
 OUTLOOK_SCAN_FETCH_LIMIT = 200
 OUTLOOK_SCAN_AI_LIMIT = 40
+# The AI chat's "Emails" source: how long a desktop Outlook check stays fresh.
+AI_EMAIL_BRIDGE_OK_CACHE_SECONDS = 15 * 60
+AI_EMAIL_BRIDGE_FAIL_CACHE_SECONDS = 60
+AI_EMAIL_BRIDGE_PROBE_TIMEOUT_SECONDS = 12
+# AI chat quick actions that read the user's mail (matches EMAIL_READING_COMMANDS in ai_assistant_ui.js).
+AI_EMAIL_READING_QUICK_COMMANDS = frozenset({"check_email_deliverables", "fill_timesheet_today"})
 OUTLOOK_SCAN_PROMPT_MAX_CHARS = 120000
 OUTLOOK_SCAN_PROMPT_EMAIL_BUDGET_CHARS = 90000
 OUTLOOK_SCAN_PROMPT_DELIVERABLE_BUDGET_CHARS = 25000
@@ -10432,10 +10438,120 @@ Return ONLY the JSON object.
 
         try:
             messages = self._run_with_outlook_com(_read_folder)
+            self._remember_agent_outlook_bridge(True)
             return {"available": True, "count": len(messages), "messages": messages}
         except Exception as exc:
             logging.info(f"Desktop Outlook context unavailable for AI agent: {exc}")
+            self._remember_agent_outlook_bridge(False, str(exc))
             return {"available": False, "error": str(exc), "count": 0, "messages": []}
+
+    def _remember_agent_outlook_bridge(self, available, message=""):
+        """Records whether the app could last read desktop Outlook for AI chats."""
+        self._agent_outlook_bridge_status = {
+            "available": bool(available),
+            "message": str(message or ""),
+            "checkedAt": time.time(),
+        }
+
+    def _probe_agent_outlook_bridge(self, refresh=False):
+        """Whether the app can read desktop Outlook for the chat's "Emails" source.
+
+        Reads one recent Inbox message, the same way a chat does. Results are cached,
+        and every real email collection updates the cache too.
+        """
+        cached = getattr(self, "_agent_outlook_bridge_status", None)
+        if cached and not refresh:
+            max_age = AI_EMAIL_BRIDGE_OK_CACHE_SECONDS if cached["available"] else AI_EMAIL_BRIDGE_FAIL_CACHE_SECONDS
+            if time.time() - cached["checkedAt"] < max_age:
+                return dict(cached)
+
+        available, reason = self._get_desktop_outlook_availability()
+        if not available:
+            self._remember_agent_outlook_bridge(False, reason)
+            return dict(self._agent_outlook_bridge_status)
+
+        # Outlook can stall behind a dialog; don't let the menu wait on it forever.
+        worker = threading.Thread(
+            target=lambda: self._collect_agent_outlook_emails(folder_id=6, days_back=30, limit=1),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(AI_EMAIL_BRIDGE_PROBE_TIMEOUT_SECONDS)
+        if worker.is_alive():
+            self._remember_agent_outlook_bridge(False, "Desktop Outlook did not respond.")
+        return dict(self._agent_outlook_bridge_status)
+
+    def ai_agent_get_email_access(self, refresh=False):
+        """Which local AI agents can use the chat's "Emails" context source.
+
+        Every in-app run gets the emails the app reads from classic desktop Outlook, so
+        that decides it for Claude Code and Antigravity. (Claude Code runs here with
+        --strict-mcp-config, so its own Microsoft 365 connector is never loaded.) Codex
+        can also read Outlook through its ChatGPT connector when signed in with apps on.
+        """
+        try:
+            bridge = self._probe_agent_outlook_bridge(refresh=bool(refresh))
+            bridge_ok = bool(bridge.get("available"))
+            bridge_reason = bridge.get("message") or "Desktop Outlook is unavailable."
+
+            codex_connector = False
+            if not bridge_ok:
+                agents = {a.kind: a for a in local_agent_service_module.detect_installed_agents()}
+                codex_info = local_agent_service_module.probe_codex_integration(agents.get("codex"))
+                codex_connector = bool(codex_info.get("signedIn") and codex_info.get("appsEnabled"))
+
+            def access(kind):
+                if bridge_ok:
+                    return {"available": True, "via": "desktop_outlook", "message": ""}
+                if kind == "codex" and codex_connector:
+                    return {"available": True, "via": "codex_connector", "message": ""}
+                return {"available": False, "via": "", "message": bridge_reason}
+
+            return {
+                "status": "ok",
+                "desktopOutlook": {"available": bridge_ok, "message": "" if bridge_ok else bridge_reason},
+                "agents": {kind: access(kind) for kind in ("codex", "claude", "antigravity")},
+            }
+        except Exception as e:
+            logging.error(f"Error checking AI email access: {e}")
+            return {"status": "error", "message": str(e)}
+
+    def _agent_email_blocked_reason(self, agent_kind):
+        """Why this agent can't read Outlook in an app chat, or "" when it can.
+
+        Fails open: if the check itself breaks, the run goes ahead as before.
+        """
+        res = self.ai_agent_get_email_access()
+        if not isinstance(res, dict) or res.get("status") != "ok":
+            return ""
+        agents = res.get("agents") or {}
+        access = agents.get(str(agent_kind or "codex")) or {}
+        if access.get("available", True):
+            return ""
+        names = {"codex": "Codex CLI", "claude": "Claude Code", "antigravity": "Antigravity"}
+        reason = str(access.get("message") or "Desktop Outlook is unavailable.").rstrip(".")
+        others = [names.get(k, k) for k, a in agents.items() if k != agent_kind and (a or {}).get("available")]
+        hint = f" Switch to {' or '.join(others)} for emails." if others else ""
+        return f"{names.get(agent_kind, 'This model')} can't read your Outlook here: {reason}.{hint}"
+
+    @staticmethod
+    def _add_codex_outlook_connector_fallback(extra_files):
+        """Points Codex at its Outlook connector when the desktop snapshot came back empty."""
+        note = (
+            "The app could not read desktop Outlook for this snapshot. "
+            "Use your Outlook Email connector to read these emails instead."
+        )
+
+        def unavailable(payload):
+            if not isinstance(payload, dict):
+                return False
+            if payload.get("available") is False:
+                return True
+            return any(isinstance(v, dict) and v.get("available") is False for v in payload.values())
+
+        for payload in (extra_files or {}).values():
+            if unavailable(payload):
+                payload["outlookConnectorFallback"] = note
 
     def _find_project_record_by_id(self, project_id):
         target = str(project_id or "").strip().lower()
@@ -10612,6 +10728,121 @@ Return ONLY the JSON object.
         except Exception as e:
             logging.error(f"Error launching AciesPDFEditor: {e}")
             return {'status': 'error', 'message': str(e)}
+
+    def ai_agent_resolve_panel_schedule_target(self, payload=None):
+        """Resolves the default Excel workbook path for an AI-proposed panel schedule."""
+        try:
+            data = payload if isinstance(payload, dict) else {}
+            project_id = str(data.get("projectId") or "").strip()
+            explicit_path = str(data.get("outputPath") or "").strip()
+            panels = data.get("panels") if isinstance(data.get("panels"), list) else []
+
+            proj = self._find_project_record_by_id(project_id) if project_id else None
+            project_folder = ""
+            if proj:
+                project_folder = (
+                    str(proj.get("localProjectPath") or "").strip()
+                    if proj.get("workLocally") and proj.get("localProjectPath")
+                    else str(proj.get("path") or "").strip()
+                )
+
+            electrical_dir = ""
+            if project_folder:
+                cand_elec = os.path.join(project_folder, "Electrical")
+                electrical_dir = cand_elec if os.path.isdir(cand_elec) else cand_elec
+
+            target_path = ""
+            if explicit_path:
+                norm_explicit = os.path.normpath(explicit_path)
+                if os.path.isdir(norm_explicit) or not norm_explicit.lower().endswith((".xlsx", ".xls")):
+                    base_name = f"{project_id} Panels.xlsx" if project_id else "Panel Schedules.xlsx"
+                    target_path = os.path.normpath(os.path.join(norm_explicit, base_name))
+                else:
+                    target_path = norm_explicit
+                if not electrical_dir:
+                    electrical_dir = os.path.dirname(target_path)
+            elif electrical_dir:
+                clean_pid = re.sub(r'[<>:"/\\|?*]+', "_", project_id).strip() if project_id else ""
+                if clean_pid:
+                    xlsx_cand = os.path.normpath(os.path.join(electrical_dir, f"{clean_pid} Panels.xlsx"))
+                    xls_cand = os.path.normpath(os.path.join(electrical_dir, f"{clean_pid} Panels.xls"))
+                    if os.path.isfile(xlsx_cand):
+                        target_path = xlsx_cand
+                    elif os.path.isfile(xls_cand):
+                        target_path = xls_cand
+                    else:
+                        target_path = xlsx_cand
+                else:
+                    first_name = ""
+                    if len(panels) == 1 and isinstance(panels[0], dict):
+                        first_name = str(panels[0].get("panelName") or panels[0].get("panel_name") or "").strip()
+                    clean_panel = re.sub(r'[<>:"/\\|?*]+', "_", first_name).strip()
+                    fname = f"Panel {clean_panel}.xlsx" if clean_panel else "Panel Schedules.xlsx"
+                    target_path = os.path.normpath(os.path.join(electrical_dir, fname))
+
+            exists = bool(target_path and os.path.isfile(target_path))
+            return {
+                "status": "ok",
+                "outputPath": target_path,
+                "fileName": os.path.basename(target_path) if target_path else "",
+                "electricalDir": electrical_dir,
+                "projectFolder": project_folder,
+                "exists": exists,
+                "suggestedMode": "existing" if exists else "new",
+            }
+        except Exception as e:
+            logging.error(f"Error resolving panel schedule target path: {e}")
+            return {"status": "error", "message": str(e)}
+
+    def ai_agent_export_panel_schedule(self, payload):
+        """Normalizes AI-generated panel schedules and exports them via Template.xlsx."""
+        try:
+            data = payload if isinstance(payload, dict) else {}
+            raw_panels = data.get("panels") if isinstance(data.get("panels"), list) else []
+            if not raw_panels:
+                return {"status": "error", "message": "No panel schedules were provided to export."}
+
+            resolved = self.ai_agent_resolve_panel_schedule_target(data)
+            output_path = str(data.get("outputPath") or resolved.get("outputPath") or "").strip()
+            if not output_path:
+                return {"status": "error", "message": "Choose a destination Excel file path."}
+            output_path = os.path.normpath(output_path)
+
+            requested_mode = str(data.get("mode") or "auto").strip().lower()
+            file_exists = os.path.isfile(output_path)
+            if requested_mode == "existing":
+                effective_mode = "existing" if file_exists else "new"
+            elif requested_mode == "new":
+                effective_mode = "new"
+            else:
+                # Safe default: never wipe existing sheets in a project's Panels workbook
+                effective_mode = "existing" if file_exists else "new"
+
+            replace_existing = bool(data.get("replaceExistingSheets", False))
+            normalized_panels = [
+                panel_ai_module.normalize_extracted_panel(p, fallback_index=idx)
+                for idx, p in enumerate(raw_panels, start=1)
+                if isinstance(p, dict)
+            ]
+            if not normalized_panels:
+                return {"status": "error", "message": "No valid panels were found in the export payload."}
+
+            result = panel_ai_module.export_panels_to_excel(
+                panels=normalized_panels,
+                output_path=output_path,
+                template_path=CB_TEMPLATE_PATH,
+                mode=effective_mode,
+                replace_existing_sheets=replace_existing,
+                excel_converter=self._convert_excel_workbook,
+            )
+            return {
+                "status": "success",
+                "mode": effective_mode,
+                **result,
+            }
+        except Exception as e:
+            logging.exception("AI Assistant panel schedule Excel export failed")
+            return {"status": "error", "message": str(e)}
 
     @staticmethod
     def _find_new_outlook_exe():
@@ -10842,8 +11073,21 @@ Return ONLY the JSON object.
             focus_pid = str(data.get('focusProjectId') or '')
             user_msg = str(data.get('message') or '')
             quick_command = str(data.get('quickCommand') or '')
-            if not quick_command and local_agent_service_module.is_email_proposal_request(user_msg):
-                quick_command = 'check_email_deliverables'
+            agent_kind = str(data.get('agentKind') or 'codex')
+            looks_like_email_scan = not quick_command and local_agent_service_module.is_email_proposal_request(user_msg)
+            email_scan_allowed = True
+            email_notice = ''
+            if quick_command in AI_EMAIL_READING_QUICK_COMMANDS or looks_like_email_scan:
+                blocked_reason = self._agent_email_blocked_reason(agent_kind)
+                if blocked_reason and quick_command:
+                    return {'status': 'error', 'code': 'email_unavailable', 'message': blocked_reason}
+                if blocked_reason:
+                    # The match is loose ("draft an email about the deliverable" counts),
+                    # so send the message as a normal chat rather than refusing it.
+                    email_scan_allowed = False
+                    email_notice = f"{blocked_reason} This message was sent without checking your inbox."
+                elif looks_like_email_scan:
+                    quick_command = 'check_email_deliverables'
             # Which context the chat attaches: deliverables, emails, folder, timesheets, notes.
             # Quick commands are built on the full project snapshots, so they keep the defaults.
             raw_sources = data.get('contextSources')
@@ -10861,13 +11105,15 @@ Return ONLY the JSON object.
             )
             if context_sources and local_agent_service_module.CONTEXT_SOURCE_EMAILS in context_sources:
                 extra_files = {**self._collect_agent_email_context(focus_pid), **(extra_files or {})}
+            if agent_kind == 'codex':
+                self._add_codex_outlook_connector_fallback(extra_files)
             include_folder = include_context and (
                 bool(data.get('includeProjectFolder', False)) or quick_command == 'review_submittal'
             )
             if context_sources is not None:
                 include_folder = local_agent_service_module.CONTEXT_SOURCE_FOLDER in context_sources
-            return svc.start_run(
-                agent_kind=str(data.get('agentKind') or 'codex'),
+            result = svc.start_run(
+                agent_kind=agent_kind,
                 user_message=user_msg,
                 session_id=str(data.get('sessionId') or ''),
                 focus_project_id=focus_pid,
@@ -10882,7 +11128,11 @@ Return ONLY the JSON object.
                     str(p) for p in (data.get('attachedFilePaths') or []) if isinstance(p, str) and p.strip()
                 ],
                 context_sources=context_sources,
+                email_scan_allowed=email_scan_allowed,
             )
+            if email_notice and isinstance(result, dict):
+                result['notice'] = email_notice
+            return result
         except Exception as e:
             logging.error(f"Error starting local AI agent run: {e}")
             return {'status': 'error', 'message': str(e)}
@@ -11300,7 +11550,7 @@ Return ONLY the JSON object.
             'window.aciesAiAssistant && window.aciesAiAssistant.handleFromPopout('
             + json.dumps(action) + ',' + json.dumps(payload) + ');',
         )
-        if action in ('openIntakeProposals', 'openTimesheets', 'focusMain'):
+        if action in ('openIntakeProposals', 'openTimesheets', 'openPanelScheduleStudio', 'focusMain'):
             self._ai_bring_to_front(main_window)
         return {'status': 'ok'}
 
