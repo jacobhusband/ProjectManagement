@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
     <link rel="stylesheet" href="modern-workspace.css?v=20261207-ux-pass5" />
     <link rel="stylesheet" href="deliverables-workspace.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="ai_assistant.css?v=20261208-context2" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261211-dictation" />
     <link rel="stylesheet" href="guided_copilot.css?v=20261208-v1" />
 </head>
 
@@ -562,23 +562,25 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- Repair XREF Saved Paths -->
-                        <div id="toolRepairXrefPaths" class="tool-card" role="button" tabindex="0">
+                        <!-- XREFs & Layers (merged XREF path repair + Freeze / Thaw / Delete Layers) -->
+                        <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
+                            <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
+                                aria-label="XREFs &amp; Layers settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"></path>
-                                        <path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"></path>
-                                        <path d="M12 8v8"></path>
-                                        <path d="m9.5 13.5 2.5 2.5 2.5-2.5"></path>
+                                        <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                                        <polyline points="2 12 12 17 22 12"></polyline>
+                                        <polyline points="2 17 12 22 22 17"></polyline>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">XREF</div>
+                                <div class="tool-card-header">XREFs &amp; Layers</div>
                                 <div class="tool-card-body">
-                                    Scans the project's discipline DWGs (or the DWGs you select), shows each unique XREF and its
-                                    status, and replaces editable saved paths across every scanned host drawing.
-                                    Review missing references and replacement paths before applying changes.
+                                    Scan your selected discipline DWGs once to repair missing or broken XREF saved paths
+                                    and to freeze, thaw, or permanently delete layers and all objects on them (such as
+                                    old revclouds and deltas when copying a reference project). Layer actions apply only
+                                    to your selected discipline DWGs—never referenced XREF DWGs.
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
@@ -591,32 +593,6 @@
                         <h4 class="tools-section-title">Issue</h4>
                     </div>
                     <div class="tools-grid">
-                        <!-- Card 2: Freeze/Thaw Layers -->
-                        <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
-                            <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
-                                aria-label="Freeze / Thaw settings" title="Settings">⚙️</button>
-                            <div class="tool-card-content">
-                                <div class="tool-icon">
-                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <line x1="2" x2="22" y1="12" y2="12"></line>
-                                        <line x1="12" x2="12" y1="2" y2="22"></line>
-                                        <path d="m20 16-4-4 4-4"></path>
-                                        <path d="m4 8 4 4-4 4"></path>
-                                        <path d="m16 4-4 4-4-4"></path>
-                                        <path d="m8 20 4-4 4 4"></path>
-                                    </svg>
-                                </div>
-                                <div class="tool-card-header">Freeze / Thaw</div>
-                                <div class="tool-card-body">
-                                    Freeze stamps, deltas or other layers before issuing a plan check or permit set.
-                                    Select DWG files to scan their layers, then choose which layers to freeze or thaw.
-                                    Review the selections before applying: this saves changes to the selected drawings.
-                                    Use the gear button for tool defaults and the activity tray for progress.
-                                </div>
-                            </div>
-                            <div class="tool-card-status"></div>
-                        </div>
                         <!-- Card 1: Publish DWGs -->
                         <div id="toolPublishDwgs" class="tool-card" role="button" tabindex="0">
                             <button type="button" class="tool-card-settings" data-settings-target="publishSettingsDlg"
@@ -1984,7 +1960,7 @@
                         saves the original DWG before plotting.</div>
                 </div>
                 <div class="col-12" style="margin-top: 0.6rem;">
-                    <label class="label">Freeze / Thaw</label>
+                    <label class="label">XREFs &amp; Layers</label>
                     <div class="stack" style="gap: 0.35rem;">
                         <label class="radio-label"><input type="checkbox"
                                 id="settings_manageLayers_autoSelectProjectDisciplineDwgs">
@@ -2003,10 +1979,16 @@
                             <input type="text" id="settings_manageLayers_thawPatterns"
                                 placeholder="e.g. *visible*" autocomplete="off" />
                         </div>
+                        <div class="col-12">
+                            <label class="tiny muted" for="settings_manageLayers_deletePatterns">Default delete patterns (layer + objects)</label>
+                            <input type="text" id="settings_manageLayers_deletePatterns"
+                                placeholder="e.g. *rev*, *cloud*, *delta*" autocomplete="off" />
+                        </div>
                     </div>
                     <div class="tiny muted" style="margin-top: 0.35rem;">Automatic selection uses every base-level DWG
                         in the active Electrical, Mechanical, or Plumbing folder. Wildcards (* and ?) separated by commas
-                        or semicolons skip the manual layer dialog when set; leave blank to pick layers interactively.</div>
+                        or semicolons pre-fill the Freeze, Thaw, and Delete lists in XREFs &amp; Layers (and run
+                        automatically in Freeze/Thaw workflow steps).</div>
                 </div>
                 <div class="col-12" style="margin-top: 0.6rem;">
                     <label class="label">CAD File Auto-Select Routing</label>
@@ -2320,10 +2302,10 @@
             </div>
         </div>
     </dialog>
-    <!-- Tool Settings: Freeze/Thaw -->
+    <!-- Tool Settings: XREFs & Layers -->
     <dialog id="manageLayersSettingsDlg">
         <div class="modal-header">
-            <div class="title">Freeze / Thaw Settings</div>
+            <div class="title">XREFs &amp; Layers Settings</div>
             <button class="btn ghost" data-close-dialog="manageLayersSettingsDlg">Close</button>
         </div>
         <div class="modal-body stack tool-settings-body">
@@ -2337,7 +2319,7 @@
                 <div class="tool-setting">
                     <div class="tool-setting-text">
                         <div class="tool-setting-title">Auto-select selected-discipline DWGs</div>
-                        <div class="tool-setting-desc">On: when Freeze / Thaw is launched from a project, selects every
+                        <div class="tool-setting-desc">On: when XREFs &amp; Layers is launched from a project, selects every
                             base-level DWG in the folder for your active discipline—Electrical, Mechanical, or Plumbing.
                             If the folder or DWGs cannot be found, the tool asks you to select them.</div>
                     </div>
@@ -2369,8 +2351,8 @@
                     <div class="tool-setting-text">
                         <div class="tool-setting-title">Default freeze patterns</div>
                         <div class="tool-setting-desc">Wildcards (* and ?) matched against layer names. Comma- or
-                            semicolon-separated. When set, the tool skips the manual layer dialog and freezes any layer
-                            that matches. Leave empty to keep the manual dialog.</div>
+                            semicolon-separated. Pre-populates the To Freeze list in XREFs &amp; Layers (and runs
+                            headlessly in Freeze/Thaw workflow steps).</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
                         <input type="text" id="manageLayers_modal_freezePatterns"
@@ -2380,11 +2362,22 @@
                 <div class="tool-setting tool-setting-stacked">
                     <div class="tool-setting-text">
                         <div class="tool-setting-title">Default thaw patterns</div>
-                        <div class="tool-setting-desc">Same syntax as freeze patterns. Matched layers are thawed.</div>
+                        <div class="tool-setting-desc">Same syntax as freeze patterns. Matched layers are pre-populated in To Thaw.</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
                         <input type="text" id="manageLayers_modal_thawPatterns"
                             placeholder="e.g. *visible*" autocomplete="off">
+                    </div>
+                </div>
+                <div class="tool-setting tool-setting-stacked">
+                    <div class="tool-setting-text">
+                        <div class="tool-setting-title">Default delete patterns (layer + objects)</div>
+                        <div class="tool-setting-desc">Same syntax as freeze patterns. Matched layers (excluding protected 0,
+                            Defpoints, and XREF | layers) are pre-populated in To Delete for review before deleting all objects on them.</div>
+                    </div>
+                    <div class="tool-setting-control tool-setting-control-wide">
+                        <input type="text" id="manageLayers_modal_deletePatterns"
+                            placeholder="e.g. *rev*, *cloud*, *delta*" autocomplete="off">
                     </div>
                 </div>
             </div>
@@ -4801,6 +4794,15 @@
                             <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
                         </svg>
                     </button>
+                    <button id="aiDictateBtn" class="ai-attach-btn" type="button" hidden
+                        title="Windows voice typing (Win+H)" aria-label="Dictate message using Windows voice typing"
+                        aria-keyshortcuts="Meta+H">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="9" y="2" width="6" height="13" rx="3"></rect>
+                            <path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"></path>
+                        </svg>
+                    </button>
                     <button id="aiSendBtn" class="ai-send-btn" type="button" disabled title="Send (Enter)" aria-label="Send message">
                         <svg id="aiSendIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -4826,7 +4828,7 @@
     <script src="industry-projects.js?v=20261207-ux-pass5"></script>
     <script src="industry-shell.js?v=20261207-ux-pass5"></script>
     <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>
-    <script src="ai_assistant_ui.js?v=20261208-context2"></script>
+    <script src="ai_assistant_ui.js?v=20261211-chat-context"></script>
     <script src="guided_copilot_ui.js?v=20261208-v1"></script>
 </body>
 

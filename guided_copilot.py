@@ -1024,7 +1024,8 @@ def run_sheet_setup(
     work_dir = Path(tempfile.mkdtemp(prefix="acies-sheetsetup-run-"))
 
     try:
-        total_tasks = max(1, len(sheet_tasks))
+        batch_items: List[Dict[str, Any]] = []
+        batch_task_meta: List[Tuple[Dict[str, Any], Path]] = []
         for idx, task in enumerate(sheet_tasks):
             target_dwg = Path(task["targetDwg"])
             if not target_dwg.is_file():
@@ -1035,9 +1036,6 @@ def run_sheet_setup(
                     "error": "Target DWG was not copied.",
                 })
                 continue
-
-            pct = 40 + int((idx / total_tasks) * 50)
-            emit(f"Configuring {task.get('sheetNumber')} ({target_dwg.name}) in AutoCAD Core Console...", pct)
 
             xref_specs: List[Dict[str, Any]] = []
             matched_cad = task.get("matchedCad")
@@ -1072,16 +1070,25 @@ def run_sheet_setup(
                 "defaultSheetHeight": float(plan.get("sheetHeight") or 30.0),
                 "xrefs": xref_specs,
             }
+            batch_items.append(req_payload)
+            batch_task_meta.append((task, target_dwg))
 
-            req_file = work_dir / f"req_{idx}.json"
-            res_file = work_dir / f"res_{idx}.json"
-            req_file.write_text(json.dumps(req_payload, indent=2), encoding="utf-8")
-
+        if batch_items:
+            emit(
+                f"Configuring {len(batch_items)} sheet(s) in a single AutoCAD Core Console session...",
+                45,
+            )
+            batch_req_file = work_dir / "batch_req.json"
+            batch_res_file = work_dir / "batch_res.json"
+            batch_req_file.write_text(
+                json.dumps({"items": batch_items}, indent=2),
+                encoding="utf-8",
+            )
             cmd = [
                 "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                 "-File", str(run_script),
-                "-PlanJsonPath", str(req_file),
-                "-ResultJsonPath", str(res_file),
+                "-BatchPlanJsonPath", str(batch_req_file),
+                "-BatchResultJsonPath", str(batch_res_file),
             ]
             if acad_core:
                 cmd += ["-AcadCore", acad_core]
@@ -1090,25 +1097,33 @@ def run_sheet_setup(
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=max(180, 45 * len(batch_items)),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
 
-            if res_file.is_file():
+            parsed_batch: List[Dict[str, Any]] = []
+            if batch_res_file.is_file():
                 try:
-                    parsed = json.loads(res_file.read_text(encoding="utf-8"))
+                    raw = json.loads(batch_res_file.read_text(encoding="utf-8"))
+                    parsed_batch = list(raw.get("results") or [])
                 except Exception as exc:
-                    parsed = {"success": False, "error": f"Failed to parse result JSON: {exc}"}
+                    parsed_batch = [
+                        {"success": False, "error": f"Failed to parse batch result JSON: {exc}"}
+                        for _ in batch_task_meta
+                    ]
             else:
-                parsed = {
-                    "success": False,
-                    "error": (proc.stdout + "\n" + proc.stderr).strip()[-600:] or f"Core Console exited with code {proc.returncode}",
-                }
+                err_msg = (proc.stdout + "\n" + proc.stderr).strip()[-600:] or f"Core Console exited with code {proc.returncode}"
+                parsed_batch = [{"success": False, "error": err_msg} for _ in batch_task_meta]
 
-            parsed["sheetNumber"] = parsed.get("sheetNumber") or task.get("sheetNumber")
-            parsed["targetDwg"] = str(target_dwg)
-            parsed["targetName"] = target_dwg.name
-            sheet_results.append(parsed)
+            for idx, (task, target_dwg) in enumerate(batch_task_meta):
+                parsed = dict(parsed_batch[idx]) if idx < len(parsed_batch) else {
+                    "success": False,
+                    "error": "No result returned from batch SheetSetup.",
+                }
+                parsed["sheetNumber"] = parsed.get("sheetNumber") or task.get("sheetNumber")
+                parsed["targetDwg"] = str(target_dwg)
+                parsed["targetName"] = target_dwg.name
+                sheet_results.append(parsed)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

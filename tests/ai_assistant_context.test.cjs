@@ -112,7 +112,7 @@ function walkElements(root, predicate, out = []) {
   return out;
 }
 
-function createHarness({ projects = [], initialSelection = null, storedContextSources = null, emailAccess = null } = {}) {
+function createHarness({ projects = [], initialSelection = null, storedContextSources = null, emailAccess = null, startDictation = null, history = new Map() } = {}) {
   const elements = new Map();
   const register = (id, tag = 'div') => {
     const node = new FakeElement(tag, id);
@@ -134,7 +134,10 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
     'aiEmptySub',
     'aiSuggestionsList',
     'aiNewChatBtn',
+    'aiHistoryBtn',
+    'aiHistoryList',
     'aiSendBtn',
+    'aiDictateBtn',
     'aiProjectPickerPopover',
     'aiProjectPickerList',
     'aiProjectPickerSearch',
@@ -160,6 +163,9 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
 
   let selectedContext = initialSelection || { project: null, deliverable: null };
   const startRunCalls = [];
+  const completedRuns = {};
+  const intervals = new Map();
+  let lastIntervalId = 0;
 
   const api = {
     async ai_agent_detect() {
@@ -179,16 +185,24 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
       startRunCalls.push(payload);
       return { status: 'started', runId: `run_${startRunCalls.length}` };
     },
-    async ai_agent_reset_session() {
+    async ai_agent_poll_runs() {
+      return { status: 'ok', runs: completedRuns };
+    },
+    async ai_agent_save_history(session) {
+      history.set(session.id, plain(session));
       return { status: 'ok' };
     },
-    async ai_agent_poll_runs() {
-      return { status: 'ok', runs: {} };
+    async ai_agent_list_history() {
+      return { status: 'ok', sessions: [...history.values()] };
+    },
+    async ai_agent_load_history(sessionId) {
+      return { status: 'ok', session: history.get(sessionId) };
     },
   };
   if (emailAccess) {
     api.ai_agent_get_email_access = async () => ({ status: 'ok', ...emailAccess });
   }
+  if (startDictation) api.ai_assistant_start_dictation = startDictation;
 
   const documentObj = {
     readyState: 'complete',
@@ -214,6 +228,8 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
     querySelectorAll: () => [],
     addEventListener() {},
   };
+  const input = elements.get('aiChatInput');
+  input.focus = () => { documentObj.activeElement = input; };
 
   const windowObj = {
     innerWidth: 1400,
@@ -225,14 +241,17 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
     addEventListener() {},
     setTimeout: () => 1,
     clearTimeout() {},
-    setInterval: () => 1,
-    clearInterval() {},
+    setInterval(callback) {
+      intervals.set(++lastIntervalId, callback);
+      return lastIntervalId;
+    },
+    clearInterval(id) { intervals.delete(id); },
     requestAnimationFrame: (fn) => {
       fn();
       return 1;
     },
     cancelAnimationFrame() {},
-    pywebview: { api },
+    pywebview: { api, platform: startDictation ? 'edgechromium' : undefined },
     getAciesSelectedContext: () => selectedContext,
   };
 
@@ -292,11 +311,30 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
       input.value = text;
       input.dispatchEvent('input');
       documentObj.getElementById('aiSendBtn').click();
-      await Promise.resolve();
-      await Promise.resolve();
+      await new Promise(setImmediate);
+    },
+    async completeRun(finalOutput) {
+      completedRuns[`run_${startRunCalls.length}`] = { status: 'completed', finalOutput };
+      intervals.get(assistant._state.pollTimer)();
+      await new Promise(setImmediate);
     },
   };
 }
+
+test('Write files is opt-in for each chat and passes permission to the backend', async () => {
+  const h = createHarness();
+  h.assistant.open();
+  const writeChip = () => h.document.getElementById('aiContextChips').children.find((chip) => chip.textContent === 'Write files');
+  assert.equal(writeChip().getAttribute('aria-pressed'), 'false');
+  writeChip().click();
+  assert.equal(writeChip().getAttribute('aria-pressed'), 'true');
+  await h.sendText('Save a draft file');
+  assert.equal(h.startRunCalls[0].allowOutputWrites, true);
+  h.document.getElementById('aiNewChatBtn').click();
+  assert.equal(writeChip().getAttribute('aria-pressed'), 'false');
+  await h.sendText('Review my notes');
+  assert.equal(h.startRunCalls.at(-1).allowOutputWrites, false);
+});
 
 const SAMPLE_PROJECTS = [
   {
@@ -317,6 +355,42 @@ const SAMPLE_PROJECTS = [
     deliverables: [{ id: 'dlv_nf', name: 'Site Survey', status: 'In progress' }],
   },
 ];
+
+test('dictation focuses the existing draft and uses the normal agent path when sent', async () => {
+  const requests = [];
+  const h = createHarness({
+    projects: SAMPLE_PROJECTS,
+    startDictation: async (isPopout) => {
+      requests.push(isPopout);
+      assert.equal(h.document.activeElement.id, 'aiChatInput');
+      return { status: 'ok' };
+    },
+  });
+  const input = h.document.getElementById('aiChatInput');
+  const dictate = h.document.getElementById('aiDictateBtn');
+  input.value = 'Use Outlook to ';
+  assert.equal(dictate.hidden, false);
+  dictate.click();
+  await Promise.resolve();
+  assert.deepEqual(requests, [false]);
+  assert.equal(input.value, 'Use Outlook to ');
+  assert.equal(h.startRunCalls.length, 0);
+
+  // Simulate the text input events Windows emits in the focused composer.
+  input.value += 'find the latest submittal.';
+  input.dispatchEvent('input');
+  input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  assert.equal(h.startRunCalls.length, 0);
+  h.document.getElementById('aiSendBtn').click();
+  await Promise.resolve();
+  assert.equal(h.startRunCalls[0].agentKind, 'codex');
+  assert.equal(h.startRunCalls[0].message, 'Use Outlook to find the latest submittal.');
+});
+
+test('the dictation control stays hidden without a native Windows voice typing bridge', () => {
+  const h = createHarness();
+  assert.equal(h.document.getElementById('aiDictateBtn').hidden, true);
+});
 
 test('selecting a project deliverable defaults AI context to only that project folder + emails', async () => {
   const h = createHarness({
@@ -633,4 +707,61 @@ test('customizing All Projects context does not prevent deliverable selection fr
     timesheets: false,
     notes: false,
   });
+});
+
+test('a follow-up keeps the transcript when widening the project scope', async () => {
+  const h = createHarness({ projects: SAMPLE_PROJECTS, storedContextSources: { timesheets: true } });
+  h.assistant.focusProject(SAMPLE_PROJECTS[0].id);
+  await h.sendText('Draft my timesheet for this week');
+  await h.completeRun('I found two hours for the selected project.');
+
+  h.getAllProjectsChip().click();
+  await h.sendText('Can you do it for all projects?');
+
+  const [first, followUp] = h.startRunCalls;
+  assert.equal(followUp.sessionId, first.sessionId);
+  assert.equal(followUp.focusProjectId, '');
+  assert.equal(followUp.message, 'Can you do it for all projects?');
+  assert.deepEqual(plain(followUp.conversationHistory), [
+    { role: 'user', text: first.message },
+    { role: 'assistant', text: 'I found two hours for the selected project.' },
+  ]);
+
+  h.document.getElementById('aiNewChatBtn').click();
+  await h.sendText('Start a separate task');
+  const newChat = h.startRunCalls[2];
+  assert.notEqual(newChat.sessionId, first.sessionId);
+  assert.deepEqual(plain(newChat.conversationHistory), []);
+});
+
+test('reopening a saved chat in a new app session restores the transcript and custom sources', async () => {
+  const history = new Map();
+  const options = { projects: SAMPLE_PROJECTS, history };
+  const before = createHarness(options);
+  const project = SAMPLE_PROJECTS[0];
+  const deliverable = project.deliverables[0];
+  before.assistant.syncFromSelection({ project, deliverable });
+  const menu = before.openContextMenu();
+  const messageOnly = walkElements(menu, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Message only'))[0];
+  messageOnly.click();
+  await before.sendText('Write a draft status update');
+  await before.completeRun('The drawings are ready for review.');
+
+  const after = createHarness(options);
+  after.document.getElementById('aiHistoryBtn').click();
+  await new Promise(setImmediate);
+  after.document.getElementById('aiHistoryList').children[0].click();
+  await new Promise(setImmediate);
+  await after.sendText('Make it shorter');
+
+  const followUp = after.startRunCalls[0];
+  assert.equal(followUp.sessionId, before.startRunCalls[0].sessionId);
+  assert.equal(followUp.focusProjectId, project.id);
+  assert.equal(followUp.focusDeliverableId, deliverable.id);
+  assert.equal(followUp.includeWorkspaceContext, false);
+  assert.deepEqual(plain(followUp.contextSources), []);
+  assert.deepEqual(plain(followUp.conversationHistory), [
+    { role: 'user', text: 'Write a draft status update' },
+    { role: 'assistant', text: 'The drawings are ready for review.' },
+  ]);
 });

@@ -1447,9 +1447,10 @@ class BackupDrawingsUiTests(unittest.TestCase):
         self.assertNotIn('tools-section-title">Close out<', html)
         self.assertLess(html.index('tools-section-title">Prepare<'), html.index('id="toolBackupDrawings"'))
         self.assertLess(html.index('id="toolBackupDrawings"'), html.index('id="toolCleanXrefs"'))
-        # Freeze / Thaw is for stamps and deltas before issuing, so it leads Issue.
-        self.assertLess(html.index('tools-section-title">Issue<'), html.index('id="toolManageLayers"'))
-        self.assertLess(html.index('id="toolManageLayers"'), html.index('id="toolPublishDwgs"'))
+        # XREFs & Layers (merged XREF path repair + Freeze/Thaw/Delete layers) lives under Prepare.
+        self.assertLess(html.index('id="toolCleanXrefs"'), html.index('id="toolManageLayers"'))
+        self.assertLess(html.index('id="toolManageLayers"'), html.index('tools-section-title">Issue<'))
+        self.assertLess(html.index('tools-section-title">Issue<'), html.index('id="toolPublishDwgs"'))
         self.assertIn("Archive", html)
         self.assertIn("Archive\\current-datetime", html)
 

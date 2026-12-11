@@ -21,6 +21,7 @@ CAD_SCRIPTS = (
     "PlotDWGs.ps1",
     "ManageLayersDWGs.ps1",
     "ManageXrefPathsDWGs.ps1",
+    "ManageXrefsAndLayersDWGs.ps1",
     "removeXREFPaths.ps1",
 )
 

@@ -397,12 +397,62 @@ function Get-XrefIdentityKey {
 }
 
 
+function Resolve-FastXrefPathsWorkerDll {
+  param([string]$AcadCorePath)
+  $tfm = "net8.0-windows"
+  try {
+    $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($AcadCorePath)
+    if ($ver -and $ver.FileMajorPart -gt 0) {
+      $tfm = if ($ver.FileMajorPart -ge 25) { "net8.0-windows" } else { "net48" }
+    }
+    elseif ($AcadCorePath -match 'AutoCAD\s+(20\d{2})') {
+      $tfm = if ([int]$Matches[1] -ge 2025) { "net8.0-windows" } else { "net48" }
+    }
+  }
+  catch {}
+  $candidate = Join-Path $PSScriptRoot ("XrefsAndLayersWorker-bin\$tfm\XrefsAndLayersWorker.dll")
+  if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  return ""
+}
+
+function Invoke-AcadCoreBatch {
+  param(
+    [Parameter(Mandatory = $true)][string]$ScriptPath,
+    [Parameter(Mandatory = $true)][string]$OutLog,
+    [Parameter(Mandatory = $true)][string]$ErrLog,
+    [int]$TimeoutSeconds = 180
+  )
+
+  $process = Start-Process -FilePath $acadCore `
+    -ArgumentList "/s `"$ScriptPath`"" `
+    -PassThru -NoNewWindow `
+    -RedirectStandardOutput $OutLog `
+    -RedirectStandardError $ErrLog
+
+  if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+    Stop-ProcessTree -ProcessId $process.Id
+    return @{ TimedOut = $true; ExitCode = $null }
+  }
+  $null = $process.WaitForExit()
+  try { $process.Refresh() } catch {}
+  $exitCode = $null
+  try { if ($process.HasExited) { $exitCode = $process.ExitCode } } catch {}
+  return @{ TimedOut = $false; ExitCode = $exitCode }
+}
+
 $toolBase = Join-Path $env:LOCALAPPDATA "AcadHeadlessTools"
 if (-not (Test-Path -LiteralPath $toolBase -PathType Container)) {
   New-Item -Path $toolBase -ItemType Directory -Force | Out-Null
 }
 $tempRoot = Join-Path $toolBase ("XrefPathRepair-" + [guid]::NewGuid().ToString("N"))
 New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
+
+$fastWorkerSource = Resolve-FastXrefPathsWorkerDll -AcadCorePath $acadCore
+$stagedFastWorker = ""
+if ($fastWorkerSource) {
+  $stagedFastWorker = Join-Path $tempRoot "XrefsAndLayersWorker.dll"
+  Copy-Item -LiteralPath $fastWorkerSource -Destination $stagedFastWorker -Force
+}
 
 try {
   $scanLspPath = Join-Path $tempRoot "scan_xrefs.lsp"
@@ -515,6 +565,96 @@ try {
       Children = New-Object 'System.Collections.Generic.List[string]'
     }
     $scanQueue.Enqueue($drawings[$drawingKey])
+  }
+
+  $usedFastScan = $false
+  if ($stagedFastWorker -and (Test-Path -LiteralPath $stagedFastWorker -PathType Leaf)) {
+    Write-Host "PROGRESS: Fast-scanning $($files.Count) drawing(s) for XREFs..."
+    $fastScanListPath = Join-Path $tempRoot "fast_scan_list.txt"
+    $fastScanOutPath = Join-Path $tempRoot "fast_scan_out.tsv"
+    $fastScanScrPath = Join-Path $tempRoot "fast_scan.scr"
+    $fastScanOutLog = Join-Path $tempRoot "fast_scan.out.txt"
+    $fastScanErrLog = Join-Path $tempRoot "fast_scan.err.txt"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($fastScanListPath, [string[]]$files, $utf8NoBom)
+    $dllEsc = $stagedFastWorker -replace '\\', '/'
+    $fastScanScript = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+      "ACIESXLSFASTSCAN",
+      "_.QUIT", "_Y"
+    )
+    Set-Content -LiteralPath $fastScanScrPath -Value ($fastScanScript -join "`r`n") -Encoding ASCII
+    $env:ACIES_XLS_SCAN_LIST = $fastScanListPath
+    $env:ACIES_XLS_SCAN_OUT = $fastScanOutPath
+    $env:ACIES_XLS_SCAN_ALL_LAYERS = "0"
+    $fastRes = Invoke-AcadCoreBatch -ScriptPath $fastScanScrPath -OutLog $fastScanOutLog -ErrLog $fastScanErrLog -TimeoutSeconds ([Math]::Max($ProcessTimeoutSeconds, 60 + 15 * $files.Count))
+    Remove-Item Env:\ACIES_XLS_SCAN_LIST,Env:\ACIES_XLS_SCAN_OUT,Env:\ACIES_XLS_SCAN_ALL_LAYERS -ErrorAction SilentlyContinue
+
+    if (-not $fastRes.TimedOut -and (Test-Path -LiteralPath "$fastScanOutPath.ready" -PathType Leaf) -and (Test-Path -LiteralPath $fastScanOutPath -PathType Leaf)) {
+      $usedFastScan = $true
+      $scanQueue.Clear()
+      $failedFastPaths = New-Object 'System.Collections.Generic.List[string]'
+      foreach ($rawLine in @(Get-Content -LiteralPath $fastScanOutPath -Encoding UTF8)) {
+        if ([string]::IsNullOrWhiteSpace($rawLine)) { continue }
+        $cols = @($rawLine -split "`t")
+        if ($cols[0] -eq "DWG" -and $cols.Count -ge 4) {
+          $dwgKey = $cols[1].ToLowerInvariant()
+          if (-not $drawings.ContainsKey($dwgKey)) {
+            $drawings[$dwgKey] = [pscustomobject]@{
+              Key = $dwgKey
+              Path = $cols[1]
+              IsSelected = ($cols[2] -eq "1")
+              ReferencedBy = $cols[3]
+              Children = New-Object 'System.Collections.Generic.List[string]'
+            }
+          }
+        }
+        elseif ($cols[0] -eq "FAIL" -and $cols.Count -ge 2) {
+          $failedFastPaths.Add($cols[1])
+        }
+        elseif ($cols[0] -eq "XREF" -and $cols.Count -ge 9) {
+          $dwgPath = $cols[1]
+          $dwgKey = $dwgPath.ToLowerInvariant()
+          if (-not $drawings.ContainsKey($dwgKey)) { continue }
+          $drawingObj = $drawings[$dwgKey]
+          $dependent = $cols[4] -eq "1"
+          $resolved = $cols[5] -eq "1"
+          $overlay = $cols[6] -eq "1"
+          $databaseAvailable = $cols[7] -eq "1"
+          $hasHostReference = $cols[8] -eq "1"
+          $found = Test-XrefSavedPathFound -SourceDwg $dwgPath -SavedPath $cols[3] -AutoCadResolved ($resolved -or $databaseAvailable)
+          $status = if ($dependent) { if ($databaseAvailable) { "Found" } else { "Orphaned" } } elseif ($found) { "Found" } else { "Not Found" }
+          $occurrence = [pscustomobject]@{
+            SourceDwg = $dwgPath
+            DrawingKey = $dwgKey
+            Name = $cols[2]
+            SavedPath = $cols[3]
+            Status = $status
+            IsDependent = $dependent
+            IsResolved = $resolved
+            DatabaseAvailable = $databaseAvailable
+            IsOverlay = $overlay
+            HasHostReference = $hasHostReference
+            Editable = (-not $dependent)
+            ReadOnlyReason = ""
+            IdentityKey = ""
+            NewPath = ""
+          }
+          $occurrence.IdentityKey = Get-XrefIdentityKey -Occurrence $occurrence
+          $occurrences.Add($occurrence)
+          if (-not $dependent -and $hasHostReference) {
+            $targetPath = Resolve-XrefFilePath -SourceDwg $dwgPath -SavedPath $cols[3]
+            if ($targetPath -and [IO.Path]::GetExtension($targetPath) -ieq ".dwg") {
+              $targetKey = $targetPath.ToLowerInvariant()
+              if (-not $drawingObj.Children.Contains($targetKey)) { $drawingObj.Children.Add($targetKey) }
+            }
+          }
+        }
+      }
+      foreach ($fp in @($failedFastPaths | ForEach-Object { $_ })) {
+        $fk = $fp.ToLowerInvariant()
+        if ($drawings.ContainsKey($fk)) { $scanQueue.Enqueue($drawings[$fk]) }
+      }
+    }
   }
 
   $scanIndex = 0
@@ -1215,10 +1355,71 @@ try {
   $plans = @($plansByDwg.Values | Sort-Object SourceDwg)
   $updatedCount = 0
   $failedDrawings = New-Object 'System.Collections.Generic.List[string]'
-  for ($planIndex = 0; $planIndex -lt $plans.Count; $planIndex++) {
-    $plan = $plans[$planIndex]
+  $plansForLisp = @($plans)
+
+  if ($stagedFastWorker -and (Test-Path -LiteralPath $stagedFastWorker -PathType Leaf)) {
+    Write-Host "PROGRESS: Fast-updating $($plans.Count) drawing(s)..."
+    $fastManifest = Join-Path $tempRoot "fast_xref_manifest.tsv"
+    $fastUpdOut = Join-Path $tempRoot "fast_xref_update_out.tsv"
+    $fastUpdScr = Join-Path $tempRoot "fast_xref_update.scr"
+    $fastUpdOutLog = Join-Path $tempRoot "fast_xref_update.out.txt"
+    $fastUpdErrLog = Join-Path $tempRoot "fast_xref_update.err.txt"
+    $mLines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($p in $plans) {
+      $mLines.Add("DWG`t$($p.SourceDwg)")
+      foreach ($u in @($p.Updates | ForEach-Object { $_ })) {
+        $mLines.Add("XREF`t$($p.SourceDwg)`t$($u.Name)`t$($u.NewPath)")
+      }
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($fastManifest, [string[]]@($mLines | ForEach-Object { $_ }), $utf8NoBom)
+    $dllEsc = $stagedFastWorker -replace '\\', '/'
+    $fastUpdScript = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+      "ACIESXLSFASTUPDATE",
+      "_.QUIT", "_Y"
+    )
+    Set-Content -LiteralPath $fastUpdScr -Value ($fastUpdScript -join "`r`n") -Encoding ASCII
+    $env:ACIES_XLS_UPDATE_MANIFEST = $fastManifest
+    $env:ACIES_XLS_UPDATE_OUT = $fastUpdOut
+    $fuRes = Invoke-AcadCoreBatch -ScriptPath $fastUpdScr -OutLog $fastUpdOutLog -ErrLog $fastUpdErrLog -TimeoutSeconds ([Math]::Max($ProcessTimeoutSeconds, 60 + 20 * $plans.Count))
+    Remove-Item Env:\ACIES_XLS_UPDATE_MANIFEST,Env:\ACIES_XLS_UPDATE_OUT -ErrorAction SilentlyContinue
+
+    if (-not $fuRes.TimedOut -and (Test-Path -LiteralPath "$fastUpdOut.ready" -PathType Leaf) -and (Test-Path -LiteralPath $fastUpdOut -PathType Leaf)) {
+      $rowsByDwg = @{}
+      foreach ($line in @(Get-Content -LiteralPath $fastUpdOut -Encoding UTF8)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $parts = @($line -split "`t", 7)
+        while ($parts.Count -lt 7) { $parts += "" }
+        $k = $parts[0].ToLowerInvariant()
+        if (-not $rowsByDwg.ContainsKey($k)) { $rowsByDwg[$k] = New-Object 'System.Collections.Generic.List[object]' }
+        $rowsByDwg[$k].Add([pscustomobject]@{ OpType = $parts[1]; Name = $parts[2]; Result = $parts[5]; ActualPath = $parts[6] })
+      }
+      $remainingPlans = New-Object 'System.Collections.Generic.List[object]'
+      foreach ($p in $plans) {
+        $k = ([string]$p.SourceDwg).ToLowerInvariant()
+        $rList = if ($rowsByDwg.ContainsKey($k)) { @($rowsByDwg[$k] | ForEach-Object { $_ }) } else { @() }
+        $saveOk = @($rList | Where-Object { $_.OpType -eq "SAVE" -and $_.Name -eq "<DWG_SAVE>" -and $_.Result -eq "SAVE_OK" }).Count -gt 0
+        $allOk = $saveOk
+        $matchedHere = 0
+        foreach ($expected in @($p.Updates | ForEach-Object { $_ })) {
+          $m = @($rList | Where-Object {
+              $_.OpType -eq "XREF" -and
+              $_.Name -ieq $expected.Name -and
+              $_.Result -in @("UPDATED", "ALREADY_SET") -and
+              $_.ActualPath -ieq $expected.NewPath
+            })
+          if ($m.Count -eq 0) { $allOk = $false } else { $matchedHere++ }
+        }
+        if ($allOk) { $updatedCount += $matchedHere } else { $remainingPlans.Add($p) }
+      }
+      $plansForLisp = @($remainingPlans | ForEach-Object { $_ })
+    }
+  }
+
+  for ($planIndex = 0; $planIndex -lt $plansForLisp.Count; $planIndex++) {
+    $plan = $plansForLisp[$planIndex]
     $dwgName = [IO.Path]::GetFileName([string]$plan.SourceDwg)
-    Write-Host "PROGRESS: Updating $($planIndex + 1) of $($plans.Count): $dwgName"
+    Write-Host "PROGRESS: Updating $($planIndex + 1) of $($plansForLisp.Count): $dwgName"
     $planPath = Join-Path $tempRoot ("plan-" + [guid]::NewGuid().ToString("N") + ".tsv")
     $reportPath = Join-Path $tempRoot ("update-" + [guid]::NewGuid().ToString("N") + ".tsv")
     @($plan.Updates | ForEach-Object { "$($_.Name)`t$($_.NewPath)" }) |
@@ -1279,6 +1480,11 @@ finally {
   Remove-Item Env:\ACIES_XREF_SCAN_OUT -ErrorAction SilentlyContinue
   Remove-Item Env:\ACIES_XREF_UPDATE_PLAN -ErrorAction SilentlyContinue
   Remove-Item Env:\ACIES_XREF_UPDATE_OUT -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_SCAN_LIST -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_SCAN_OUT -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_SCAN_ALL_LAYERS -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_UPDATE_MANIFEST -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_UPDATE_OUT -ErrorAction SilentlyContinue
   try {
     $resolvedBase = [IO.Path]::GetFullPath($toolBase).TrimEnd('\')
     $resolvedTemp = [IO.Path]::GetFullPath($tempRoot).TrimEnd('\')

@@ -151,24 +151,27 @@ class RepairXrefPathsToolTests(unittest.TestCase):
         for expected in (
             "'repairXrefPaths': {",
             "def run_repair_xref_paths_script(",
+            "def run_manage_xrefs_and_layers_script(",
             '"ManageXrefPathsDWGs.ps1"',
+            '"ManageXrefsAndLayersDWGs.ps1"',
             "'toolRepairXrefPaths'",
         ):
             self.assertIn(expected, main_text)
 
         for expected in (
-            'id: "toolRepairXrefPaths"',
-            'label: "XREF"',
+            'id: "toolManageLayers"',
+            'label: "XREFs & Layers"',
             'launchType: "user-selects-files"',
-            '.getElementById("toolRepairXrefPaths")',
-            "run_repair_xref_paths_script(",
+            '.getElementById("toolManageLayers")',
+            "run_manage_xrefs_and_layers_script(",
             '"toolRepairXrefPaths",',
         ):
             self.assertIn(expected, script_text)
 
-        self.assertIn('id="toolRepairXrefPaths"', index_text)
-        self.assertIn('<div class="tool-card-header">XREF</div>', index_text)
+        self.assertIn('id="toolManageLayers"', index_text)
+        self.assertIn('<div class="tool-card-header">XREFs &amp; Layers</div>', index_text)
         self.assertIn(r"scripts\\ManageXrefPathsDWGs.ps1", spec_text)
+        self.assertIn(r"scripts\\ManageXrefsAndLayersDWGs.ps1", spec_text)
 
     def test_script_lists_every_xref_per_drawing_and_follows_referenced_dwgs(self):
         text = POWERSHELL_PATH.read_text(encoding="utf-8")

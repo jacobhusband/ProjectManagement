@@ -70,6 +70,18 @@ namespace Acies.SheetSetup
         [DataMember(Name = "error")] public string Error { get; set; }
     }
 
+    [DataContract]
+    public sealed class SheetSetupBatchRequest
+    {
+        [DataMember(Name = "items")] public List<SheetSetupRequest> Items { get; set; } = new List<SheetSetupRequest>();
+    }
+
+    [DataContract]
+    public sealed class SheetSetupBatchResult
+    {
+        [DataMember(Name = "results")] public List<SheetSetupResult> Results { get; set; } = new List<SheetSetupResult>();
+    }
+
     internal struct StandardScale
     {
         public string Label;
@@ -179,6 +191,107 @@ namespace Acies.SheetSetup
                     catch (System.Exception writeErr)
                     {
                         ed.WriteMessage($"\nPROGRESS: ERROR: Could not write result JSON: {writeErr.Message}\n");
+                    }
+                }
+            }
+        }
+
+        [CommandMethod("ACIESSHEETSETUPBATCH")]
+        public static void RunSheetSetupBatch()
+        {
+            var doc = Application.DocumentManager.MdiActiveDocument;
+            var ed = doc.Editor;
+            var batchPlanPath = Environment.GetEnvironmentVariable("ACIES_SHEET_SETUP_BATCH_PLAN");
+            var batchResultPath = Environment.GetEnvironmentVariable("ACIES_SHEET_SETUP_BATCH_RESULT");
+            var batchOut = new SheetSetupBatchResult();
+
+            try
+            {
+                if (string.IsNullOrWhiteSpace(batchPlanPath) || !File.Exists(batchPlanPath))
+                    throw new FileNotFoundException("ACIES_SHEET_SETUP_BATCH_PLAN file not found.", batchPlanPath ?? "");
+
+                var batchReq = ReadJson<SheetSetupBatchRequest>(batchPlanPath);
+                var items = batchReq?.Items ?? new List<SheetSetupRequest>();
+                var prevWorkingDb = HostApplicationServices.WorkingDatabase;
+
+                for (int i = 0; i < items.Count; i++)
+                {
+                    var req = items[i];
+                    var res = new SheetSetupResult
+                    {
+                        TargetDwg = req?.TargetDwg ?? "",
+                        SheetNumber = (req?.SheetNumber ?? "").Trim(),
+                        SheetTitle = (req?.SheetTitle ?? "").Trim(),
+                    };
+
+                    string tempSavePath = null;
+                    try
+                    {
+                        if (req == null || string.IsNullOrWhiteSpace(req.TargetDwg) || !File.Exists(req.TargetDwg))
+                            throw new FileNotFoundException("Target DWG not found.", req?.TargetDwg ?? "");
+
+                        ed.WriteMessage($"\nPROGRESS: Configuring sheet {i + 1} of {items.Count}: {res.SheetNumber} ({Path.GetFileName(req.TargetDwg)})...\n");
+                        using (var db = new Database(false, true))
+                        {
+                            db.ReadDwgFile(req.TargetDwg, FileOpenMode.OpenForReadAndAllShare, true, "");
+                            db.CloseInput(true);
+
+                            try
+                            {
+                                HostApplicationServices.WorkingDatabase = db;
+                                ExecuteOnDatabase(db, req, res, ed);
+                            }
+                            finally
+                            {
+                                HostApplicationServices.WorkingDatabase = prevWorkingDb;
+                            }
+
+                            var dir = Path.GetDirectoryName(req.TargetDwg) ?? Path.GetTempPath();
+                            tempSavePath = Path.Combine(dir, ".acies-sheetsetup-" + Guid.NewGuid().ToString("N") + ".dwg");
+                            db.SaveAs(tempSavePath, DwgVersion.Current);
+                        }
+
+                        if (!string.IsNullOrEmpty(tempSavePath) && File.Exists(tempSavePath))
+                        {
+                            File.Copy(tempSavePath, req.TargetDwg, true);
+                            try { File.Delete(tempSavePath); } catch { }
+                            tempSavePath = null;
+                        }
+
+                        res.Success = true;
+                        ed.WriteMessage($"\nACIES_SHEET_SETUP_OK: {res.SheetNumber} | Scale={res.ScaleLabel} | Xrefs={res.AttachedXrefs.Count}\n");
+                    }
+                    catch (System.Exception ex)
+                    {
+                        HostApplicationServices.WorkingDatabase = prevWorkingDb;
+                        if (!string.IsNullOrEmpty(tempSavePath))
+                        {
+                            try { if (File.Exists(tempSavePath)) File.Delete(tempSavePath); } catch { }
+                        }
+                        res.Success = false;
+                        res.Error = ex.Message;
+                        ed.WriteMessage($"\nPROGRESS: ERROR: Sheet setup failed for {res.SheetNumber}: {ex.Message}\n");
+                    }
+
+                    batchOut.Results.Add(res);
+                }
+            }
+            catch (System.Exception ex)
+            {
+                ed.WriteMessage($"\nPROGRESS: ERROR: Batch sheet setup failed: {ex.Message}\n");
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(batchResultPath))
+                {
+                    try
+                    {
+                        WriteJson(batchResultPath, batchOut);
+                        File.WriteAllText(batchResultPath + ".ready", "ok");
+                    }
+                    catch (System.Exception writeErr)
+                    {
+                        ed.WriteMessage($"\nPROGRESS: ERROR: Could not write batch result JSON: {writeErr.Message}\n");
                     }
                 }
             }

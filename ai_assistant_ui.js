@@ -68,7 +68,6 @@
     pollTimer: null,
     thinkingTimer: null,
     thinkingIndex: 0,
-    sessionId: null,
     messages: [], // { role: 'user'|'assistant'|'system', text, agentDisplayName, tags, images, elapsedSeconds, proposals, isError, isAuthError, activity }
     focusProjectId: "",
     focusDeliverableId: "",
@@ -266,6 +265,7 @@
       focusDeliverableId,
       focusDeliverableName,
       contextSources: explicitSources || defaultContextSourcesForScope(focusDeliverableId),
+      allowOutputWrites: false,
       manualScopeOverride: Boolean(seed.manualScopeOverride),
       manualContextOverride: Boolean(seed.manualContextOverride),
       messages: Array.isArray(seed.messages) ? seed.messages : [],
@@ -302,7 +302,6 @@
 
   function syncViewStateFromChat(chat) {
     if (!chat) return;
-    state.sessionId = chat.id;
     state.messages = chat.messages;
     state.busy = chat.busy;
     state.activeRunId = chat.activeRunId;
@@ -1397,7 +1396,7 @@
         "aria-expanded": state.contextMenuOpen ? "true" : "false",
         title: withContext
           ? `Context attached: ${activeDefs.map((d) => d.label).join(", ")}. Click to choose what to include.`
-          : "Only your message and attachments are sent. Click to choose context to include.",
+          : "Continue this chat without attaching app data. Click to choose sources.",
       },
       [
         el("span", { textContent: withContext ? "🧠" : "💬" }),
@@ -1417,6 +1416,25 @@
       refreshContextChips();
     });
     host.appendChild(contextChip);
+
+    const agent = getSelectedAgent();
+    if (agent.isInstalled && agent.isCliHeadless !== false) {
+      const writesEnabled = state.chats.get(state.activeChatId)?.allowOutputWrites === true;
+      const writeChip = el("button", {
+        type: "button",
+        className: `ai-context-chip${writesEnabled ? " is-active" : ""}`,
+        "aria-pressed": String(writesEnabled),
+        title: "Allow this chat to save files to its output folder.",
+        textContent: "Write files",
+      });
+      writeChip.addEventListener("click", () => {
+        const chat = getActiveChat();
+        chat.allowOutputWrites = !chat.allowOutputWrites;
+        writeChip.setAttribute("aria-pressed", String(chat.allowOutputWrites));
+        writeChip.classList.toggle("is-active", chat.allowOutputWrites);
+      });
+      host.appendChild(writeChip);
+    }
 
     const input = byId("aiChatInput");
 
@@ -1607,7 +1625,7 @@
     pop.appendChild(
       el("div", {
         className: "ai-context-menu-foot",
-        textContent: "Fewer sources = fewer input tokens. Quick actions always include what they need.",
+        textContent: "Your conversation continues when you change sources. Quick actions include their own sources.",
       })
     );
   }
@@ -1633,10 +1651,6 @@
       state.contextSources = defaultContextSourcesForScope(normDlvId);
     }
     syncActiveChatScopeFromView();
-
-    if (projectChanged && state.sessionId && api()?.ai_agent_reset_session) {
-      void api().ai_agent_reset_session(state.sessionId);
-    }
 
     refreshContextChips();
     renderQuickRecsBar();
@@ -3273,6 +3287,34 @@
     input.style.height = `${Math.min(150, Math.max(30, input.scrollHeight))}px`;
   }
 
+  function updateDictationButton() {
+    const button = byId("aiDictateBtn");
+    if (button) {
+      button.hidden = window.pywebview?.platform !== "edgechromium" || !api()?.ai_assistant_start_dictation;
+    }
+  }
+
+  async function startDictation() {
+    const button = byId("aiDictateBtn");
+    const input = byId("aiChatInput");
+    const bridge = api();
+    if (!input || !button || button.hidden || button.disabled || !bridge?.ai_assistant_start_dictation) return;
+
+    input.focus({ preventScroll: true });
+    if (document.activeElement !== input) return;
+
+    button.disabled = true;
+    const fallback = "With the message field selected, press Win+H to start Windows voice typing.";
+    try {
+      const result = await bridge.ai_assistant_start_dictation(IS_POPOUT);
+      if (result?.status !== "ok") notify(result?.message || fallback);
+    } catch {
+      notify(fallback);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function saveChatToHistory(chat) {
     const bridge = api();
     if (!bridge?.ai_agent_save_history || !chat || !chat.messages.length) return;
@@ -3288,6 +3330,10 @@
       scope: focused ? "project" : "all",
       projectId: focused ? String(focused.id || "") : chat.focusProjectId || "",
       projectName: focused ? String(focused.name || "") : "",
+      focusDeliverableId: chat.focusDeliverableId,
+      focusDeliverableName: chat.focusDeliverableName,
+      contextSources: { ...chat.contextSources },
+      manualContextOverride: chat.manualContextOverride,
       messages: chat.messages.map((m) => ({
         role: m.role,
         text: m.text || "",
@@ -3369,6 +3415,7 @@
 
     const agent = getSelectedAgent();
     const focused = getFocusedProject();
+    const allowOutputWrites = chat.allowOutputWrites && agent.isCliHeadless !== false;
     // Quick commands are built on the full project snapshots; the backend gives them the defaults.
     const sourceKeys = activeContextSourceKeys(state.contextSources, focused);
     const withContext = sourceKeys.length > 0 || Boolean(quickCommand);
@@ -3387,6 +3434,7 @@
       }
     }
     if (displayTag) tags.push(displayTag);
+    if (allowOutputWrites) tags.push("File writing enabled");
     if (images.length) tags.push(images.length === 1 ? "🖼 1 image" : `🖼 ${images.length} images`);
     if (files.length) tags.push(files.length === 1 ? "📎 1 file" : `📎 ${files.length} files`);
 
@@ -3408,6 +3456,9 @@
     byId("aiIntegrationsBtn")?.classList.remove("is-active");
     byId("aiHistoryBtn")?.classList.remove("is-active");
 
+    const conversationHistory = chat.messages
+      .filter((m) => (m.role === "user" || m.role === "assistant") && !m.isError && m.text)
+      .map(({ role, text }) => ({ role, text }));
     chat.messages.push({
       role: "user",
       text: userText.trim(),
@@ -3463,12 +3514,14 @@
       const startRes = await bridge.ai_agent_start_run({
         agentKind: agent.kind,
         message: userText.trim(),
+        conversationHistory,
         sessionId: chat.id,
         focusProjectId: chat.focusProjectId || "",
         focusDeliverableId: chat.focusDeliverableId || "",
         includeProjectFolder: Boolean(withContext && chat.focusProjectId && sourceKeys.includes("folder")),
         includeWorkspaceContext: withContext,
         contextSources: sourceKeys,
+        allowOutputWrites,
         quickCommand: quickCommand || "",
         attachedImagePaths: attachedPaths,
         attachedImageDataUrls: attachedDataUrls,
@@ -4222,6 +4275,10 @@
       agentKind: sess.agentKind || state.chosenAgentKind,
       agentDisplayName: sess.agentDisplayName || "",
       focusProjectId: sess.projectId || "",
+      focusDeliverableId: sess.focusDeliverableId,
+      focusDeliverableName: sess.focusDeliverableName,
+      contextSources: sess.contextSources,
+      manualContextOverride: sess.manualContextOverride,
       messages: Array.isArray(sess.messages) ? sess.messages : [],
     });
     switchToChat(loaded.id);
@@ -5223,6 +5280,7 @@
     });
 
     byId("aiAttachImageBtn")?.addEventListener("click", () => void pickAttachmentsViaDialog());
+    byId("aiDictateBtn")?.addEventListener("click", () => void startDictation());
     byId("aiSendBtn")?.addEventListener("click", () => {
       if (state.busy) void cancelActiveRun();
       else void sendTypedMessage();
@@ -5234,6 +5292,7 @@
       updateSendButton();
     });
     input?.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void sendTypedMessage();
@@ -5308,6 +5367,7 @@
     });
 
     window.addEventListener("pywebviewready", () => {
+      updateDictationButton();
       void detectAgents({ silent: true });
     });
 
@@ -5323,6 +5383,7 @@
     renderActiveChatsBar();
     updateAgentHeader();
     updateSendButton();
+    updateDictationButton();
   }
 
   async function boot() {

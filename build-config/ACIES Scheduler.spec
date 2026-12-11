@@ -44,11 +44,13 @@ a = Analysis(
         (os.path.join(project_root, 'scripts', 'PlotDWGs.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'ManageLayersDWGs.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'ManageXrefPathsDWGs.ps1'), 'scripts'),
+        (os.path.join(project_root, 'scripts', 'ManageXrefsAndLayersDWGs.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'ListDwgXrefs.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'AutoCadDiscovery.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'removeXREFPaths.ps1'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'StripRefPaths.dll'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'PrepareXrefs-bin'), 'scripts/PrepareXrefs-bin'),
+        (os.path.join(project_root, 'scripts', 'XrefsAndLayersWorker-bin'), 'scripts/XrefsAndLayersWorker-bin'),
         # Clean Drawings worker, fetched by build-config/fetch_clean_cad_worker.py.
         (os.path.join(project_root, 'scripts', 'CleanCAD-bin'), 'scripts/CleanCAD-bin'),
         (os.path.join(project_root, 'templates'), 'templates'),

@@ -863,8 +863,8 @@ WORKFLOW_TOOL_REGISTRY = {
         ],
     },
     'manageLayers': {
-        'displayName': 'Freeze / Thaw',
-        'description': 'Freeze or thaw layers across selected DWGs. Patterns support wildcards (* and ?).',
+        'displayName': 'Freeze / Thaw / Delete Layers',
+        'description': 'Freeze, thaw, or delete layers (and their objects) across selected DWGs. Patterns support wildcards (* and ?).',
         'invoke': (lambda api, ctx, aid, params:
                    api.run_manage_layers_script(ctx, aid, params)),
         'params': [
@@ -874,10 +874,13 @@ WORKFLOW_TOOL_REGISTRY = {
             {'key': 'thawPatterns', 'label': 'Thaw patterns',
              'type': 'patternList',
              'help': 'Layer-name wildcards to thaw. Leave empty to skip.'},
+            {'key': 'deletePatterns', 'label': 'Delete patterns (layer + objects)',
+             'type': 'patternList',
+             'help': 'Layer-name wildcards to permanently delete along with all objects on them (e.g. *rev*, *cloud*, *delta*). Protected layers (0, Defpoints, XREF |) are skipped.'},
         ],
         'requiredInputs': [
             {'key': 'dwgFiles', 'type': 'dwgFiles', 'label': 'DWG files',
-             'help': 'These DWGs will be scanned and matching layers frozen or thawed.'},
+             'help': 'These DWGs will be scanned and matching layers frozen, thawed, or deleted.'},
         ],
     },
     'cleanXrefs': {
@@ -1039,7 +1042,8 @@ def build_default_user_settings():
             'autoSelectProjectDisciplineDwgs': False,
             'scanAllLayers': True,
             'freezePatterns': [],
-            'thawPatterns': []
+            'thawPatterns': [],
+            'deletePatterns': []
         },
         'workflowCadDefaults': build_default_workflow_cad_defaults(),
         'workroomAutoSelectCadFiles': True,
@@ -11112,6 +11116,7 @@ Return ONLY the JSON object.
             )
             if context_sources is not None:
                 include_folder = local_agent_service_module.CONTEXT_SOURCE_FOLDER in context_sources
+            conversation_history = data.get('conversationHistory')
             result = svc.start_run(
                 agent_kind=agent_kind,
                 user_message=user_msg,
@@ -11129,6 +11134,8 @@ Return ONLY the JSON object.
                 ],
                 context_sources=context_sources,
                 email_scan_allowed=email_scan_allowed,
+                allow_output_writes=data.get('allowOutputWrites') is True,
+                conversation_history=conversation_history if isinstance(conversation_history, list) else None,
             )
             if email_notice and isinstance(result, dict):
                 result['notice'] = email_notice
@@ -11365,6 +11372,52 @@ Return ONLY the JSON object.
     @staticmethod
     def _ai_main_window():
         return webview.windows[0] if webview.windows else None
+
+    def ai_assistant_start_dictation(self, is_popout=False):
+        """Open Windows Voice Typing for the focused assistant composer."""
+        fallback = 'With the message field selected, press Win+H to start Windows voice typing.'
+        if sys.platform != 'win32':
+            return {'status': 'error', 'message': 'Windows voice typing is only available on Windows.'}
+
+        if is_popout:
+            with self._ai_popout_guard():
+                target = getattr(self, '_ai_popout_window', None)
+        else:
+            target = self._ai_main_window()
+        native_window = getattr(target, 'native', None)
+        if native_window is None or not self._is_dialog_window_available(target):
+            return {'status': 'error', 'message': fallback}
+
+        try:
+            import win32api
+            import win32con
+            import win32gui
+            from System import Action
+
+            started = False
+
+            def start():
+                nonlocal started
+                # Never inject the shortcut into a different app after a focus change.
+                if not self._is_dialog_window_available(target):
+                    return
+                if win32gui.GetForegroundWindow() != native_window.Handle.ToInt64():
+                    return
+                modifiers = (win32con.VK_SHIFT, win32con.VK_CONTROL, win32con.VK_MENU,
+                             win32con.VK_LWIN, win32con.VK_RWIN)
+                if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in modifiers):
+                    return
+                started = _send_windows_voice_typing_shortcut()
+
+            if native_window.InvokeRequired:
+                native_window.Invoke(Action(start))
+            else:
+                start()
+            if started:
+                return {'status': 'ok'}
+        except Exception as exc:
+            logging.debug('Could not open Windows voice typing: %s', exc)
+        return {'status': 'error', 'message': fallback}
 
     @staticmethod
     def _ai_run_js(target, script):
@@ -21264,6 +21317,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         return normalized_name in {
             'run_publish_script',
             'run_manage_layers_script',
+            'run_manage_xrefs_and_layers_script',
         }
 
     def _resolve_project_discipline_dwg_selection(
@@ -22469,6 +22523,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             manage_options.get('freezePatterns'))
         thaw_patterns = _normalize_layer_pattern_list(
             manage_options.get('thawPatterns'))
+        delete_patterns = _normalize_layer_pattern_list(
+            manage_options.get('deletePatterns'))
 
         def _ps_bool(value):
             return "1" if value else "0"
@@ -22598,6 +22654,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             command.extend(['-FreezePatterns', ';'.join(freeze_patterns)])
         if thaw_patterns:
             command.extend(['-ThawPatterns', ';'.join(thaw_patterns)])
+        if delete_patterns:
+            command.extend(['-DeletePatterns', ';'.join(delete_patterns)])
         if auto_selection:
             command.extend([
                 '-FilesListPath',
@@ -22653,6 +22711,184 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'scriptResult': script_result,
                 }
         return {'status': 'success', 'activityId': str(activity_id or '').strip()}
+
+    def run_manage_xrefs_and_layers_script(self, launch_context=None, activity_id=None, params_override=None):
+        """Runs ManageXrefsAndLayersDWGs.ps1 (merged XREF path repair + Freeze/Thaw/Delete layers)."""
+        tool_id = 'toolManageLayers'
+        activity_key = str(activity_id or '').strip()
+        script_path = os.path.join(BASE_DIR, "scripts", "ManageXrefsAndLayersDWGs.ps1")
+        if not os.path.exists(script_path):
+            raise Exception(
+                "ManageXrefsAndLayersDWGs.ps1 not found in scripts directory.")
+        settings = self.get_user_settings()
+        launch_payload = self._normalize_launch_context(launch_context)
+        workflow_blocking = launch_payload.get('workflowBlocking') is True
+        if self.test_mode:
+            return self._run_workroom_cad_tool_in_test_mode(
+                settings,
+                launch_context,
+                tool_id,
+                'run_manage_xrefs_and_layers_script',
+                activity_id=activity_id,
+            )
+        acad_path = settings.get('autocadPath', '')
+        if not acad_path:
+            raise Exception("No AutoCAD version selected in settings.")
+        manage_options = dict(settings.get('manageLayersOptions') or {})
+        if isinstance(params_override, dict):
+            manage_options.update(params_override)
+        auto_select_project_discipline_dwgs = manage_options.get(
+            'autoSelectProjectDisciplineDwgs', False) is True
+        scan_all = manage_options.get('scanAllLayers', True)
+        freeze_patterns = _normalize_layer_pattern_list(
+            manage_options.get('freezePatterns'))
+        thaw_patterns = _normalize_layer_pattern_list(
+            manage_options.get('thawPatterns'))
+        delete_patterns = _normalize_layer_pattern_list(
+            manage_options.get('deletePatterns'))
+
+        def _ps_bool(value):
+            return "1" if value else "0"
+
+        explicit_dwg_files = self._get_launch_context_cad_file_paths(
+            launch_context)
+        workflow_preselected = launch_payload.get(
+            'workflowPreselectedDwgFiles') is True
+        automatic_manage_layers_attempted = bool(
+            auto_select_project_discipline_dwgs
+            and not explicit_dwg_files
+            and not workflow_preselected
+        )
+        auto_selection = None
+        manual_selection_message = "Select DWG files to scan for XREFs and layers..."
+        if automatic_manage_layers_attempted:
+            automatic_resolution = (
+                self._resolve_project_discipline_manage_layers_selection(
+                    settings, launch_context)
+            )
+            if automatic_resolution.get('status') == 'success':
+                auto_selection = automatic_resolution.get('selection')
+            else:
+                fallback_reason = automatic_resolution.get('reason') or ''
+                fallback_folder = automatic_resolution.get('folder_path') or ''
+                selected_discipline = automatic_resolution.get(
+                    'discipline') or 'selected discipline'
+                if fallback_reason == 'discipline_folder_not_found':
+                    manual_selection_message = (
+                        f"Automatic XREFs & Layers selection could not find the "
+                        f"{selected_discipline} folder at {fallback_folder}. "
+                        "Select the DWG files manually."
+                    )
+                elif fallback_reason == 'no_dwgs_in_discipline_folder':
+                    manual_selection_message = (
+                        f"Automatic XREFs & Layers selection found no DWG files in the "
+                        f"{selected_discipline} folder at {fallback_folder}. "
+                        "Select the DWG files manually."
+                    )
+                else:
+                    manual_selection_message = (
+                        "Automatic XREFs & Layers selection needs a project folder. "
+                        "Select the DWG files manually."
+                    )
+        else:
+            auto_selection = self._resolve_workroom_auto_file_selection(
+                settings, launch_context, 'run_manage_xrefs_and_layers_script')
+        default_directory = self._resolve_launch_context_default_directory(
+            launch_context
+        )
+        if not auto_selection:
+            self._notify_tool_status(
+                tool_id,
+                manual_selection_message,
+                activity_id=activity_id,
+            )
+            picker_result = self._select_cad_files_in_app(
+                self._resolve_launch_context_default_directory(
+                    launch_context,
+                    allow_workroom=True,
+                )
+            )
+            if picker_result.get('status') == 'cancelled':
+                return {'status': 'cancelled', 'activityId': activity_key}
+            if picker_result.get('status') != 'success':
+                error_message = picker_result.get('message') or 'Could not select DWG files.'
+                self._notify_tool_status(
+                    tool_id,
+                    f"ERROR: {error_message}",
+                    activity_id=activity_id,
+                )
+                return {
+                    'status': 'error',
+                    'message': error_message,
+                    'activityId': activity_key,
+                }
+            auto_selection = picker_result['selection']
+
+        command = self._build_powershell_script_command(
+            script_path,
+            '-AcadCore',
+            acad_path,
+            '-ScanAllLayers',
+            _ps_bool(scan_all),
+        )
+        if freeze_patterns:
+            command.extend(['-FreezePatterns', ';'.join(freeze_patterns)])
+        if thaw_patterns:
+            command.extend(['-ThawPatterns', ';'.join(thaw_patterns)])
+        if delete_patterns:
+            command.extend(['-DeletePatterns', ';'.join(delete_patterns)])
+        if auto_selection:
+            command.extend([
+                '-FilesListPath',
+                auto_selection['files_list_path'],
+            ])
+            selected_count = auto_selection.get('count')
+            if isinstance(selected_count, int) and selected_count > 0:
+                selection_mode = auto_selection.get('resolution_mode') or 'workroom'
+                selection_message = (
+                    f"Using selected DWGs ({selected_count})..."
+                    if selection_mode == 'app_file_picker'
+                    else f"Using auto-selected DWGs ({selected_count}) via {selection_mode}..."
+                )
+                self._notify_tool_status(
+                    tool_id,
+                    selection_message,
+                    activity_id=activity_id,
+                )
+        elif default_directory:
+            command.extend(['-DefaultDirectory', default_directory])
+        self._trace_cad_auto_select(
+            'tool_command_launch',
+            tool_id=tool_id,
+            tool_name='run_manage_xrefs_and_layers_script',
+            command=command,
+            command_type='argv',
+            has_files_list_path='-FilesListPath' in command,
+            files_list_path=auto_selection.get('files_list_path') if auto_selection else '',
+            auto_selection=auto_selection,
+        )
+        run_kwargs = {'activity_id': activity_id}
+        if workflow_blocking:
+            run_kwargs['wait'] = True
+        script_result = self._run_script_with_progress(
+            command,
+            tool_id,
+            **run_kwargs,
+        )
+        if workflow_blocking and isinstance(script_result, dict):
+            script_status = str(script_result.get('status') or '').strip().lower()
+            if script_status in ('error', 'cancelled'):
+                return {
+                    'status': script_status,
+                    'message': script_result.get('message') or (
+                        'XREFs & Layers was cancelled.'
+                        if script_status == 'cancelled'
+                        else 'XREFs & Layers failed.'
+                    ),
+                    'activityId': activity_key,
+                    'scriptResult': script_result,
+                }
+        return {'status': 'success', 'activityId': activity_key}
 
     def preview_clean_drawings(self, launch_context=None, activity_id=None):
         import clean_drawings
@@ -23933,6 +24169,44 @@ def _preload_slow_modules(stop_event, delay_seconds=2.0, page_loaded_event=None)
 
 APP_ICON_FILE_NAME = 'acies.ico'
 APP_USER_MODEL_ID = 'ACIESEngineering.ACIESScheduler'
+
+
+def _send_windows_voice_typing_shortcut():
+    """Send Win+H in one batch so its key events stay together."""
+    import ctypes
+    from ctypes import wintypes
+    import win32con
+
+    class KeyboardInput(ctypes.Structure):
+        _fields_ = [('key', wintypes.WORD), ('scan', wintypes.WORD),
+                    ('flags', wintypes.DWORD), ('time', wintypes.DWORD),
+                    ('extra_info', ctypes.c_size_t)]
+
+    class MouseInput(ctypes.Structure):
+        _fields_ = [('x', wintypes.LONG), ('y', wintypes.LONG),
+                    ('data', wintypes.DWORD), ('flags', wintypes.DWORD),
+                    ('time', wintypes.DWORD), ('extra_info', ctypes.c_size_t)]
+
+    class InputData(ctypes.Union):
+        # The native INPUT union is sized by MOUSEINPUT even for keyboard events.
+        _fields_ = [('keyboard', KeyboardInput), ('mouse', MouseInput)]
+
+    class Input(ctypes.Structure):
+        _fields_ = [('type', wintypes.DWORD), ('data', InputData)]
+
+    windows_key = win32con.VK_LWIN
+    h_key = ord('H')
+    key_up = win32con.KEYEVENTF_KEYUP
+    extended = win32con.KEYEVENTF_EXTENDEDKEY
+    events = ((windows_key, extended), (h_key, 0),
+              (h_key, key_up), (windows_key, extended | key_up))
+    inputs = (Input * len(events))()
+    for item, (key, flags) in zip(inputs, events):
+        item.type = win32con.INPUT_KEYBOARD
+        item.data.keyboard = KeyboardInput(key=key, flags=flags)
+
+    send_input = ctypes.windll.user32.SendInput
+    return send_input(len(inputs), inputs, ctypes.sizeof(Input)) == len(inputs)
 
 
 def _use_own_taskbar_identity():

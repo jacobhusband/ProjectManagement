@@ -1052,7 +1052,8 @@ function Invoke-CorePlotAttempt {
     [string]$PaperSize,
     [string]$LogFile,
     [bool]$OleRefreshAlreadyAttempted,
-    [bool]$RefreshOleLinks = $RefreshExcelOleLinks
+    [bool]$RefreshOleLinks = $RefreshExcelOleLinks,
+    [switch]$PrepareOnly
   )
 
   $attemptId = [guid]::NewGuid().ToString("N")
@@ -1305,6 +1306,14 @@ function Invoke-CorePlotAttempt {
     )) + @('PlotAllLayouts', '_Y')
     Set-Content -Encoding Default -LiteralPath $scriptFile -Value $scriptLines
 
+    if ($PrepareOnly) {
+      return [pscustomobject]@{
+        LispFile   = $lispFile
+        ScriptFile = $scriptFile
+        DwgPath    = $DwgPath
+      }
+    }
+
     Push-Location -LiteralPath $env:TEMP
     try {
       $plotOutput = @(& $acadCore /i "$DwgPath" /s "$scriptFile" 2>&1)
@@ -1322,24 +1331,351 @@ function Invoke-CorePlotAttempt {
     }
   }
   finally {
-    foreach ($tempPath in @($lispFile, $scriptFile)) {
-      if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
-        Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+    if (-not $PrepareOnly) {
+      foreach ($tempPath in @($lispFile, $scriptFile)) {
+        if (Test-Path -LiteralPath $tempPath -PathType Leaf) {
+          Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
       }
     }
   }
 }
 
-# --- Main Processing Loop (Plotting ONLY) ---
+function Get-AutocadProfileSnapshot {
+  $snapshot = @()
+  $varNames = @("SECURELOAD", "BACKGROUNDPLOT", "DEMANDLOAD", "PROXYSHOW")
+  try {
+    $root = "HKCU:\Software\Autodesk\AutoCAD"
+    if (-not (Test-Path -LiteralPath $root)) { return $snapshot }
+    foreach ($key in @(Get-ChildItem -Path $root -Recurse -ErrorAction SilentlyContinue)) {
+      if ($key.PSChildName -ine "Variables") { continue }
+      $props = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
+      if ($null -eq $props) { continue }
+      foreach ($v in $varNames) {
+        if ($props.PSObject.Properties[$v]) {
+          $snapshot += [pscustomobject]@{
+            Path  = $key.PSPath
+            Name  = $v
+            Value = $props.$v
+          }
+        }
+      }
+    }
+  }
+  catch {}
+  return $snapshot
+}
+
+function Restore-AutocadProfileSnapshot {
+  param([object[]]$Snapshot)
+  foreach ($entry in @($Snapshot)) {
+    try {
+      if (Test-Path -LiteralPath $entry.Path) {
+        Set-ItemProperty -LiteralPath $entry.Path -Name $entry.Name -Value $entry.Value -ErrorAction SilentlyContinue
+      }
+    }
+    catch {}
+  }
+}
+
+function Resolve-FastPlotWorkerDll {
+  param([string]$AcadCorePath)
+  $tfm = "net8.0-windows"
+  try {
+    $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($AcadCorePath)
+    if ($ver -and $ver.FileMajorPart -gt 0) {
+      $tfm = if ($ver.FileMajorPart -ge 25) { "net8.0-windows" } else { "net48" }
+    }
+    elseif ($AcadCorePath -match 'AutoCAD\s+(20\d{2})') {
+      $tfm = if ([int]$Matches[1] -ge 2025) { "net8.0-windows" } else { "net48" }
+    }
+  }
+  catch {}
+  $candidate = Join-Path $PSScriptRoot ("XrefsAndLayersWorker-bin\$tfm\XrefsAndLayersWorker.dll")
+  if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  return ""
+}
+
+function Invoke-FastOlePreflightBatch {
+  param([string[]]$DwgPaths)
+
+  $counts = @{}
+  $list = @($DwgPaths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
+  if ($list.Count -eq 0) { return $counts }
+
+  $workerDll = Resolve-FastPlotWorkerDll -AcadCorePath $acadCore
+  if (-not $workerDll) { return $counts }
+
+  $tempDir = Join-Path $env:TEMP ("acies-plot-preflight-" + [guid]::NewGuid().ToString("N"))
+  New-Item -Path $tempDir -ItemType Directory -Force | Out-Null
+  try {
+    $stagedDll = Join-Path $tempDir "XrefsAndLayersWorker.dll"
+    Copy-Item -LiteralPath $workerDll -Destination $stagedDll -Force
+    $listFile = Join-Path $tempDir "preflight_files.txt"
+    $outFile = Join-Path $tempDir "preflight_out.tsv"
+    $scrFile = Join-Path $tempDir "preflight.scr"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($listFile, [string[]]$list, $utf8NoBom)
+
+    $dllEsc = $stagedDll -replace '\\', '/'
+    $scrLines = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+      "ACIESXLSFASTPLOTPREFLIGHT",
+      "_.QUIT", "_Y"
+    )
+    Set-Content -LiteralPath $scrFile -Value ($scrLines -join "`r`n") -Encoding ASCII
+
+    $env:ACIES_XLS_PREFLIGHT_FILES = $listFile
+    $env:ACIES_XLS_PREFLIGHT_OUT = $outFile
+    & $acadCore /s "$scrFile" 2>&1 | Out-Null
+    Remove-Item Env:\ACIES_XLS_PREFLIGHT_FILES,Env:\ACIES_XLS_PREFLIGHT_OUT -ErrorAction SilentlyContinue
+
+    if ((Test-Path -LiteralPath "$outFile.ready" -PathType Leaf) -and (Test-Path -LiteralPath $outFile -PathType Leaf)) {
+      foreach ($line in @(Get-Content -LiteralPath $outFile -Encoding UTF8)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $cols = @($line -split "`t")
+        if ($cols[0] -eq "PREFLIGHT" -and $cols.Count -ge 3) {
+          $n = 0
+          if ([int]::TryParse($cols[2], [ref]$n)) {
+            $counts[$cols[1].ToLowerInvariant()] = $n
+          }
+        }
+      }
+    }
+  }
+  catch {}
+  finally {
+    Remove-Item Env:\ACIES_XLS_PREFLIGHT_FILES,Env:\ACIES_XLS_PREFLIGHT_OUT -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  return $counts
+}
+
+function Invoke-CorePlotBatchParallel {
+  param(
+    [object[]]$PlotJobs,
+    [int]$MaxConcurrency = 4,
+    [int]$TimeoutSeconds = 300
+  )
+
+  $jobs = @($PlotJobs)
+  $results = @{}
+  if ($jobs.Count -eq 0) { return $results }
+  if ($MaxConcurrency -lt 1) { $MaxConcurrency = 1 }
+
+  $profileSnapshot = Get-AutocadProfileSnapshot
+  $active = New-Object 'System.Collections.Generic.List[object]'
+  $nextIndex = 0
+  $completedCount = 0
+
+  try {
+    while ($nextIndex -lt $jobs.Count -or $active.Count -gt 0) {
+      while ($nextIndex -lt $jobs.Count -and $active.Count -lt $MaxConcurrency) {
+        $job = $jobs[$nextIndex]
+        $nextIndex++
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $acadCore
+        $psi.Arguments = ('/i "{0}" /s "{1}"' -f $job.DwgPath, $job.ScriptFile)
+        $psi.WorkingDirectory = $env:TEMP
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $active.Add([pscustomobject]@{
+          Job        = $job
+          Proc       = $proc
+          StdoutTask = $proc.StandardOutput.ReadToEndAsync()
+          StderrTask = $proc.StandardError.ReadToEndAsync()
+          StartedAt  = [DateTime]::UtcNow
+        })
+      }
+
+      Start-Sleep -Milliseconds 120
+      for ($idx = $active.Count - 1; $idx -ge 0; $idx--) {
+        $slot = $active[$idx]
+        $elapsed = ([DateTime]::UtcNow - $slot.StartedAt).TotalSeconds
+        $timedOut = $false
+        if (-not $slot.Proc.HasExited) {
+          if ($elapsed -ge $TimeoutSeconds) {
+            $timedOut = $true
+            try { $slot.Proc.Kill() } catch {}
+            try { $slot.Proc.WaitForExit() } catch {}
+          }
+          else {
+            continue
+          }
+        }
+        else {
+          try { $slot.Proc.WaitForExit() } catch {}
+        }
+
+        $raw = ($slot.StdoutTask.Result + "`n" + $slot.StderrTask.Result)
+        $lines = @($raw -split "`r?`n")
+        $exitCode = if ($timedOut) { -1 } else { $slot.Proc.ExitCode }
+        $results[$slot.Job.Key] = [pscustomobject]@{
+          Output   = $lines
+          ExitCode = $exitCode
+        }
+        $completedCount++
+        Write-Host "PROGRESS: Plotting $completedCount of $($jobs.Count): $([IO.Path]::GetFileName($slot.Job.DwgPath))"
+        foreach ($tp in @($slot.Job.LispFile, $slot.Job.ScriptFile)) {
+          if ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf)) {
+            Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue
+          }
+        }
+        try { $slot.Proc.Dispose() } catch {}
+        $active.RemoveAt($idx)
+      }
+    }
+  }
+  finally {
+    foreach ($slot in @($active | ForEach-Object { $_ })) {
+      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill() } } catch {}
+      try { $slot.Proc.Dispose() } catch {}
+      foreach ($tp in @($slot.Job.LispFile, $slot.Job.ScriptFile)) {
+        if ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf)) {
+          Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    Restore-AutocadProfileSnapshot -Snapshot $profileSnapshot
+  }
+
+  return $results
+}
+
+# --- Main Processing Loop (Fast OLE Preflight + Parallel Plotting for multi-DWG sets) ---
+$useParallelPlotting = ($files.Count -gt 1)
+$parallelResultsByKey = @{}
+$parallelOutDirByKey = @{}
+$precheckFailedDwgs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$precheckOleInfoByDwg = @{}
+
+if ($useParallelPlotting) {
+  $oleCandidateDwgs = New-Object 'System.Collections.Generic.List[string]'
+  for ($fi = 0; $fi -lt $files.Count; $fi++) {
+    $fp = $files[$fi]
+    $refreshForDwg = $RefreshExcelOleLinks
+    $freshness = $null
+    $skipReason = ""
+    if ($RefreshExcelOleLinks) {
+      $freshness = Get-ExcelLinkFreshness -DwgPath $fp
+      if ($freshness.Decision -eq "skip") {
+        $refreshForDwg = $false
+        $skipReason = $freshness.Reason
+      }
+      else {
+        $oleCandidateDwgs.Add($fp)
+      }
+    }
+    $precheckOleInfoByDwg[$fp.ToLowerInvariant()] = [pscustomobject]@{
+      RefreshForDwg = $refreshForDwg
+      Freshness     = $freshness
+      SkipReason    = $skipReason
+      Refreshed     = $false
+    }
+  }
+
+  # 1) Single-session .NET preflight for OLE2FRAME presence (~2s for entire set).
+  if ($oleCandidateDwgs.Count -gt 0) {
+    Write-Host "PROGRESS: Fast-checking $($oleCandidateDwgs.Count) drawing(s) for linked Excel OLE objects..."
+    $oleCounts = Invoke-FastOlePreflightBatch -DwgPaths @($oleCandidateDwgs | ForEach-Object { $_ })
+    foreach ($fp in @($oleCandidateDwgs | ForEach-Object { $_ })) {
+      $k = $fp.ToLowerInvariant()
+      if (-not $oleCounts.ContainsKey($k)) { continue }
+      $cnt = $oleCounts[$k]
+      $info = $precheckOleInfoByDwg[$k]
+      if ($cnt -eq 0) {
+        $info.RefreshForDwg = $false
+      }
+      elseif ($cnt -gt 0) {
+        $dwgNameOnly = [IO.Path]::GetFileName($fp)
+        Write-Host "PROGRESS: Linked Excel OLE content detected in $dwgNameOnly."
+        if ($info.Freshness) { Write-Host "PROGRESS: $dwgNameOnly - $($info.Freshness.Reason)" }
+        Write-Host "PROGRESS: Refreshing linked Excel content in $dwgNameOnly and saving the drawing..."
+        "OLE_REFRESH: Required for $fp" | Out-File -LiteralPath $logFile -Append
+        $oleRes = Invoke-FullAutoCadOleRefresh -AcadExe $fullAcadExe -DwgPath $fp -LogFile $logFile -TimeoutSeconds 180
+        "OLE_REFRESH_RESULT: $($oleRes.Status) - $($oleRes.Message)" | Out-File -LiteralPath $logFile -Append
+        if ($oleRes.Status -eq "success") {
+          Write-Host "PROGRESS: $dwgNameOnly - $($oleRes.Message)"
+          $info.Refreshed = $true
+          $info.RefreshForDwg = $false
+        }
+        else {
+          Write-Host "PROGRESS: ERROR: $dwgNameOnly - $($oleRes.Message) Plot skipped to prevent stale OLE content."
+          "Plot skipped because linked Excel OLE refresh did not complete." | Out-File -LiteralPath $logFile -Append
+          if (-not ($oleRefreshFailures -contains $fp)) { $oleRefreshFailures += $fp }
+          if (-not ($failed -contains $fp)) { $failed += $fp }
+          [void]$precheckFailedDwgs.Add($fp)
+        }
+      }
+    }
+  }
+
+  # 2) Prepare isolated per-DWG plot jobs and run up to 4 Core Console sessions in parallel.
+  $parallelJobs = New-Object 'System.Collections.Generic.List[object]'
+  for ($fi = 0; $fi -lt $files.Count; $fi++) {
+    $fp = $files[$fi]
+    if ($precheckFailedDwgs.Contains($fp)) { continue }
+    $dwgItemTmp = Get-Item -LiteralPath $fp
+    $key = "dwg_$fi"
+    $isolatedDir = Join-Path $batchOutputDir ("_dwg_$fi")
+    New-Item -Path $isolatedDir -ItemType Directory -Force | Out-Null
+    $parallelOutDirByKey[$key] = $isolatedDir
+    $info = $precheckOleInfoByDwg[$fp.ToLowerInvariant()]
+    $prep = Invoke-CorePlotAttempt `
+      -DwgPath $fp `
+      -DwgNameWithoutExt $dwgItemTmp.BaseName `
+      -OutputDirectory $isolatedDir `
+      -PaperSize $selectedPaperSize `
+      -LogFile $logFile `
+      -OleRefreshAlreadyAttempted ([bool]$info.Refreshed) `
+      -RefreshOleLinks ([bool]$info.RefreshForDwg) `
+      -PrepareOnly
+    $parallelJobs.Add([pscustomobject]@{
+      Key        = $key
+      DwgPath    = $fp
+      LispFile   = $prep.LispFile
+      ScriptFile = $prep.ScriptFile
+    })
+  }
+
+  if ($parallelJobs.Count -gt 0) {
+    Write-Host "PROGRESS: Plotting $($parallelJobs.Count) drawing(s) in parallel (up to 4 workers)..."
+    $parallelResultsByKey = Invoke-CorePlotBatchParallel -PlotJobs @($parallelJobs | ForEach-Object { $_ }) -MaxConcurrency 4
+  }
+}
+
+# --- Collect Results & Handle Single-File / Fallback Runs (Preserving Exact Sheet Order) ---
 foreach ($dwgPath in $files) {
   $i++
   $dwgItem = Get-Item -LiteralPath $dwgPath
   $dwgNameWithoutExt = $dwgItem.BaseName
-  Write-Host "PROGRESS: Plotting $i of $($files.Count): $($dwgItem.Name)"
+  $parallelKey = "dwg_$($i - 1)"
+
+  if ($useParallelPlotting -and $precheckFailedDwgs.Contains($dwgPath)) {
+    continue
+  }
+
+  if (-not $useParallelPlotting) {
+    Write-Host "PROGRESS: Plotting $i of $($files.Count): $($dwgItem.Name)"
+  }
 
   "===== $(Get-Date -f 'yyyy-MM-dd HH:mm:ss') Start Plotting: $($dwgItem.Name) =====" | Out-File -LiteralPath $logFile -Append
 
-  $existingPerDwgPdfs = @(Get-ChildItem -LiteralPath $batchOutputDir -Filter "$($dwgNameWithoutExt)-*.pdf" -ErrorAction SilentlyContinue)
+  $dwgPdfSearchDir = if ($useParallelPlotting -and $parallelOutDirByKey.ContainsKey($parallelKey)) {
+    $parallelOutDirByKey[$parallelKey]
+  }
+  else {
+    $batchOutputDir
+  }
+
+  $existingPerDwgPdfs = if ($useParallelPlotting) {
+    @()
+  }
+  else {
+    @(Get-ChildItem -LiteralPath $batchOutputDir -Filter "$($dwgNameWithoutExt)-*.pdf" -ErrorAction SilentlyContinue)
+  }
   $existingPerDwgPdfSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
   foreach ($existingPdf in $existingPerDwgPdfs) {
     [void]$existingPerDwgPdfSet.Add($existingPdf.FullName)
@@ -1351,7 +1687,16 @@ foreach ($dwgPath in $files) {
   $refreshOleLinksForDwg = $RefreshExcelOleLinks
   $excelLinkFreshness = $null
   $oleRefreshSkipReason = ""
-  if ($RefreshExcelOleLinks) {
+  if ($useParallelPlotting -and $precheckOleInfoByDwg.ContainsKey($dwgPath.ToLowerInvariant())) {
+    $info = $precheckOleInfoByDwg[$dwgPath.ToLowerInvariant()]
+    $refreshOleLinksForDwg = [bool]$info.RefreshForDwg
+    $excelLinkFreshness = $info.Freshness
+    $oleRefreshSkipReason = $info.SkipReason
+    if ($excelLinkFreshness) {
+      "EXCEL_LINK_CHECK: $($excelLinkFreshness.Decision) - $($excelLinkFreshness.Reason)" | Out-File -LiteralPath $logFile -Append
+    }
+  }
+  elseif ($RefreshExcelOleLinks) {
     $excelLinkFreshness = Get-ExcelLinkFreshness -DwgPath $dwgPath
     "EXCEL_LINK_CHECK: $($excelLinkFreshness.Decision) - $($excelLinkFreshness.Reason)" | Out-File -LiteralPath $logFile -Append
     if ($excelLinkFreshness.Decision -eq "skip") {
@@ -1360,14 +1705,22 @@ foreach ($dwgPath in $files) {
     }
   }
 
-  $plotAttempt = Invoke-CorePlotAttempt `
-    -DwgPath $dwgPath `
-    -DwgNameWithoutExt $dwgNameWithoutExt `
-    -OutputDirectory $batchOutputDir `
-    -PaperSize $selectedPaperSize `
-    -LogFile $logFile `
-    -OleRefreshAlreadyAttempted $false `
-    -RefreshOleLinks $refreshOleLinksForDwg
+  if ($useParallelPlotting -and $parallelResultsByKey.ContainsKey($parallelKey)) {
+    $plotAttempt = $parallelResultsByKey[$parallelKey]
+    if ($plotAttempt.Output.Count -gt 0) {
+      $plotAttempt.Output | Out-File -LiteralPath $logFile -Append
+    }
+  }
+  else {
+    $plotAttempt = Invoke-CorePlotAttempt `
+      -DwgPath $dwgPath `
+      -DwgNameWithoutExt $dwgNameWithoutExt `
+      -OutputDirectory $dwgPdfSearchDir `
+      -PaperSize $selectedPaperSize `
+      -LogFile $logFile `
+      -OleRefreshAlreadyAttempted $false `
+      -RefreshOleLinks $refreshOleLinksForDwg
+  }
   $plotOutput = @($plotAttempt.Output)
   $code = $plotAttempt.ExitCode
 
@@ -1410,7 +1763,7 @@ foreach ($dwgPath in $files) {
     $plotAttempt = Invoke-CorePlotAttempt `
       -DwgPath $dwgPath `
       -DwgNameWithoutExt $dwgNameWithoutExt `
-      -OutputDirectory $batchOutputDir `
+      -OutputDirectory $dwgPdfSearchDir `
       -PaperSize $selectedPaperSize `
       -LogFile $logFile `
       -OleRefreshAlreadyAttempted $true
@@ -1472,7 +1825,7 @@ foreach ($dwgPath in $files) {
     Write-Host "PROGRESS: Linked Excel OLE content detected in $($dwgItem.Name), but automatic refresh is disabled."
   }
 
-  $currentPerDwgPdfs = @(Get-ChildItem -LiteralPath $batchOutputDir -Filter "$($dwgNameWithoutExt)-*.pdf" -ErrorAction SilentlyContinue | Sort-Object FullName)
+  $currentPerDwgPdfs = @(Get-ChildItem -LiteralPath $dwgPdfSearchDir -Filter "$($dwgNameWithoutExt)-*.pdf" -ErrorAction SilentlyContinue | Sort-Object FullName)
   $newPerDwgPdfs = @($currentPerDwgPdfs | Where-Object { -not $existingPerDwgPdfSet.Contains($_.FullName) })
   $newPerDwgPdfCount = $newPerDwgPdfs.Count
 
@@ -1531,8 +1884,20 @@ foreach ($dwgPath in $files) {
         -OutputLines $normalizedOutputLines `
         -DwgNameWithoutExt $dwgNameWithoutExt `
         -Marker $layoutOrderMarker)
+      if ($useParallelPlotting -and $dwgPdfSearchDir -ne $batchOutputDir) {
+        $movedPaths = @()
+        foreach ($srcPdf in $pdfPaths) {
+          $destPdf = Join-Path $batchOutputDir ([IO.Path]::GetFileName($srcPdf))
+          Move-Item -LiteralPath $srcPdf -Destination $destPdf -Force
+          $movedPaths += $destPdf
+        }
+        $pdfPaths = $movedPaths
+      }
       $allGeneratedPdfs.AddRange($pdfPaths)
     }
+  }
+  if ($useParallelPlotting -and $dwgPdfSearchDir -ne $batchOutputDir -and (Test-Path -LiteralPath $dwgPdfSearchDir -PathType Container)) {
+    Remove-Item -LiteralPath $dwgPdfSearchDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   "===== $(Get-Date -f 'yyyy-MM-dd HH:mm:ss') Done: $($dwgItem.Name) =====" | Out-File -LiteralPath $logFile -Append
 }

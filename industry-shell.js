@@ -157,7 +157,7 @@ function installPagesIndustryLayer() {
 const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
   toolCleanXrefs: "Brings in the architect's newest backgrounds and cleans out the old XREFs.",
   toolRepairXrefPaths: "Finds broken XREF paths across the project's drawings and fixes them.",
-  toolManageLayers: "Freezes stamps, deltas or other layers across the set before you issue it.",
+  toolManageLayers: "Repairs XREF paths and freezes, thaws, or deletes layers (and their objects) across your discipline DWGs.",
   toolPublishDwgs: "Plots each drawing's layouts and combines them into one PDF set.",
   toolCleanDrawings: "Makes clean CAD copies with a checked titleblock, ready to send out.",
   toolCreateNarrativeTemplate: "Starts a Narrative of Changes document from the template.",

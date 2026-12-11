@@ -2706,7 +2706,7 @@ const WORKROOM_PHASE_CHECKLIST_MAP = {
   post_permit: null,
 };
 const WORKROOM_PHASE_TOOL_MAP = {
-  pre_design: ["toolRepairXrefPaths", "toolCleanXrefs"],
+  pre_design: ["toolManageLayers", "toolCleanXrefs"],
   design: ["toolLightingSchedule", "toolPanelScheduleManager", "toolPanelScheduleStudio", "toolCircuitBreaker"],
   preflight: ["toolManageLayers", "toolPublishDwgs"],
   post_permit: ["toolCreateNarrativeTemplate", "toolCreatePlanCheckTemplate"],
@@ -4119,22 +4119,12 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolManageLayers",
-    label: "Freeze / Thaw",
-    menuLabel: "Freeze / Thaw",
+    label: "XREFs & Layers",
+    menuLabel: "XREFs & Layers",
     launchType: "user-selects-files",
     category: "general",
     iconSvg:
-      '<line x1="2" x2="22" y1="12" y2="12"></line><line x1="12" x2="12" y1="2" y2="22"></line><path d="m20 16-4-4 4-4"></path><path d="m4 8 4 4-4 4"></path><path d="m16 4-4 4-4-4"></path><path d="m8 20 4-4 4 4"></path>',
-    isReady: true,
-  },
-  {
-    id: "toolRepairXrefPaths",
-    label: "XREF",
-    menuLabel: "XREF",
-    launchType: "user-selects-files",
-    category: "general",
-    iconSvg:
-      '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.1 1.1"></path><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.1-1.1"></path><path d="M12 8v8"></path><path d="m9.5 13.5 2.5 2.5 2.5-2.5"></path>',
+      '<polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 12 12 17 22 12"></polyline><polyline points="2 17 12 22 22 17"></polyline>',
     isReady: true,
   },
   {
@@ -4249,9 +4239,12 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
 ]);
 
 function getSharedToolLaunchEntry(toolId) {
+  const normalizedId = String(toolId || "").trim();
+  const aliasedId =
+    normalizedId === "toolRepairXrefPaths" ? "toolManageLayers" : normalizedId;
   return (
     SHARED_TOOL_LAUNCH_REGISTRY.find(
-      (entry) => String(entry?.id || "").trim() === String(toolId || "").trim()
+      (entry) => String(entry?.id || "").trim() === aliasedId
     ) || null
   );
 }
@@ -13733,10 +13726,10 @@ function deriveToolActivityProgress(toolId, message, currentProgress = 5) {
       normalizedToolId
     )
   ) {
-    if (/Waiting for layer selection|Waiting for XREF path selections|Waiting for user input/i.test(text)) {
+    if (/Waiting for layer selection|Waiting for XREF path selections|Waiting for XREFs & Layers selections|Waiting for user input/i.test(text)) {
       return 15;
     }
-    if (/Reading extracted data|Scanning \d+ of \d+|Using \d+ (?:selected )?DWG|ZIP source selected|Found \d+ DWG/i.test(text)) {
+    if (/Reading extracted data|Fast-scanning|Scanning \d+ of \d+|Using \d+ (?:selected )?DWG|ZIP source selected|Found \d+ DWG/i.test(text)) {
       return 20;
     }
     if (/Successfully processed|Processing \d+ file\(s\)/i.test(text)) return 92;
@@ -14719,6 +14712,7 @@ const DEFAULT_MANAGE_LAYERS_OPTIONS = {
   scanAllLayers: true,
   freezePatterns: [],
   thawPatterns: [],
+  deletePatterns: [],
 };
 const DEFAULT_WORKFLOW_CAD_DEFAULTS = {
   manageLayersDwgSource: "electricalTopLevel",
@@ -16674,6 +16668,7 @@ function syncManageLayersOptionsInputs() {
   );
   const freezeText = formatLayerPatternsForInput(manageOptions.freezePatterns);
   const thawText = formatLayerPatternsForInput(manageOptions.thawPatterns);
+  const deleteText = formatLayerPatternsForInput(manageOptions.deletePatterns);
   ["manageLayers_modal_freezePatterns", "settings_manageLayers_freezePatterns"].forEach((id) => {
     const el = document.getElementById(id);
     if (el && document.activeElement !== el) el.value = freezeText;
@@ -16681,6 +16676,10 @@ function syncManageLayersOptionsInputs() {
   ["manageLayers_modal_thawPatterns", "settings_manageLayers_thawPatterns"].forEach((id) => {
     const el = document.getElementById(id);
     if (el && document.activeElement !== el) el.value = thawText;
+  });
+  ["manageLayers_modal_deletePatterns", "settings_manageLayers_deletePatterns"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = deleteText;
   });
 }
 
@@ -41934,7 +41933,7 @@ function initEventListeners() {
         toast(error?.message || "Could not select DWG files.");
         return;
       }
-      console.debug("CAD launch context (manage layers):", launchContext);
+      console.debug("CAD launch context (XREFs & Layers):", launchContext);
       const activityId = beginActivity({
         toolId: "toolManageLayers",
         message: "Initializing...",
@@ -41945,28 +41944,28 @@ function initEventListeners() {
       if (!(await waitForToolTurn(activityId, "toolManageLayers", launchContext))) return;
       try {
         const result = launchContext
-          ? await window.pywebview.api.run_manage_layers_script(
+          ? await window.pywebview.api.run_manage_xrefs_and_layers_script(
               launchContext,
               activityId
             )
-          : await window.pywebview.api.run_manage_layers_script(null, activityId);
+          : await window.pywebview.api.run_manage_xrefs_and_layers_script(null, activityId);
         if (result?.status === "error") {
           failActivity(activityId, {
-            message: result.message || "Failed to start Freeze/Thaw Layers.",
+            message: result.message || "Failed to start XREFs & Layers.",
           });
         } else if (result?.status === "cancelled") {
           acceptActivity(activityId);
         }
       } catch (error) {
         failActivity(activityId, {
-          message: error?.message || "Failed to start Freeze/Thaw Layers.",
+          message: error?.message || "Failed to start XREFs & Layers.",
         });
       }
     });
 
   document
     .getElementById("toolRepairXrefPaths")
-    .addEventListener("click", async () => {
+    ?.addEventListener("click", async () => {
       let launchContext = resolveCadLaunchContextForTool();
       if (!(await ensureAutocadPathLoaded())) {
         await showAutocadSelectModal();
@@ -43415,8 +43414,10 @@ function initEventListeners() {
   };
   bindManageLayersPatternInput("manageLayers_modal_freezePatterns", "freezePatterns");
   bindManageLayersPatternInput("manageLayers_modal_thawPatterns", "thawPatterns");
+  bindManageLayersPatternInput("manageLayers_modal_deletePatterns", "deletePatterns");
   bindManageLayersPatternInput("settings_manageLayers_freezePatterns", "freezePatterns");
   bindManageLayersPatternInput("settings_manageLayers_thawPatterns", "thawPatterns");
+  bindManageLayersPatternInput("settings_manageLayers_deletePatterns", "deletePatterns");
 
   ["settings_workroomAutoSelectCadFiles"]
     .map((id) => document.getElementById(id))

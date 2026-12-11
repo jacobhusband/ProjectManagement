@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +123,59 @@ class LocalAgentCommandAndDetectionTests(unittest.TestCase):
             self.assertEqual(["exec", *las.CODEX_LOCKDOWN_ARGS], cmd[1:1 + 1 + len(las.CODEX_LOCKDOWN_ARGS)])
             self.assertIn("computer_use", cmd)
             self.assertIn("mcp_servers.node_repl.enabled=false", cmd)
+
+    def test_output_writes_are_scoped_on_new_and_resumed_runs(self):
+        ws = Path(self.tmp_dir) / "chat workspace"
+        output_dir = ws / "outputs"
+        output_dir.mkdir(parents=True)
+        last_message = str(ws / "last.txt")
+        project = self.tmp_dir
+        claude = las.DetectedLocalAgent(las.AGENT_CLAUDE, "Claude Code", "claude.exe", True)
+        codex = las.DetectedLocalAgent(las.AGENT_CODEX, "Codex CLI", "codex.exe", True)
+        antigravity = las.DetectedLocalAgent(las.AGENT_ANTIGRAVITY, "Antigravity", "agy.exe", True)
+
+        for resume in (False, True):
+            args, _ = las.LocalAgentService.build_command(
+                claude, str(ws), last_message, continue_session=resume,
+                extra_readable_dirs=[project], output_dir=str(output_dir),
+            )
+            self.assertEqual("Read,Glob,Grep,Edit,Write", args[args.index("--tools") + 1])
+            settings = json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8"))
+            self.assertEqual(["Edit(/outputs/**)"], settings["permissions"]["allow"])
+            self.assertEqual("default", args[args.index("--permission-mode") + 1])
+
+            read_only, _ = las.LocalAgentService.build_command(
+                codex, str(ws), last_message, continue_session=resume, output_dir=str(output_dir),
+            )
+            self.assertEqual("read-only", read_only[read_only.index("--sandbox") + 1])
+
+            args, _ = las.LocalAgentService.build_command(
+                antigravity, str(ws), last_message, continue_session=resume,
+                extra_readable_dirs=[project], output_dir=str(output_dir),
+            )
+            settings = json.loads(Path(args[args.index("--settings") + 1]).read_text(encoding="utf-8"))
+            self.assertEqual(["read_file(*)", f"write_file({output_dir.as_posix()})"], settings["permissions"]["allow"])
+            self.assertIn("command(*)", settings["permissions"]["deny"])
+            self.assertNotIn(project, args)
+
+    def test_app_saves_only_valid_text_outputs(self):
+        folder = Path(self.tmp_dir).resolve() / "outputs"
+        folder.mkdir()
+        files = [
+            {"name": "draft.md", "content": "Test text"},
+            {"name": "../outside.md", "content": "Do not write"},
+            {"name": "COM1.txt", "content": "Do not write"},
+            {"name": "tool.cmd", "content": "Do not write"},
+        ]
+        raw = f"```json\n{json.dumps({'outputFiles': files})}\n```"
+        extracted = las.extract_agent_actions_from_text(raw)
+        self.assertEqual("", las.format_clean_assistant_response(raw, extracted))
+        result = las._save_text_outputs(str(folder), extracted["outputFiles"])
+        self.assertIn("Saved [draft.md]", result)
+        self.assertIn("Could not save 3", result)
+        self.assertEqual(["draft.md"], [p.name for p in folder.iterdir()])
+        self.assertFalse((folder.parent / "outside.md").exists())
+        self.assertEqual("Test text", (folder / "draft.md").read_text(encoding="utf-8"))
 
     def test_auth_error_detection_and_login_commands(self):
         res = las.evaluate_headless_run_result(
@@ -682,6 +736,81 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertTrue((Path(info["workspaceDir"]) / "TODAY_WORK_AND_EMAILS.json").is_file())
         prompt = svc.build_prompt("Fill out my timesheet", info, is_resuming=False)
         self.assertIn("TODAY_WORK_AND_EMAILS.json", prompt)
+
+    def test_conversation_continues_across_source_changes_scope_changes_and_service_restart(self):
+        service = las.LocalAgentService(self.app_dir)
+        agent = las.DetectedLocalAgent(las.AGENT_CODEX, "Codex CLI", sys.executable, True)
+        session_id = "chat_timesheet"
+        history = [
+            {"role": "user", "text": "Draft my timesheet for this week."},
+            {"role": "assistant", "text": "I found two hours for the selected project."},
+        ]
+        ok = {"succeeded": True, "outputText": "Done", "errorMessage": "", "isAuthError": False}
+        failed = {**ok, "succeeded": False, "errorMessage": "Session expired"}
+
+        def run_inline(*, target, args, **kwargs):
+            return SimpleNamespace(start=lambda: target(*args))
+
+        def run(svc, sources, focus="250421", cli_results=(ok,)):
+            with patch.object(las.threading, "Thread", side_effect=run_inline), patch.object(
+                svc, "detect_agent", return_value=agent
+            ), patch.object(svc, "_execute_cli_once", side_effect=cli_results) as execute:
+                result = svc.start_run(
+                    agent.kind, "Can you do it for this scope?", session_id=session_id,
+                    focus_project_id=focus, context_sources=sources, conversation_history=history,
+                )
+                self.assertEqual("started", result["status"], result)
+                self.assertEqual("completed", svc.poll_run(result["runId"])["status"])
+                return [call.args[2:] for call in execute.call_args_list]
+
+        prompt, _, resumed = run(service, ["folder", "timesheets"])[0]
+        self.assertFalse(resumed)
+        self.assertIn(history[0]["text"], prompt)
+
+        attempts = run(service, ["folder", "timesheets"], cli_results=(failed, ok))
+        self.assertEqual([True, False], [attempt[2] for attempt in attempts])
+        self.assertNotIn(history[0]["text"], attempts[0][0])
+        self.assertIn(history[0]["text"], attempts[1][0])
+
+        prompt, info, resumed = run(service, ["timesheets"])[0]
+        self.assertFalse(resumed)
+        self.assertIn(history[1]["text"], prompt)
+        self.assertEqual([], info["extraReadableDirs"])
+
+        prompt, info, resumed = run(service, ["timesheets"], focus="")[0]
+        self.assertFalse(resumed)
+        self.assertEqual("all", info["scope"])
+        self.assertIn(history[0]["text"], prompt)
+
+        prompt, info, resumed = run(service, ["timesheets"])[0]
+        self.assertFalse(resumed)
+        self.assertEqual("project", info["scope"])
+        self.assertIn(history[1]["text"], prompt)
+
+        service.history.save_session({"id": session_id, "messages": history})
+        restarted = las.LocalAgentService(self.app_dir)
+        history = restarted.history.load_session(session_id)["messages"]
+        prompt, _, resumed = run(restarted, ["timesheets"])[0]
+        self.assertFalse(resumed)
+        self.assertIn(history[0]["text"], prompt)
+        self.assertIn(history[1]["text"], prompt)
+        self.assertTrue(prompt.endswith("### Engineer Message\nCan you do it for this scope?"))
+
+    def test_recent_prompt_history_excludes_ui_errors_and_raw_actions_and_limits_long_transcripts(self):
+        history = [{"role": "user", "text": "old " * 6000}] * 6 + [
+            {"role": "system", "text": "Project switched"},
+            {"role": "assistant", "text": "Connection error", "isError": True},
+            {"role": "user", "text": "Draft my timesheet"},
+            {"role": "assistant", "text": 'Two hours.\n```json\n{"timesheetEntries": []}\n```'},
+        ]
+        lines = las._format_chat_history(history)
+        self.assertLessEqual(len("\n".join(lines)), las.MAX_CHAT_HISTORY_PROMPT_CHARS)
+        self.assertEqual([
+            {"role": "user", "text": "Draft my timesheet"},
+            {"role": "assistant", "text": "Two hours."},
+        ], [json.loads(line) for line in lines[-2:]])
+        self.assertNotIn("Project switched", "\n".join(lines))
+        self.assertNotIn("Connection error", "\n".join(lines))
 
     def test_history_store_roundtrip_and_image_save(self):
         store = las.AgentChatHistoryStore(self.app_dir)

@@ -18,7 +18,7 @@ class DeliverableToolDropdownUiTests(unittest.TestCase):
             'id: "toolPublishDwgs"',
             'menuLabel: "Publish"',
             'id: "toolManageLayers"',
-            'menuLabel: "Freeze / Thaw"',
+            'menuLabel: "XREFs & Layers"',
             'id: "toolCleanXrefs"',
             'menuLabel: "New Backgrounds"',
             'id: "toolCreateNarrativeTemplate"',

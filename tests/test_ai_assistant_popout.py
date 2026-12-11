@@ -4,9 +4,11 @@ pywebview is replaced by fakes, so no real window opens.
 """
 
 import json
+import sys
 import threading
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import main as main_module
 from main import Api
@@ -102,6 +104,37 @@ class AiAssistantPopoutBridgeTests(unittest.TestCase):
         kwargs = self.created[0].kwargs
         self.assertEqual((kwargs["width"], kwargs["height"]), (560, 820))
         self.assertIsNone(kwargs["x"])
+
+    def test_dictation_only_launches_from_the_foreground_assistant_window(self):
+        self.api.ai_assistant_popout_open(self.snapshot("pop out"))
+        popout = self.created[0]
+        for handle, window in enumerate((self.main_window, popout), start=1):
+            window.native = SimpleNamespace(
+                Handle=SimpleNamespace(ToInt64=Mock(return_value=handle)),
+                InvokeRequired=True,
+                Invoke=Mock(side_effect=lambda action: action()),
+            )
+        foreground = Mock(return_value=1)
+        key_state = Mock(return_value=0)
+        modules = {
+            "System": SimpleNamespace(Action=lambda action: action),
+            "win32api": SimpleNamespace(GetAsyncKeyState=key_state),
+            "win32gui": SimpleNamespace(GetForegroundWindow=foreground),
+            "win32con": SimpleNamespace(VK_SHIFT=16, VK_CONTROL=17, VK_MENU=18, VK_LWIN=91, VK_RWIN=92),
+        }
+        with patch.dict(sys.modules, modules), patch.object(sys, "platform", "win32"), \
+                patch.object(main_module, "_send_windows_voice_typing_shortcut", return_value=True) as send:
+            self.assertEqual(self.api.ai_assistant_start_dictation()["status"], "ok")
+            self.assertEqual(self.api.ai_assistant_start_dictation(True)["status"], "error")
+            send.assert_called_once()
+            foreground.return_value = 2
+            self.assertEqual(self.api.ai_assistant_start_dictation(True)["status"], "ok")
+            self.assertEqual(send.call_count, 2)
+            key_state.return_value = -32768
+            self.assertEqual(self.api.ai_assistant_start_dictation(True)["status"], "error")
+            self.assertEqual(send.call_count, 2)
+        self.main_window.native.Invoke.assert_called_once()
+        self.assertEqual(popout.native.Invoke.call_count, 3)
 
     def test_native_close_returns_latest_synced_chats_without_opening_panel(self):
         self.api.ai_assistant_popout_open(self.snapshot("handed"))

@@ -4,7 +4,8 @@
   [string]$FilesListPath = "",
   [string]$DefaultDirectory = "",
   [string]$FreezePatterns = "",
-  [string]$ThawPatterns = ""
+  [string]$ThawPatterns = "",
+  [string]$DeletePatterns = ""
 )
 
 function ConvertTo-PatternArray {
@@ -17,9 +18,19 @@ function ConvertTo-PatternArray {
   )
 }
 
+function Test-IsProtectedDeleteLayer {
+  param([string]$LayerName)
+  if ([string]::IsNullOrWhiteSpace($LayerName)) { return $true }
+  $trimmed = $LayerName.Trim()
+  if ($trimmed -ieq "0" -or $trimmed -ieq "Defpoints") { return $true }
+  if ($trimmed.Contains('|')) { return $true }
+  return $false
+}
+
 $freezePatternList = ConvertTo-PatternArray $FreezePatterns
 $thawPatternList = ConvertTo-PatternArray $ThawPatterns
-$usePatternMode = ($freezePatternList.Count -gt 0 -or $thawPatternList.Count -gt 0)
+$deletePatternList = ConvertTo-PatternArray $DeletePatterns
+$usePatternMode = ($freezePatternList.Count -gt 0 -or $thawPatternList.Count -gt 0 -or $deletePatternList.Count -gt 0)
 
 function Convert-ToBool {
   param(
@@ -100,6 +111,9 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   }
   if ($PSBoundParameters.ContainsKey('ThawPatterns') -and -not [string]::IsNullOrWhiteSpace($ThawPatterns)) {
     $argsList += @("-ThawPatterns", $ThawPatterns)
+  }
+  if ($PSBoundParameters.ContainsKey('DeletePatterns') -and -not [string]::IsNullOrWhiteSpace($DeletePatterns)) {
+    $argsList += @("-DeletePatterns", $DeletePatterns)
   }
   $child = Start-Process -FilePath $ps -ArgumentList $argsList -Wait -PassThru
   exit $child.ExitCode
@@ -394,12 +408,14 @@ function Test-ManageLayersAttempt {
   param(
     [object[]]$Rows,
     [string[]]$FreezeLayers = @(),
-    [string[]]$ThawLayers = @()
+    [string[]]$ThawLayers = @(),
+    [string[]]$DeleteLayers = @()
   )
 
   $rows = @($Rows)
   $freezeLayers = @($FreezeLayers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
   $thawLayers = @($ThawLayers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+  $deleteLayers = @($DeleteLayers | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 
   if ($rows.Count -eq 0) {
     return @{
@@ -433,6 +449,19 @@ function Test-ManageLayersAttempt {
   $missing = New-Object 'System.Collections.Generic.List[string]'
   $mismatched = New-Object 'System.Collections.Generic.List[string]'
 
+  foreach ($layerName in $deleteLayers) {
+    $matches = @($rows | Where-Object { $_.OpType -eq "DELETE" -and $_.Layer -eq $layerName })
+    if ($matches.Count -eq 0) {
+      $missing.Add("DELETE:$layerName")
+      continue
+    }
+
+    $row = $matches[-1]
+    if ($row.Exists -eq "T" -and -not $row.Action.StartsWith("SKIP_PROTECTED") -and $row.ResultFrozen -ne "T") {
+      $mismatched.Add("DELETE:$layerName->$($row.Action)")
+    }
+  }
+
   foreach ($layerName in $freezeLayers) {
     $matches = @($rows | Where-Object { $_.OpType -eq "FREEZE" -and $_.Layer -eq $layerName })
     if ($matches.Count -eq 0) {
@@ -441,7 +470,7 @@ function Test-ManageLayersAttempt {
     }
 
     $row = $matches[-1]
-    if ($row.Exists -eq "T" -and $row.ResultFrozen -ne "T") {
+    if ($row.Exists -eq "T" -and $row.Action -ne "CONFLICT_DELETE_WINS" -and $row.ResultFrozen -ne "T") {
       $mismatched.Add("FREEZE:$layerName->$($row.ResultFrozen)")
     }
   }
@@ -454,7 +483,7 @@ function Test-ManageLayersAttempt {
     }
 
     $row = $matches[-1]
-    if ($row.Exists -eq "T" -and $row.ResultFrozen -ne "F") {
+    if ($row.Exists -eq "T" -and $row.Action -notin @("CONFLICT_DELETE_WINS", "CONFLICT_FREEZE_WINS") -and $row.ResultFrozen -ne "F") {
       $mismatched.Add("THAW:$layerName->$($row.ResultFrozen)")
     }
   }
@@ -659,12 +688,101 @@ else {
 }
 $allLayers = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
+function Resolve-FastLayersWorkerDll {
+  param([string]$AcadCorePath)
+  $tfm = "net8.0-windows"
+  try {
+    $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($AcadCorePath)
+    if ($ver -and $ver.FileMajorPart -gt 0) {
+      $tfm = if ($ver.FileMajorPart -ge 25) { "net8.0-windows" } else { "net48" }
+    }
+    elseif ($AcadCorePath -match 'AutoCAD\s+(20\d{2})') {
+      $tfm = if ([int]$Matches[1] -ge 2025) { "net8.0-windows" } else { "net48" }
+    }
+  }
+  catch {}
+  $candidate = Join-Path $PSScriptRoot ("XrefsAndLayersWorker-bin\$tfm\XrefsAndLayersWorker.dll")
+  if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  return ""
+}
+
+function Invoke-AcadCoreBatch {
+  param(
+    [Parameter(Mandatory = $true)][string]$ScriptPath,
+    [Parameter(Mandatory = $true)][string]$OutLog,
+    [Parameter(Mandatory = $true)][string]$ErrLog,
+    [int]$TimeoutSeconds = 180
+  )
+
+  $p = Start-Process -FilePath $acadCore `
+    -ArgumentList "/s `"$ScriptPath`"" `
+    -PassThru -NoNewWindow `
+    -RedirectStandardOutput $OutLog `
+    -RedirectStandardError  $ErrLog
+
+  if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+    Stop-ProcessTree -Pid $p.Id
+    return @{ TimedOut = $true; ExitCode = $null; Pid = $p.Id }
+  }
+  $null = $p.WaitForExit()
+  try { $p.Refresh() } catch {}
+  $exitCode = $null
+  try { if ($p.HasExited) { $exitCode = $p.ExitCode } } catch {}
+  return @{ TimedOut = $false; ExitCode = $exitCode; Pid = $p.Id }
+}
+
+$fastWorkerDllSource = Resolve-FastLayersWorkerDll -AcadCorePath $acadCore
+$stagedFastWorkerDll = ""
+if ($fastWorkerDllSource) {
+  $stagedFastWorkerDll = Join-Path $ToolDir ("XrefsAndLayersWorker-" + [guid]::NewGuid().ToString("N") + ".dll")
+  Copy-Item -LiteralPath $fastWorkerDllSource -Destination $stagedFastWorkerDll -Force
+}
+
 $filesToScan = if ($ScanAllLayers) { $files } else { @($files[0]) }
 if ($filesToScan.Count -eq 0) {
   Write-Warning "No files selected."
   exit
 }
 
+$usedFastScan = $false
+if ($stagedFastWorkerDll -and (Test-Path -LiteralPath $stagedFastWorkerDll -PathType Leaf)) {
+  $fastScanList = Join-Path $ToolDir "fast_layers_scan_list.txt"
+  $fastScanOut = Join-Path $ToolDir "fast_layers_scan_out.tsv"
+  $fastScanScr = Join-Path $ToolDir "fast_layers_scan.scr"
+  $fastScanOutLog = Join-Path $ToolDir "fast_layers_scan.out.txt"
+  $fastScanErrLog = Join-Path $ToolDir "fast_layers_scan.err.txt"
+  Remove-Item "$fastScanOut","$fastScanOut.ready" -ErrorAction SilentlyContinue
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllLines($fastScanList, [string[]]$filesToScan, $utf8NoBom)
+  $dllEsc = $stagedFastWorkerDll -replace '\\', '/'
+  $fastScanScrLines = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+    "ACIESXLSFASTSCAN",
+    "_.QUIT", "_Y"
+  )
+  Set-Content -LiteralPath $fastScanScr -Value ($fastScanScrLines -join "`r`n") -Encoding ASCII
+  $env:ACIES_XLS_SCAN_LIST = $fastScanList
+  $env:ACIES_XLS_SCAN_OUT = $fastScanOut
+  $env:ACIES_XLS_SCAN_ALL_LAYERS = if ($ScanAllLayers) { "1" } else { "0" }
+  $fastScanTimeout = [Math]::Max($ProcessTimeoutSeconds, 60 + 15 * $filesToScan.Count)
+  $fr = Invoke-AcadCoreBatch -ScriptPath $fastScanScr -OutLog $fastScanOutLog -ErrLog $fastScanErrLog -TimeoutSeconds $fastScanTimeout
+  Remove-Item Env:\ACIES_XLS_SCAN_LIST,Env:\ACIES_XLS_SCAN_OUT,Env:\ACIES_XLS_SCAN_ALL_LAYERS -ErrorAction SilentlyContinue
+
+  if (-not $fr.TimedOut -and (Test-Path -LiteralPath "$fastScanOut.ready" -PathType Leaf) -and (Test-Path -LiteralPath $fastScanOut -PathType Leaf)) {
+    $hasFail = $false
+    foreach ($line in @(Get-Content -LiteralPath $fastScanOut -Encoding UTF8)) {
+      if ($line.StartsWith("FAIL`t")) { $hasFail = $true }
+      elseif ($line.StartsWith("LAYER`t")) {
+        $layName = $line.Substring(6).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($layName)) { [void]$allLayers.Add($layName) }
+      }
+    }
+    if (-not $hasFail -and $allLayers.Count -gt 0) {
+      $usedFastScan = $true
+    }
+  }
+}
+
+if (-not $usedFastScan) {
 $filesToScan | ForEach-Object { ($_ -replace '\\', '/') } |
   Set-Content -Path $scanListFile -Encoding Default
 
@@ -730,6 +848,7 @@ foreach ($line in $rawLayers) {
   if ($line.Trim().StartsWith("###DWG:", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
   [void]$allLayers.Add($line.Trim())
 }
+}
 
 if ($allLayers.Count -eq 0) {
   Write-AcadOutputTail -Label "layer scan" -Paths @($outLog, $errLog) -Count 20
@@ -740,14 +859,26 @@ if ($allLayers.Count -eq 0) {
   exit 1
 }
 
-# ---------------- 5) DETERMINE LAYERS TO FREEZE / THAW ----------------
+# ---------------- 5) DETERMINE LAYERS TO FREEZE / THAW / DELETE ----------------
 $allSorted = @($allLayers | Sort-Object)
 $layersToFreezeSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $layersToThawSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$layersToDeleteSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
 if ($usePatternMode) {
-  Write-Host "PROGRESS: Pattern mode enabled. FreezePatterns=[$($freezePatternList -join ', ')] ThawPatterns=[$($thawPatternList -join ', ')]."
+  Write-Host "PROGRESS: Pattern mode enabled. DeletePatterns=[$($deletePatternList -join ', ')] FreezePatterns=[$($freezePatternList -join ', ')] ThawPatterns=[$($thawPatternList -join ', ')]."
   foreach ($layer in $allSorted) {
+    $matchedDelete = $false
+    if (-not (Test-IsProtectedDeleteLayer $layer)) {
+      foreach ($pat in $deletePatternList) {
+        if ($layer -like $pat) {
+          [void]$layersToDeleteSet.Add($layer)
+          $matchedDelete = $true
+          break
+        }
+      }
+    }
+    if ($matchedDelete) { continue }
     $matchedFreeze = $false
     foreach ($pat in $freezePatternList) {
       if ($layer -like $pat) {
@@ -764,7 +895,7 @@ if ($usePatternMode) {
       }
     }
   }
-  Write-Host "PROGRESS: Pattern match -> $($layersToFreezeSet.Count) to freeze, $($layersToThawSet.Count) to thaw."
+  Write-Host "PROGRESS: Pattern match -> $($layersToDeleteSet.Count) to delete, $($layersToFreezeSet.Count) to freeze, $($layersToThawSet.Count) to thaw."
 }
 else {
 $form = New-Object System.Windows.Forms.Form
@@ -1157,8 +1288,9 @@ if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit }
 
 $layersToFreeze = @($layersToFreezeSet | Sort-Object)
 $layersToThaw = @($layersToThawSet | Sort-Object)
-if ($layersToFreeze.Count -eq 0 -and $layersToThaw.Count -eq 0) {
-  Write-Host "No layers were queued for freeze or thaw. Exiting."
+$layersToDelete = @($layersToDeleteSet | Sort-Object)
+if ($layersToFreeze.Count -eq 0 -and $layersToThaw.Count -eq 0 -and $layersToDelete.Count -eq 0) {
+  Write-Host "No layers were queued for freeze, thaw, or delete. Exiting."
   exit
 }
 
@@ -1195,6 +1327,7 @@ function ConvertTo-LispListItems {
 
 $lispFreezeList = ConvertTo-LispListItems $layersToFreeze
 $lispThawList = ConvertTo-LispListItems $layersToThaw
+$lispDeleteList = ConvertTo-LispListItems $layersToDelete
 
 $updateLspContent = @"
 (defun _t (b) (if b "T" "F"))
@@ -1263,7 +1396,116 @@ $updateLspContent = @"
   )
 )
 
-(defun _freeze-one (f dwg layName freezeSet / rec exists wasCur wasOff wasFroz wasLock action rec2 resFroz)
+(defun _is-protected-delete-layer (layName / upper)
+  (setq upper (strcase layName))
+  (or (= upper "0")
+      (= upper "DEFPOINTS")
+      (not (null (vl-string-search "|" layName))))
+)
+
+(defun _switch-clayer-to-zero (/ ent rec flags nextFlags nextRec col)
+  (setq ent (tblobjname "LAYER" "0"))
+  (if ent
+    (progn
+      (setq rec (entget ent))
+      (setq flags (_flags rec))
+      (setq nextFlags (- flags (logand flags 5)))
+      (setq nextRec
+        (if (assoc 70 rec)
+          (subst (cons 70 nextFlags) (assoc 70 rec) rec)
+          (append rec (list (cons 70 nextFlags)))
+        )
+      )
+      (setq col (_color62 nextRec))
+      (if (< col 0)
+        (setq nextRec (subst (cons 62 (abs col)) (assoc 62 nextRec) nextRec))
+      )
+      (entmod nextRec)
+    )
+  )
+  (setvar "CLAYER" "0")
+)
+
+(defun _unlock-layer-dxf (layName / ent rec flags nextFlags nextRec)
+  (setq ent (tblobjname "LAYER" layName))
+  (if ent
+    (progn
+      (setq rec (entget ent))
+      (setq flags (_flags rec))
+      (setq nextFlags (- flags (logand flags 4)))
+      (setq nextRec
+        (if (assoc 70 rec)
+          (subst (cons 70 nextFlags) (assoc 70 rec) rec)
+          (append rec (list (cons 70 nextFlags)))
+        )
+      )
+      (if (entmod nextRec) T nil)
+    )
+    nil
+  )
+)
+
+(defun _delete-one (f dwg layName / rec exists wasCur wasOff wasFroz wasLock action deletedAfter)
+  (setq rec (tblsearch "LAYER" layName))
+  (setq exists (if rec T nil))
+  (setq wasCur (if exists (= (strcase layName) (strcase (getvar "CLAYER"))) nil))
+  (setq wasOff (if exists (_offp rec) nil))
+  (setq wasFroz (if exists (_frozenp rec) nil))
+  (setq wasLock (if exists (_lockedp rec) nil))
+  (setq action "")
+
+  (cond
+    ((not exists)
+      (setq action "NOT_FOUND")
+      (setq deletedAfter "T")
+    )
+    ((_is-protected-delete-layer layName)
+      (setq action "SKIP_PROTECTED")
+      (setq deletedAfter "F")
+    )
+    (T
+      (if wasCur
+        (progn
+          (_switch-clayer-to-zero)
+          (setq action (strcat action "SWITCH_CLAYER;"))
+        )
+      )
+      (if wasLock
+        (progn
+          (_unlock-layer-dxf layName)
+          (setq action (strcat action "UNLOCK_DXF;"))
+        )
+      )
+      (command "_.-LAYDEL" "_Name" layName "")
+      (if (= 1 (logand 1 (getvar "CMDACTIVE")))
+        (command "_Yes")
+      )
+      (while (= 1 (logand 1 (getvar "CMDACTIVE"))) (command ""))
+      (if (null (tblsearch "LAYER" layName))
+        (progn
+          (setq action (strcat action "LAYDEL_OK;"))
+          (setq deletedAfter "T")
+        )
+        (progn
+          (setq action (strcat action "LAYDEL_FAILED;"))
+          (setq deletedAfter "F")
+        )
+      )
+    )
+  )
+
+  (_log f dwg layName "DELETE"
+    (_t exists) (_t wasCur) (_t wasOff) (_t wasFroz) (_t wasLock)
+    action deletedAfter "?"
+  )
+)
+
+(defun _freeze-one (f dwg layName deleteSet freezeSet / rec exists wasCur wasOff wasFroz wasLock action rec2 resFroz)
+  (if (member (strcase layName) deleteSet)
+    (progn
+      (_log f dwg layName "FREEZE" "?" "?" "?" "?" "?" "CONFLICT_DELETE_WINS" "?" "?")
+    )
+    (progn
   (setq rec (tblsearch "LAYER" layName))
   (setq exists (if rec T nil))
   (setq wasCur (if exists (= (strcase layName) (strcase (getvar "CLAYER"))) nil))
@@ -1300,15 +1542,20 @@ $updateLspContent = @"
     (_t exists) (_t wasCur) (_t wasOff) (_t wasFroz) (_t wasLock)
     action resFroz "?"
   )
+    )
+  )
 )
 
-(defun _thaw-one (f dwg layName freezeSet / rec exists wasCur wasOff wasFroz wasLock action rec2 resFroz)
-  ;; Defensive: if this layer is also queued for freeze, prefer freeze and skip thaw.
-  (if (member (strcase layName) freezeSet)
-    (progn
+(defun _thaw-one (f dwg layName deleteSet freezeSet / rec exists wasCur wasOff wasFroz wasLock action rec2 resFroz)
+  ;; Defensive: if this layer is also queued for delete or freeze, skip thaw.
+  (cond
+    ((member (strcase layName) deleteSet)
+      (_log f dwg layName "THAW" "?" "?" "?" "?" "?" "CONFLICT_DELETE_WINS" "?" "?")
+    )
+    ((member (strcase layName) freezeSet)
       (_log f dwg layName "THAW" "?" "?" "?" "?" "?" "CONFLICT_FREEZE_WINS" "?" "?")
     )
-    (progn
+    (T
       (setq rec (tblsearch "LAYER" layName))
       (setq exists (if rec T nil))
       (setq wasCur (if exists (= (strcase layName) (strcase (getvar "CLAYER"))) nil))
@@ -1344,7 +1591,7 @@ $updateLspContent = @"
   )
 )
 
-(defun c:BatchUpdate (/ f dwg freezeList thawList freezeSet saveAfter saveStatus)
+(defun c:BatchUpdate (/ f dwg deleteList freezeList thawList deleteSet freezeSet saveAfter saveStatus)
 
   (setvar "CMDECHO" 0)
   (setq dwg (getvar "DWGNAME"))
@@ -1361,22 +1608,29 @@ $updateLspContent = @"
     )
   )
 
+  (setq deleteList (list $lispDeleteList))
   (setq freezeList (list $lispFreezeList))
   (setq thawList (list $lispThawList))
 
   ;; Filter out empty placeholder from empty lists.
+  (setq deleteList (vl-remove "" deleteList))
   (setq freezeList (vl-remove "" freezeList))
   (setq thawList (vl-remove "" thawList))
 
-  ;; Build an upper-cased freeze set for conflict detection in thaw pass.
+  ;; Build upper-cased sets for conflict detection.
+  (setq deleteSet (mapcar 'strcase deleteList))
   (setq freezeSet (mapcar 'strcase freezeList))
 
+  (foreach layName deleteList
+    (_delete-one f dwg layName)
+  )
+
   (foreach layName freezeList
-    (_freeze-one f dwg layName freezeSet)
+    (_freeze-one f dwg layName deleteSet freezeSet)
   )
 
   (foreach layName thawList
-    (_thaw-one f dwg layName freezeSet)
+    (_thaw-one f dwg layName deleteSet freezeSet)
   )
 
   (command "_.QSAVE")
@@ -1411,6 +1665,7 @@ $logFile = Join-Path $ToolDir "LayerUpdateLog.txt"
 "Starting Update at $(Get-Date)" | Out-File -LiteralPath $logFile
 "Files:" | Out-File -LiteralPath $logFile -Append
 $files | ForEach-Object { $_ | Out-File -LiteralPath $logFile -Append }
+"Layers to delete: $($layersToDelete -join ', ')" | Out-File -LiteralPath $logFile -Append
 "Layers to freeze: $($layersToFreeze -join ', ')" | Out-File -LiteralPath $logFile -Append
 "Layers to thaw:   $($layersToThaw -join ', ')" | Out-File -LiteralPath $logFile -Append
 
@@ -1422,8 +1677,84 @@ $fileIndex = 0
 $MaxUpdateAttemptsPerFile = 2
 $failedFiles = @()
 $failedDetails = @()
+$filesForLispFallback = @($files)
 
-foreach ($dwgFile in $files) {
+if ($stagedFastWorkerDll -and (Test-Path -LiteralPath $stagedFastWorkerDll -PathType Leaf)) {
+  Write-Host "PROGRESS: Fast-updating $($files.Count) file(s)..."
+  $fastManifest = Join-Path $ToolDir "fast_layers_manifest.tsv"
+  $fastUpdOut = Join-Path $ToolDir "fast_layers_update_out.tsv"
+  $fastUpdScr = Join-Path $ToolDir "fast_layers_update.scr"
+  $fastUpdOutLog = Join-Path $ToolDir "fast_layers_update.out.txt"
+  $fastUpdErrLog = Join-Path $ToolDir "fast_layers_update.err.txt"
+  Remove-Item "$fastUpdOut","$fastUpdOut.ready" -ErrorAction SilentlyContinue
+
+  $mLines = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($fPath in $files) {
+    $mLines.Add("DWG`t$fPath")
+    foreach ($l in $layersToDelete) { $mLines.Add("DELETE`t$fPath`t$l") }
+    foreach ($l in $layersToFreeze) { $mLines.Add("FREEZE`t$fPath`t$l") }
+    foreach ($l in $layersToThaw) { $mLines.Add("THAW`t$fPath`t$l") }
+  }
+  $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllLines($fastManifest, [string[]]@($mLines | ForEach-Object { $_ }), $utf8NoBom)
+
+  $dllEsc = $stagedFastWorkerDll -replace '\\', '/'
+  $fastUpdScrLines = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+    "ACIESXLSFASTUPDATE",
+    "_.QUIT", "_Y"
+  )
+  Set-Content -LiteralPath $fastUpdScr -Value ($fastUpdScrLines -join "`r`n") -Encoding ASCII
+  $env:ACIES_XLS_UPDATE_MANIFEST = $fastManifest
+  $env:ACIES_XLS_UPDATE_OUT = $fastUpdOut
+  $fastUpdTimeout = [Math]::Max($ProcessTimeoutSeconds, 60 + 20 * $files.Count)
+  $fu = Invoke-AcadCoreBatch -ScriptPath $fastUpdScr -OutLog $fastUpdOutLog -ErrLog $fastUpdErrLog -TimeoutSeconds $fastUpdTimeout
+  Remove-Item Env:\ACIES_XLS_UPDATE_MANIFEST,Env:\ACIES_XLS_UPDATE_OUT -ErrorAction SilentlyContinue
+
+  if (-not $fu.TimedOut -and (Test-Path -LiteralPath "$fastUpdOut.ready" -PathType Leaf) -and (Test-Path -LiteralPath $fastUpdOut -PathType Leaf)) {
+    $fastRowsByDwg = @{}
+    foreach ($line in @(Get-Content -LiteralPath $fastUpdOut -Encoding UTF8)) {
+      if ([string]::IsNullOrWhiteSpace($line)) { continue }
+      $parts = @($line -split "`t", 7)
+      while ($parts.Count -lt 7) { $parts += "" }
+      $k = $parts[0].ToLowerInvariant()
+      if (-not $fastRowsByDwg.ContainsKey($k)) { $fastRowsByDwg[$k] = New-Object 'System.Collections.Generic.List[object]' }
+      $isSave = ($parts[1] -eq "SAVE" -and $parts[2] -eq "<DWG_SAVE>")
+      $fastRowsByDwg[$k].Add([pscustomobject]@{
+        DWG          = [IO.Path]::GetFileName($parts[0])
+        Layer        = $parts[2]
+        OpType       = $parts[1]
+        Exists       = $parts[3]
+        WasCurrent   = "?"
+        WasOff       = "?"
+        WasFrozen    = "?"
+        WasLocked    = "?"
+        Action       = $parts[4]
+        ResultFrozen = if ($isSave) { "?" } else { $parts[5] }
+        SaveStatus   = if ($isSave) { $parts[5] } else { "?" }
+      })
+    }
+
+    $remaining = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($dwgFile in $files) {
+      $k = $dwgFile.ToLowerInvariant()
+      $rowsForFile = if ($fastRowsByDwg.ContainsKey($k)) { @($fastRowsByDwg[$k] | ForEach-Object { $_ }) } else { @() }
+      $v = Test-ManageLayersAttempt -Rows $rowsForFile -FreezeLayers $layersToFreeze -ThawLayers $layersToThaw -DeleteLayers $layersToDelete
+      if ($v.Success) {
+        "DONE (fast verified): $dwgFile" | Out-File -LiteralPath $logFile -Append
+      }
+      else {
+        $remaining.Add($dwgFile)
+      }
+    }
+    $filesForLispFallback = @($remaining | ForEach-Object { $_ })
+  }
+}
+
+if ($stagedFastWorkerDll -and (Test-Path -LiteralPath $stagedFastWorkerDll -PathType Leaf)) {
+  Remove-Item -LiteralPath $stagedFastWorkerDll -Force -ErrorAction SilentlyContinue
+}
+
+foreach ($dwgFile in $filesForLispFallback) {
   $fileIndex++
   $fileSucceeded = $false
 
@@ -1435,7 +1766,7 @@ foreach ($dwgFile in $files) {
     $reportLineCountBefore = Get-TextFileLineCount -Path $updateReport
     $r = Invoke-AcadCore -DwgPath $dwgFile -ScriptPath $updateScr -OutLog $outLog -ErrLog $errLog -TimeoutSeconds $ProcessTimeoutSeconds
     $attemptRows = Get-ManageLayersReportRows -ReportPath $updateReport -SkipLines $reportLineCountBefore
-    $verification = Test-ManageLayersAttempt -Rows $attemptRows -FreezeLayers $layersToFreeze -ThawLayers $layersToThaw
+    $verification = Test-ManageLayersAttempt -Rows $attemptRows -FreezeLayers $layersToFreeze -ThawLayers $layersToThaw -DeleteLayers $layersToDelete
 
     $attemptReason = ""
     if ($r.TimedOut) {

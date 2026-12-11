@@ -31,7 +31,105 @@ $dwgFiles = @(
 $tempRoot = Join-Path $env:TEMP ("acies-list-xrefs-" + [guid]::NewGuid().ToString("N"))
 New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 
+function Resolve-FastXrefWorkerDll {
+  param([string]$AcadCorePath)
+  $tfm = "net8.0-windows"
+  try {
+    $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($AcadCorePath)
+    if ($ver -and $ver.FileMajorPart -gt 0) {
+      $tfm = if ($ver.FileMajorPart -ge 25) { "net8.0-windows" } else { "net48" }
+    }
+    elseif ($AcadCorePath -match 'AutoCAD\s+(20\d{2})') {
+      $tfm = if ([int]$Matches[1] -ge 2025) { "net8.0-windows" } else { "net48" }
+    }
+  }
+  catch {}
+  $candidate = Join-Path $PSScriptRoot ("XrefsAndLayersWorker-bin\$tfm\XrefsAndLayersWorker.dll")
+  if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  return ""
+}
+
 try {
+  $resultsByPath = @{}
+  $fallbackDwgs = New-Object 'System.Collections.Generic.List[string]'
+
+  $workerDll = Resolve-FastXrefWorkerDll -AcadCorePath $AcadCore
+  $usedFast = $false
+  if ($workerDll -and $dwgFiles.Count -gt 0) {
+    $stagedDll = Join-Path $tempRoot "XrefsAndLayersWorker.dll"
+    Copy-Item -LiteralPath $workerDll -Destination $stagedDll -Force
+    $fastListFile = Join-Path $tempRoot "fast_list_files.txt"
+    $fastOutFile = Join-Path $tempRoot "fast_list_out.tsv"
+    $fastScrFile = Join-Path $tempRoot "fast_list.scr"
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($fastListFile, [string[]]$dwgFiles, $utf8NoBom)
+
+    $dllEsc = $stagedDll -replace "\\", "/"
+    $fastLines = @(Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")) + @(
+      "ACIESXLSFASTLIST",
+      "_.QUIT",
+      "_Y"
+    )
+    Set-Content -LiteralPath $fastScrFile -Value ($fastLines -join "`r`n") -Encoding ASCII
+
+    Write-Host "PROGRESS: Fast-reading XREFs from $($dwgFiles.Count) drawing(s)..."
+    $env:ACIES_XLS_LIST_FILES = $fastListFile
+    $env:ACIES_XLS_LIST_OUT = $fastOutFile
+    & $AcadCore /s "$fastScrFile" 2>&1 | Out-Null
+    Remove-Item Env:\ACIES_XLS_LIST_FILES -ErrorAction SilentlyContinue
+    Remove-Item Env:\ACIES_XLS_LIST_OUT -ErrorAction SilentlyContinue
+
+    if ((Test-Path -LiteralPath "$fastOutFile.ready" -PathType Leaf) -and (Test-Path -LiteralPath $fastOutFile -PathType Leaf)) {
+      $usedFast = $true
+      $failedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+      $refsMap = @{}
+      foreach ($d in $dwgFiles) { $refsMap[$d.ToLowerInvariant()] = New-Object 'System.Collections.Generic.List[object]' }
+
+      foreach ($line in @(Get-Content -LiteralPath $fastOutFile -Encoding UTF8)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $cols = @($line -split "`t")
+        if ($cols[0] -eq "FAIL" -and $cols.Count -ge 2) {
+          [void]$failedSet.Add($cols[1])
+        }
+        elseif ($cols[0] -eq "REF" -and $cols.Count -ge 5) {
+          $srcKey = $cols[1].ToLowerInvariant()
+          if (-not $refsMap.ContainsKey($srcKey)) { continue }
+          $name = $cols[2].Trim()
+          $refPath = $cols[3].Trim()
+          $space = $cols[4].Trim().ToLowerInvariant()
+          $fileName = if ($refPath) { [IO.Path]::GetFileName($refPath) } else { "" }
+          $baseName = if ($fileName) { [IO.Path]::GetFileNameWithoutExtension($fileName) } else { $name }
+          $refsMap[$srcKey].Add([pscustomobject]@{
+            name = $name
+            path = $refPath
+            fileName = $fileName
+            baseName = $baseName
+            space = $space
+          })
+        }
+      }
+
+      foreach ($d in $dwgFiles) {
+        if ($failedSet.Contains($d)) {
+          $fallbackDwgs.Add($d)
+        }
+        else {
+          $srcKey = $d.ToLowerInvariant()
+          $resultsByPath[$srcKey] = [pscustomobject]@{
+            sourceDwg = $d
+            references = @($refsMap[$srcKey] | ForEach-Object { $_ })
+          }
+        }
+      }
+    }
+  }
+
+  if (-not $usedFast) {
+    foreach ($d in $dwgFiles) { $fallbackDwgs.Add($d) }
+  }
+
+  $lispDwgs = @($fallbackDwgs | ForEach-Object { $_ })
+  if ($lispDwgs.Count -gt 0) {
   $lispPath = Join-Path $tempRoot "list_xrefs.lsp"
   $scrPath = Join-Path $tempRoot "list_xrefs.scr"
   $lispPathForAcad = $lispPath -replace "\\", "/"
@@ -89,13 +187,12 @@ try {
   )
   Set-Content -LiteralPath $scrPath -Value ($scriptLines -join "`r`n") -Encoding Default
 
-  $results = @()
   $index = 0
-  foreach ($dwg in $dwgFiles) {
+  foreach ($dwg in $lispDwgs) {
     $index++
     $outPath = Join-Path $tempRoot (([guid]::NewGuid().ToString("N")) + ".txt")
     $env:ACIES_XREF_OUT = $outPath
-    Write-Host "PROGRESS: Reading XREFs from $([IO.Path]::GetFileName($dwg)) ($index of $($dwgFiles.Count))"
+    Write-Host "PROGRESS: Reading XREFs from $([IO.Path]::GetFileName($dwg)) ($index of $($lispDwgs.Count))"
     # Read a copy: the saved XREF paths are in the file itself, and the working
     # drawing is then never opened, locked or resaved by the scan.
     $scanCopy = Join-Path $tempRoot (([guid]::NewGuid().ToString("N")) + ".dwg")
@@ -133,10 +230,17 @@ try {
       )
     }
 
-    $results += [pscustomobject]@{
+    $resultsByPath[$dwg.ToLowerInvariant()] = [pscustomobject]@{
       sourceDwg = $dwg
       references = $refs
     }
+  }
+  }
+
+  $results = @()
+  foreach ($d in $dwgFiles) {
+    $k = $d.ToLowerInvariant()
+    if ($resultsByPath.ContainsKey($k)) { $results += $resultsByPath[$k] }
   }
 
   $json = $results | ConvertTo-Json -Depth 8 -Compress
@@ -145,4 +249,6 @@ try {
 finally {
   Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item Env:\ACIES_XREF_OUT -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_LIST_FILES -ErrorAction SilentlyContinue
+  Remove-Item Env:\ACIES_XLS_LIST_OUT -ErrorAction SilentlyContinue
 }

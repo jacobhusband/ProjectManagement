@@ -70,6 +70,8 @@ ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})")
 COMPLETED_STATUSES = {"complete", "completed", "completed (by others)", "delivered", "done"}
 
 MAX_HISTORY_SESSIONS = 120
+MAX_CHAT_HISTORY_PROMPT_CHARS = 24000
+MAX_CHAT_HISTORY_MESSAGE_CHARS = 6000
 MAX_OVERVIEW_PROJECTS = 300
 MAX_FOLDER_ENTRIES = 60
 
@@ -415,14 +417,12 @@ def _is_completed_status(status: str) -> bool:
     return status.strip().lower() in COMPLETED_STATUSES
 
 
-# The in-app assistant only reads files. These flags keep each CLI from loading
+# These flags keep each CLI from loading
 # computer use, browser control, or other MCP servers from the user's global
 # config for runs the app starts; the user's own CLI setup is left unchanged.
 CLAUDE_LOCKDOWN_ARGS: Tuple[str, ...] = (
     "--strict-mcp-config",  # no MCP servers (computer use, browsers, etc.)
     "--no-chrome",
-    "--tools",
-    "Read,Glob,Grep",
 )
 CODEX_LOCKDOWN_ARGS: Tuple[str, ...] = (
     "--disable",
@@ -794,7 +794,34 @@ def ensure_antigravity_headless_settings_file(workspace_dir: str) -> str:
     path = os.path.join(workspace_dir, ".agy_headless_settings.json")
     # Headless agy auto-denies any tool without an allow-rule. read_file(*) lets
     # it open project files (including UNC paths on the P: share) and attachments.
-    payload = {"permissions": {"allow": ["command(*)", "read_file(*)"]}}
+    payload = _antigravity_permissions()
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    return path
+
+
+def _antigravity_permissions(output_dir: Optional[str] = None) -> Dict[str, Any]:
+    allow = ["read_file(*)"]
+    deny = ["command(*)", "unsandboxed(*)"]
+    if output_dir:
+        allow.append(f"write_file({Path(output_dir).as_posix()})")
+    else:
+        deny.append("write_file(*)")
+    return {
+        "agentMode": "",
+        "toolPermission": "request-review",
+        "allowNonWorkspaceAccess": False,
+        "permissions": {"allow": allow, "deny": deny},
+    }
+
+
+def _output_write_settings(agent_kind: str, workspace_dir: str, output_dir: str) -> str:
+    if agent_kind == AGENT_CLAUDE:
+        # The default permission mode denies unapproved writes in a headless run.
+        payload = {"permissions": {"allow": ["Edit(/outputs/**)"]}}
+    else:
+        payload = _antigravity_permissions(output_dir)
+    path = os.path.join(workspace_dir, f".{agent_kind}_output_settings.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     return path
@@ -1263,7 +1290,7 @@ Instead, whenever appropriate, include ONE fenced ```json code block at the end 
 ```
 
 ## 5. Create / Save Panel Schedule Excel Workbook (`panelScheduleExport`)
-Your CLI session runs in a read-only sandbox and CANNOT write Excel files to disk directly.
+Use this action to create or update a project panel schedule workbook.
 Whenever the engineer asks to create, build, update, or save a panel schedule (from as-built PDFs, drawings, photos, or panel schedule data), do NOT attempt to write the workbook yourself — instead emit `panelScheduleExport` so the app shows one-click **Save to Excel** and **Open in Panel Schedule Studio** buttons backed by ACIES `Template.xlsx`:
 ```json
 {
@@ -1730,6 +1757,7 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
     - `emailDraft`: opened as a ready-to-send Outlook draft
     - `pdfEditorActions`: launched directly in AciesPDFEditor
     - `panelScheduleExport`: saved to ACIES Template.xlsx or opened in Panel Schedule Studio
+    - `outputFiles`: text files saved by the app to the chat output folder when enabled
     """
     actions: Dict[str, Any] = {
         "proposals": None,
@@ -1818,10 +1846,51 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
             if normalized_ps:
                 actions["panelScheduleExport"] = normalized_ps
 
+        if "outputFiles" not in actions and isinstance(parsed.get("outputFiles"), list):
+            actions["outputFiles"] = parsed["outputFiles"]
+
     return actions
 
 
-ACTION_JSON_KEYS = ("proposals", "timesheetEntries", "emailDraft", "pdfEditorActions", "panelScheduleExport")
+ACTION_JSON_KEYS = ("proposals", "timesheetEntries", "emailDraft", "pdfEditorActions", "panelScheduleExport", "outputFiles")
+
+
+def _save_text_outputs(output_dir: str, files: List[Any]) -> str:
+    folder = Path(output_dir)
+    if folder.resolve() != folder or folder.is_symlink():
+        return "The chat output folder could not be verified. No files were saved."
+    links = []
+    failed = max(0, len(files) - 10)
+    for item in files[:10]:
+        name = item.get("name") if isinstance(item, dict) else None
+        content = item.get("content") if isinstance(item, dict) else None
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,100}\.(?:txt|md|csv|tsv|json)", name, re.I)
+            or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", name.split(".", 1)[0].rstrip(), re.I)
+            or not isinstance(content, str)
+            or len(content) > 250_000
+        ):
+            failed += 1
+            continue
+        path = folder / name
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as temp:
+                temp_path = Path(temp.name)
+                temp.write(content)
+            temp_path.replace(path)
+        except (OSError, UnicodeError):
+            failed += 1
+        else:
+            links.append(f"[{name}]({path.as_posix()})")
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+    result = f"Saved {', '.join(links)}." if links else ""
+    if failed:
+        result = f"{result}\n\nCould not save {failed} of the requested files.".strip()
+    return result
 
 
 def strip_action_json_blocks(text: str) -> str:
@@ -1847,6 +1916,31 @@ def strip_action_json_blocks(text: str) -> str:
     cleaned = CODE_FENCE_RE.sub(_replace_fence, text)
     cleaned = BLANK_LINES_RE.sub("\n\n", cleaned).strip()
     return cleaned
+
+
+def _format_chat_history(messages: Sequence[Dict[str, Any]]) -> List[str]:
+    """Encodes recent visible turns for a fresh CLI session."""
+    lines: List[str] = []
+    remaining = MAX_CHAT_HISTORY_PROMPT_CHARS
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") not in ("user", "assistant"):
+            continue
+        role, text = message["role"], message.get("text")
+        if message.get("isError") or not isinstance(text, str) or not text.strip():
+            continue
+        if role == "assistant":
+            text = strip_action_json_blocks(text)
+            if not text:
+                continue
+        if len(text) > MAX_CHAT_HISTORY_MESSAGE_CHARS:
+            half = MAX_CHAT_HISTORY_MESSAGE_CHARS // 2
+            text = f"{text[:half]}\n[message shortened]\n{text[-half:]}"
+        line = json.dumps({"role": role, "text": text}, ensure_ascii=False)
+        if len(line) + 1 > remaining:
+            break
+        lines.append(line)
+        remaining -= len(line) + 1
+    return list(reversed(lines))
 
 
 def is_email_proposal_request(user_text: str, quick_command: str = "") -> bool:
@@ -1898,6 +1992,8 @@ def format_clean_assistant_response(
         plural = "" if cnt == 1 else "s"
         return f"Found ({cnt}) proposal{plural} ready for review."
 
+    if "outputFiles" in actions:
+        return cleaned
     return cleaned or (raw_text or "").strip()
 
 
@@ -2105,8 +2201,8 @@ class LocalAgentService:
         self.history = AgentChatHistoryStore(app_data_dir)
         self._lock = threading.RLock()
         self._runs: Dict[str, _AgentRunState] = {}
-        # Tracks which (agent_kind, session_id, workspace_dir) tuples have an active CLI thread to resume
-        self._active_cli_sessions: Dict[Tuple[str, str, str], bool] = {}
+        # Only the latest successful run in each chat can be resumed.
+        self._active_cli_sessions: Dict[str, tuple] = {}
 
     def _safe_read_json(self, filename: str, default: Any) -> Any:
         fpath = os.path.join(self.app_data_dir, filename)
@@ -2516,6 +2612,7 @@ class LocalAgentService:
         context_info: Dict[str, Any],
         is_resuming: bool,
         include_project_folder: bool = False,
+        conversation_history: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> str:
         staged_images: List[str] = context_info.get("stagedImages") or []
         staged_extra: List[str] = context_info.get("stagedExtraFiles") or []
@@ -2579,7 +2676,7 @@ class LocalAgentService:
                 parts.extend([
                     "### Message-Only Mode",
                     "- The engineer turned off workspace context for this chat: no project, notes, or timesheet files are attached.",
-                    "- Answer from the message and any attachments below. Do not search for project files; if you need project details, ask for them.",
+                    "- Use this conversation and the current attachments. Do not search for project files; if you need project details, ask for them.",
                     "- `INTAKE_PROPOSALS_SCHEMA.md` is available if the engineer asks for an action card (email draft, proposal, timesheet entry, panel schedule export).",
                 ])
             elif is_project_only and focused is not None:
@@ -2618,7 +2715,7 @@ class LocalAgentService:
                     "",
                     "### Response Guidelines",
                     "- Reply in clear, concise Markdown.",
-                    "- NEVER modify `tasks.json` or `timesheets.json` directly, and do NOT try to write Excel panel schedules to disk (your CLI runs read-only); emit `panelScheduleExport` per `INTAKE_PROPOSALS_SCHEMA.md` when asked to create or save a panel schedule.",
+                    "- NEVER modify `tasks.json` or `timesheets.json` directly. Use `panelScheduleExport` per `INTAKE_PROPOSALS_SCHEMA.md` when asked to create or save a project panel schedule.",
                     "",
                 ])
             else:
@@ -2627,9 +2724,28 @@ class LocalAgentService:
                     "### Response Guidelines",
                     "- Read the context files above as needed before answering — never guess project numbers, due dates, or deliverable statuses.",
                     "- Reply in clear, concise Markdown. Cite exact project numbers (e.g. `250421`), deliverable names, statuses, and due dates.",
-                    "- NEVER modify `tasks.json` or `timesheets.json` directly, and do NOT try to write Excel panel schedules to disk (your CLI runs read-only). Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), opening a PDF in AciesPDFEditor (`pdfEditorActions`), or creating/saving a panel schedule workbook (`panelScheduleExport`).",
+                    "- NEVER modify `tasks.json` or `timesheets.json` directly. Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), opening a PDF in AciesPDFEditor (`pdfEditorActions`), or creating/saving a project panel schedule workbook (`panelScheduleExport`).",
                     "",
                 ])
+
+        output_dir = context_info.get("outputDir")
+        if context_info.get("appSavesOutput"):
+            parts.extend([
+                f"- The app saves text files in `{output_dir}` after this turn when requested by the engineer.",
+                '- To save or replace a text file, include `"outputFiles": [{"name": "draft.md", '
+                '"content": "Full text here"}]` in the final fenced JSON object. Use a plain filename ending in '
+                '`.txt`, `.md`, `.csv`, `.tsv`, or `.json`. The app supplies the download link after saving.',
+                "",
+            ])
+        elif output_dir:
+            parts.extend([
+                f"- For this turn, you may create or edit files under `{output_dir}`. "
+                "Save revised copies there and link to the files you made. Use the app's action cards "
+                "to update project records or save project panel schedules.",
+                "",
+            ])
+        else:
+            parts.extend(["- File access is read-only for this turn.", ""])
 
         if staged_extra:
             parts.append("### Live Data Files Just Staged for This Request (Read these before answering)")
@@ -2652,6 +2768,17 @@ class LocalAgentService:
                 parts.append(f'- "{img}"')
             parts.append("")
 
+        if not is_resuming and conversation_history:
+            history_lines = _format_chat_history(conversation_history)
+            if history_lines:
+                parts.extend([
+                    "### Recent Conversation",
+                    "These earlier messages help interpret follow-up requests. Use the current scope and sources above "
+                    "for fresh evidence. The engineer message below is the request to act on now.",
+                    *history_lines,
+                    "",
+                ])
+
         parts.append("### Engineer Message")
         parts.append(user_message.strip())
         return "\n".join(parts)
@@ -2664,6 +2791,7 @@ class LocalAgentService:
         continue_session: bool = False,
         attached_images: Optional[Sequence[str]] = None,
         extra_readable_dirs: Optional[Sequence[str]] = None,
+        output_dir: Optional[str] = None,
     ) -> Tuple[Any, bool]:
         """
         Builds the subprocess command for Claude Code, Codex CLI, or Antigravity CLI.
@@ -2680,6 +2808,7 @@ class LocalAgentService:
         is_batch = exe.lower().endswith((".cmd", ".bat"))
 
         if agent.kind == AGENT_CLAUDE:
+            tools = "Read,Glob,Grep,Edit,Write" if output_dir else "Read,Glob,Grep"
             args = [exe]
             if continue_session:
                 args.append("--continue")
@@ -2688,6 +2817,8 @@ class LocalAgentService:
                 "--output-format",
                 "text",
                 *CLAUDE_LOCKDOWN_ARGS,
+                "--tools",
+                tools,
                 "--allowedTools",
                 "Read,Glob,Grep",
                 "--add-dir",
@@ -2695,6 +2826,13 @@ class LocalAgentService:
             ])
             for d in extra_dirs:
                 args.extend(["--add-dir", d])
+            if output_dir:
+                settings = _output_write_settings(agent.kind, workspace_dir, output_dir)
+                args.extend([
+                    "--setting-sources", "",
+                    "--permission-mode", "default",
+                    "--settings", settings,
+                ])
             if is_batch and os.name == "nt":
                 arg_str = " ".join(_quote_cmd_arg(a) for a in args[1:])
                 return f'cmd.exe /c ""{exe}" {arg_str}"', True
@@ -2702,16 +2840,11 @@ class LocalAgentService:
 
         if agent.kind == AGENT_CODEX:
             codex_args: List[str] = ["exec", *CODEX_LOCKDOWN_ARGS]
+            codex_args.extend(["--sandbox", "read-only", "-C", workspace_dir])
             if continue_session:
                 codex_args.extend(["resume", "--last", "--skip-git-repo-check"])
             else:
-                codex_args.extend([
-                    "--skip-git-repo-check",
-                    "--sandbox",
-                    "read-only",
-                    "-C",
-                    workspace_dir,
-                ])
+                codex_args.append("--skip-git-repo-check")
                 for d in extra_dirs:
                     codex_args.extend(["--add-dir", d])
             for img in valid_images:
@@ -2724,7 +2857,10 @@ class LocalAgentService:
             return [exe, *codex_args], False
 
         if agent.kind == AGENT_ANTIGRAVITY:
-            agy_settings = os.path.join(workspace_dir, ".agy_headless_settings.json")
+            agy_settings = (
+                _output_write_settings(agent.kind, workspace_dir, output_dir)
+                if output_dir else os.path.join(workspace_dir, ".agy_headless_settings.json")
+            )
             agy_args: List[str] = []
             if continue_session:
                 agy_args.append("--continue")
@@ -2738,8 +2874,9 @@ class LocalAgentService:
                 "--add-dir",
                 workspace_dir,
             ])
-            for d in extra_dirs:
-                agy_args.extend(["--add-dir", d])
+            if not output_dir:
+                for d in extra_dirs:
+                    agy_args.extend(["--add-dir", d])
 
             if is_batch and os.name == "nt":
                 arg_str = " ".join(_quote_cmd_arg(a) for a in agy_args)
@@ -2790,14 +2927,21 @@ class LocalAgentService:
         subprocess.Popen([agent.executable_path, target])
         return {"status": "ok", "workspaceDir": target}
 
+    def _cli_resume_key(self, agent_kind: str, context_info: Dict[str, Any]) -> tuple:
+        return (
+            agent_kind,
+            context_info.get("workspaceDir") or self.workspace_dir,
+            tuple(context_info.get("contextSources") or ()),
+            tuple(context_info.get("extraReadableDirs") or ()),
+            context_info.get("outputDir"),
+        )
+
     def clear_session_continuity(self, session_id: Optional[str] = None) -> None:
         with self._lock:
             if not session_id:
                 self._active_cli_sessions.clear()
             else:
-                keys = [k for k in self._active_cli_sessions if k[1] == session_id]
-                for k in keys:
-                    self._active_cli_sessions.pop(k, None)
+                self._active_cli_sessions.pop(session_id, None)
 
     def start_run(
         self,
@@ -2815,6 +2959,8 @@ class LocalAgentService:
         attached_file_paths: Optional[Sequence[str]] = None,
         context_sources: Optional[Sequence[str]] = None,
         email_scan_allowed: bool = True,
+        allow_output_writes: bool = False,
+        conversation_history: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Starts a CLI run. `email_scan_allowed=False` keeps a message that merely
         mentions email and deliverables from being treated as an inbox scan (the app
@@ -2855,13 +3001,23 @@ class LocalAgentService:
         )
         run_workspace_dir = context_info["workspaceDir"]
 
+        if allow_output_writes and agent.is_cli_headless:
+            output_dir = Path(run_workspace_dir).resolve() / "outputs"
+            output_dir.mkdir(exist_ok=True)
+            if output_dir.resolve() != output_dir or output_dir.is_symlink():
+                raise ValueError("The assistant output folder must be inside the chat workspace.")
+            context_info["outputDir"] = str(output_dir)
+            context_info["appSavesOutput"] = agent.kind == AGENT_CODEX
+
         # Desktop-only Antigravity fallback (when agy.exe CLI isn't present)
         if not agent.is_cli_headless:
+            self.clear_session_continuity(sid)
             prompt_text = self.build_prompt(
                 text or "Please review the attachment(s).",
                 context_info,
                 is_resuming=False,
                 include_project_folder=include_project_folder,
+                conversation_history=conversation_history,
             )
             prompt_file = os.path.join(run_workspace_dir, "PROMPT.md")
             with open(prompt_file, "w", encoding="utf-8") as fh:
@@ -2889,7 +3045,7 @@ class LocalAgentService:
 
         with self._lock:
             self._runs[run_id] = run_state
-            can_resume = bool(self._active_cli_sessions.get((agent.kind, sid, run_workspace_dir)))
+            can_resume = self._active_cli_sessions.pop(sid, None) == self._cli_resume_key(agent.kind, context_info)
 
         worker = threading.Thread(
             target=self._run_worker,
@@ -2902,6 +3058,7 @@ class LocalAgentService:
                 include_project_folder,
                 quick_command,
                 email_scan_allowed,
+                conversation_history,
             ),
             daemon=True,
             name=f"acies-agent-{run_id}",
@@ -2927,6 +3084,7 @@ class LocalAgentService:
         include_project_folder: bool,
         quick_command: str = "",
         email_scan_allowed: bool = True,
+        conversation_history: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> None:
         try:
             prompt_text = self.build_prompt(
@@ -2934,6 +3092,7 @@ class LocalAgentService:
                 context_info,
                 is_resuming=can_resume,
                 include_project_folder=include_project_folder,
+                conversation_history=conversation_history,
             )
             result = self._execute_cli_once(run_state, agent, prompt_text, context_info, can_resume)
 
@@ -2947,13 +3106,14 @@ class LocalAgentService:
                 with self._lock:
                     run_state.output_lines.clear()
                     run_state.activity_lines.append(
-                        "Couldn't resume the previous CLI session; starting fresh with full project context…"
+                        "Reconnecting the assistant with your recent conversation…"
                     )
                 fresh_prompt = self.build_prompt(
                     user_text,
                     context_info,
                     is_resuming=False,
                     include_project_folder=include_project_folder,
+                    conversation_history=conversation_history,
                 )
                 result = self._execute_cli_once(run_state, agent, fresh_prompt, context_info, False)
 
@@ -2993,6 +3153,12 @@ class LocalAgentService:
                     auto_stage_result=auto_stage_res,
                     is_email_proposals=email_prop_req,
                 )
+                files = extracted.pop("outputFiles", None)
+                if files and context_info.get("appSavesOutput"):
+                    with self._lock:
+                        if not run_state.cancel_requested:
+                            summary = _save_text_outputs(context_info["outputDir"], files)
+                            clean_output = "\n\n".join(part for part in (clean_output, summary) if part)
 
             with self._lock:
                 run_state.elapsed_seconds = elapsed
@@ -3003,8 +3169,7 @@ class LocalAgentService:
                     run_state.status = "cancelled"
                 elif result["succeeded"]:
                     run_state.status = "completed"
-                    run_ws = context_info.get("workspaceDir") or self.workspace_dir
-                    self._active_cli_sessions[(agent.kind, run_state.session_id, run_ws)] = True
+                    self._active_cli_sessions[run_state.session_id] = self._cli_resume_key(agent.kind, context_info)
                     run_state.actions = extracted
                     run_state.proposals = extracted.get("proposals")
                 else:
@@ -3039,6 +3204,7 @@ class LocalAgentService:
             continue_session=continue_session,
             attached_images=context_info.get("stagedImages"),
             extra_readable_dirs=context_info.get("extraReadableDirs"),
+            output_dir=context_info.get("outputDir"),
         )
 
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

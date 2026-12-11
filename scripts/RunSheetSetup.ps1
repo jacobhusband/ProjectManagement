@@ -1,6 +1,8 @@
 param(
-  [Parameter(Mandatory = $true)][string]$PlanJsonPath,
-  [Parameter(Mandatory = $true)][string]$ResultJsonPath,
+  [string]$PlanJsonPath = "",
+  [string]$ResultJsonPath = "",
+  [string]$BatchPlanJsonPath = "",
+  [string]$BatchResultJsonPath = "",
   [string]$AcadCore = ""
 )
 
@@ -8,16 +10,28 @@ $ErrorActionPreference = "Stop"
 
 . (Join-Path $PSScriptRoot "AutoCadDiscovery.ps1")
 
-if (-not (Test-Path -LiteralPath $PlanJsonPath)) {
-  Write-Host "PROGRESS: ERROR: Plan JSON not found: $PlanJsonPath"
-  exit 2
+$isBatchMode = -not [string]::IsNullOrWhiteSpace($BatchPlanJsonPath)
+if ($isBatchMode) {
+  if (-not (Test-Path -LiteralPath $BatchPlanJsonPath)) {
+    Write-Host "PROGRESS: ERROR: Batch plan JSON not found: $BatchPlanJsonPath"
+    exit 2
+  }
+  if ([string]::IsNullOrWhiteSpace($BatchResultJsonPath)) {
+    Write-Host "PROGRESS: ERROR: BatchResultJsonPath is required for batch mode."
+    exit 2
+  }
 }
-
-$plan = Get-Content -LiteralPath $PlanJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$targetDwg = [string]$plan.targetDwg
-if (-not $targetDwg -or -not (Test-Path -LiteralPath $targetDwg)) {
-  Write-Host "PROGRESS: ERROR: Target DWG not found: $targetDwg"
-  exit 3
+else {
+  if (-not $PlanJsonPath -or -not (Test-Path -LiteralPath $PlanJsonPath)) {
+    Write-Host "PROGRESS: ERROR: Plan JSON not found: $PlanJsonPath"
+    exit 2
+  }
+  $plan = Get-Content -LiteralPath $PlanJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $targetDwg = [string]$plan.targetDwg
+  if (-not $targetDwg -or -not (Test-Path -LiteralPath $targetDwg)) {
+    Write-Host "PROGRESS: ERROR: Target DWG not found: $targetDwg"
+    exit 3
+  }
 }
 
 $corePath = $AcadCore
@@ -51,9 +65,49 @@ try {
 
   $scrPath = Join-Path $workDir "run_sheet_setup.scr"
   $scrLines = Get-AcadTrustedLoadScriptLines -LoadLines @("(command `"_.NETLOAD`" `"$dllEsc`")")
+  if ($isBatchMode) {
+    $scrLines += "ACIESSHEETSETUPBATCH"
+    $scrLines += "_.QUIT"
+    $scrLines += "_Y"
+    Set-Content -Path $scrPath -Value $scrLines -Encoding ASCII
+
+    $readyPath = "$BatchResultJsonPath.ready"
+    if (Test-Path -LiteralPath $readyPath) { Remove-Item -LiteralPath $readyPath -Force }
+    if (Test-Path -LiteralPath $BatchResultJsonPath) { Remove-Item -LiteralPath $BatchResultJsonPath -Force }
+
+    $prevBatchPlan = $env:ACIES_SHEET_SETUP_BATCH_PLAN
+    $prevBatchRes = $env:ACIES_SHEET_SETUP_BATCH_RESULT
+    $env:ACIES_SHEET_SETUP_BATCH_PLAN = $BatchPlanJsonPath
+    $env:ACIES_SHEET_SETUP_BATCH_RESULT = $BatchResultJsonPath
+    try {
+      $out = & $corePath /s $scrPath /l en-US 2>&1
+    } finally {
+      $env:ACIES_SHEET_SETUP_BATCH_PLAN = $prevBatchPlan
+      $env:ACIES_SHEET_SETUP_BATCH_RESULT = $prevBatchRes
+    }
+
+    $cleanLines = @()
+    foreach ($line in $out) {
+      $text = ([string]$line) -replace "`0", ""
+      if ($text.Trim()) {
+        $cleanLines += $text.TrimEnd()
+        if ($text -match "PROGRESS:|ACIES_SHEET_SETUP_OK:") {
+          Write-Host $text.Trim()
+        }
+      }
+    }
+
+    if (-not (Test-Path -LiteralPath $readyPath) -or -not (Test-Path -LiteralPath $BatchResultJsonPath)) {
+      Write-AcadOutputTail -Label "SheetSetupBatch" -Lines $cleanLines -Count 15
+      Write-Host "PROGRESS: ERROR: Batch SheetSetup did not produce a ready marker."
+      exit 6
+    }
+    exit 0
+  }
+
   $scrLines += "ACIESSHEETSETUP"
   $scrLines += "_.QUIT"
-  $scrLines += "_N"
+  $scrLines += "_Y"
   Set-Content -Path $scrPath -Value $scrLines -Encoding ASCII
 
   $readyPath = "$ResultJsonPath.ready"

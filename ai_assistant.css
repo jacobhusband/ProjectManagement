@@ -1776,6 +1776,7 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
 
 .ai-chat-input {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 30px;
   max-height: 150px;
   resize: none;
@@ -1817,6 +1818,10 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
 .ai-attach-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.ai-attach-btn[hidden] {
+  display: none;
 }
 
 .ai-send-btn {
