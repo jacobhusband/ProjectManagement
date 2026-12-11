@@ -15706,7 +15706,14 @@ Return ONLY the JSON object.
         try:
             shutil.copy2(source_ext, temp_ext)
             if replace_existing:
-                os.replace(temp_ext, dest_ext)
+                for attempt in range(3):
+                    try:
+                        os.replace(temp_ext, dest_ext)
+                        break
+                    except PermissionError:
+                        if attempt >= 2:
+                            raise
+                        time.sleep(0.15 * (attempt + 1))
             elif os.name == 'nt':
                 os.rename(temp_ext, dest_ext)
             else:
@@ -15765,7 +15772,70 @@ Return ONLY the JSON object.
                 if self._is_copy_project_path_file(os.path.join(parent_dir, lock_name)):
                     return 'File appears to be open in Microsoft Office.'
 
+        if ext_lower == '.pdf' and os.name == 'nt' and self._is_copy_project_path_file(normalized_path):
+            if self._is_windows_file_exclusively_locked(normalized_path):
+                return 'PDF is currently open in another application.'
+
         return ''
+
+    def _is_windows_file_exclusively_locked(self, file_path):
+        """Return True on Windows when another process holds an incompatible share lock."""
+        if os.name != 'nt':
+            return False
+        try:
+            import ctypes
+            from ctypes import wintypes
+            # A private WinDLL so the restype/argtypes below don't change the shared
+            # ctypes.windll.kernel32 that other code uses. Without restype=HANDLE the
+            # 64-bit INVALID_HANDLE_VALUE comes back as int -1 and never matches.
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.HANDLE,
+            ]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            GENERIC_WRITE = 0x40000000
+            OPEN_EXISTING = 3
+            FILE_ATTRIBUTE_NORMAL = 0x80
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+            ERROR_SHARING_VIOLATION = 32
+            ext_path = self._to_windows_extended_path(file_path)
+            handle = kernel32.CreateFileW(
+                ext_path,
+                GENERIC_WRITE,
+                0,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            if handle is None or handle == INVALID_HANDLE_VALUE:
+                return ctypes.get_last_error() == ERROR_SHARING_VIOLATION
+            kernel32.CloseHandle(handle)
+            return False
+        except Exception:
+            return False
+
+    def _should_exclude_local_project_manager_file(self, file_name):
+        """Return True when file_name is a tool/OS by-product or lock file."""
+        entry_name_key = str(file_name or '').strip().lower()
+        if not entry_name_key:
+            return True
+        if os.path.splitext(entry_name_key)[1] in self._get_local_project_manager_excluded_file_extensions():
+            return True
+        if entry_name_key in self._get_local_project_manager_excluded_file_names():
+            return True
+        prefixes = self._get_local_project_manager_excluded_file_name_prefixes()
+        if prefixes and entry_name_key.startswith(prefixes):
+            return True
+        return False
 
     def _get_local_project_manager_excluded_root_names(self):
         return {'archive', '0 archive'}
@@ -15860,6 +15930,7 @@ Return ONLY the JSON object.
         change_type='',
         direction_label='',
         selected_by_default=None,
+        lock_warning='',
     ):
         normalized_relative_path = os.path.normpath(str(relative_path or '').strip())
         local_file = local_file or {}
@@ -15905,10 +15976,15 @@ Return ONLY the JSON object.
                     else 'Newer than server'
                 )
 
+        resolved_lock_warning = str(lock_warning or '').strip()
         should_auto_select = (
-            resolved_change_type in {'newer', 'missing'}
-            if selected_by_default is None
-            else bool(selected_by_default)
+            False
+            if resolved_lock_warning
+            else (
+                resolved_change_type in {'newer', 'missing'}
+                if selected_by_default is None
+                else bool(selected_by_default)
+            )
         )
 
         return {
@@ -15930,6 +16006,7 @@ Return ONLY the JSON object.
             'sizeBytes': source_size_bytes,
             'sizeLabel': source_size_label,
             'selectedByDefault': should_auto_select,
+            'lockWarning': resolved_lock_warning,
         }
 
     @staticmethod
@@ -16222,7 +16299,20 @@ Return ONLY the JSON object.
         server_to_local_blocked_entries = []
         equal_files = []
         conflict_candidates = []
-        comparison_tolerance_seconds = 60.0
+        comparison_tolerance_seconds = 5.0
+        local_present_roots = set()
+        if full_scan:
+            try:
+                with os.scandir(self._to_windows_extended_path(normalized_local_project_path)) as root_entries:
+                    for root_entry in root_entries:
+                        if root_entry.is_dir(follow_symlinks=False):
+                            local_present_roots.add(str(root_entry.name or '').strip().lower())
+            except OSError:
+                pass
+        for key in local_directory_keys | set(local_files_by_relative_path.keys()):
+            first_part = re.split(r'[\\/]+', key)[0].strip().lower()
+            if first_part:
+                local_present_roots.add(first_part)
         seen_local_blocked = set()
         seen_server_blocked = set()
         # Baselines record both sides at the last sync, which tells "one side changed"
@@ -16347,6 +16437,9 @@ Return ONLY the JSON object.
                             )
                         )
                         continue
+                    dest_lock = self._detect_local_project_manager_file_lock(
+                        server_file.get('path') or os.path.join(normalized_server_project_path, relative_path)
+                    )
                     local_to_server_candidates.append(
                         self._build_local_project_manager_candidate_entry(
                             normalized_local_project_path,
@@ -16360,6 +16453,7 @@ Return ONLY the JSON object.
                             scope_type=scope_type,
                             change_type='newer',
                             direction_label='Newer than server',
+                            lock_warning=dest_lock,
                         )
                     )
                     continue
@@ -16383,6 +16477,9 @@ Return ONLY the JSON object.
                             )
                         )
                         continue
+                    dest_lock = self._detect_local_project_manager_file_lock(
+                        local_file.get('path') or os.path.join(normalized_local_project_path, relative_path)
+                    )
                     server_to_local_candidates.append(
                         self._build_local_project_manager_candidate_entry(
                             normalized_local_project_path,
@@ -16396,6 +16493,7 @@ Return ONLY the JSON object.
                             scope_type=scope_type,
                             change_type='newer',
                             direction_label='Newer than local',
+                            lock_warning=dest_lock,
                         )
                     )
                     continue
@@ -16480,6 +16578,9 @@ Return ONLY the JSON object.
                     and scope_type == 'managed'
                     and not _sync_side_changed_since_baseline(baseline, 'server', server_file)
                 ):
+                    dest_lock = self._detect_local_project_manager_file_lock(
+                        server_file.get('path') or os.path.join(normalized_server_project_path, relative_path)
+                    )
                     deletion_entry = self._build_local_project_manager_candidate_entry(
                         normalized_local_project_path,
                         normalized_server_project_path,
@@ -16492,10 +16593,17 @@ Return ONLY the JSON object.
                         change_type='deleted',
                         direction_label='Deleted locally',
                         selected_by_default=False,
+                        lock_warning=dest_lock,
                     )
                     deletion_entry['sizeBytes'] = server_file.get('sizeBytes')
                     deletion_entry['sizeLabel'] = str(server_file.get('sizeLabel') or deletion_entry['sizeLabel'])
                     local_to_server_candidates.append(deletion_entry)
+                uncopied_root = (
+                    full_scan
+                    and not baseline
+                    and bool(root_folder)
+                    and root_folder.lower() not in local_present_roots
+                )
                 server_to_local_candidates.append(
                     self._build_local_project_manager_candidate_entry(
                         normalized_local_project_path,
@@ -16507,8 +16615,12 @@ Return ONLY the JSON object.
                         root_folder=root_folder,
                         scope_type=scope_type,
                         change_type='missing',
-                        direction_label='Deleted locally' if baseline else 'Missing locally',
-                        selected_by_default=False if baseline else None,
+                        direction_label=(
+                            'Deleted locally'
+                            if baseline
+                            else ('Folder not copied locally' if uncopied_root else 'Missing locally')
+                        ),
+                        selected_by_default=False if (baseline or uncopied_root) else None,
                     )
                 )
 
@@ -17469,7 +17581,7 @@ Return ONLY the JSON object.
 
     def _copy_folder_contents(
         self, source_folder, destination_folder, cancel_check=None,
-        skip_existing=False, progress_callback=None,
+        skip_existing=False, progress_callback=None, exclude_junk=False,
     ):
         """Recursively copy a folder with per-file failure tracking.
 
@@ -17484,6 +17596,7 @@ Return ONLY the JSON object.
         copied_file_count = 0
         skipped_existing_count = 0
         failed_files = []
+        copied_file_pairs = []
 
         os.makedirs(destination_copy_root, exist_ok=True)
 
@@ -17492,8 +17605,22 @@ Return ONLY the JSON object.
                 return {
                     'copiedFileCount': copied_file_count,
                     'failedFiles': failed_files,
+                    'copiedFilePairs': copied_file_pairs,
                     'cancelled': True,
                 }
+            if exclude_junk:
+                kept_dirs = []
+                for child_dir in child_dirs:
+                    dir_path = os.path.join(current_root, child_dir)
+                    try:
+                        dir_stat = os.lstat(dir_path)
+                        if os.path.islink(dir_path) or self._is_copy_project_reparse_point(dir_stat):
+                            continue
+                    except OSError:
+                        pass
+                    kept_dirs.append(child_dir)
+                child_dirs[:] = kept_dirs
+
             relative_root = os.path.relpath(current_root, source_copy_root)
             if relative_root in ('.', os.curdir):
                 relative_root = ''
@@ -17523,6 +17650,7 @@ Return ONLY the JSON object.
                     return {
                         'copiedFileCount': copied_file_count,
                         'failedFiles': failed_files,
+                        'copiedFilePairs': copied_file_pairs,
                         'cancelled': True,
                     }
                 source_dir = os.path.join(source_display, child_dir)
@@ -17541,9 +17669,19 @@ Return ONLY the JSON object.
                     return {
                         'copiedFileCount': copied_file_count,
                         'failedFiles': failed_files,
+                        'copiedFilePairs': copied_file_pairs,
                         'cancelled': True,
                     }
                 source_path = os.path.join(current_root, child_file)
+                if exclude_junk:
+                    if self._should_exclude_local_project_manager_file(child_file):
+                        continue
+                    try:
+                        file_stat = os.lstat(source_path)
+                        if os.path.islink(source_path) or self._is_copy_project_reparse_point(file_stat):
+                            continue
+                    except OSError:
+                        pass
                 destination_path = os.path.join(destination_root, child_file)
                 source_display_path = os.path.join(source_display, child_file)
                 destination_display_path = os.path.join(destination_display, child_file)
@@ -17553,6 +17691,7 @@ Return ONLY the JSON object.
                 try:
                     shutil.copy2(source_path, destination_path)
                     copied_file_count += 1
+                    copied_file_pairs.append((source_display_path, destination_display_path))
                 except Exception as e:
                     failed_files.append({
                         'source': source_display_path,
@@ -17567,10 +17706,11 @@ Return ONLY the JSON object.
             'copiedFileCount': copied_file_count,
             'skippedExistingCount': skipped_existing_count,
             'failedFiles': failed_files,
+            'copiedFilePairs': copied_file_pairs,
         }
 
     def _copy_folder_direct_files(
-        self, source_folder, destination_folder, skip_existing=False, progress_callback=None
+        self, source_folder, destination_folder, skip_existing=False, progress_callback=None, exclude_junk=False
     ):
         source_display_root = os.path.normpath(source_folder)
         destination_display_root = os.path.normpath(destination_folder)
@@ -17580,6 +17720,7 @@ Return ONLY the JSON object.
         copied_file_count = 0
         skipped_existing_count = 0
         failed_files = []
+        copied_file_pairs = []
         source_file_count = 0
 
         os.makedirs(destination_copy_root, exist_ok=True)
@@ -17599,6 +17740,8 @@ Return ONLY the JSON object.
 
                     if not self._is_copy_project_entry_file(entry, entry_stat):
                         continue
+                    if exclude_junk and self._should_exclude_local_project_manager_file(entry.name):
+                        continue
 
                     source_file_count += 1
                     source_path = entry.path
@@ -17612,6 +17755,7 @@ Return ONLY the JSON object.
                     try:
                         shutil.copy2(source_path, destination_path)
                         copied_file_count += 1
+                        copied_file_pairs.append((source_display_path, destination_display_path))
                     except Exception as e:
                         failed_files.append({
                             'source': source_display_path,
@@ -17632,6 +17776,7 @@ Return ONLY the JSON object.
             'copiedFileCount': copied_file_count,
             'skippedExistingCount': skipped_existing_count,
             'failedFiles': failed_files,
+            'copiedFilePairs': copied_file_pairs,
             'sourceFileCount': source_file_count,
         }
 
@@ -17643,10 +17788,12 @@ Return ONLY the JSON object.
         include_parent_root_files,
         skip_existing=False,
         progress_callback=None,
+        exclude_junk=False,
     ):
         copied_file_count = 0
         skipped_existing_count = 0
         failed_files = []
+        copied_file_pairs = []
         missing_child_folders = []
         copied_any_source_content = False
 
@@ -17656,10 +17803,12 @@ Return ONLY the JSON object.
                 destination_folder,
                 skip_existing=skip_existing,
                 progress_callback=progress_callback,
+                exclude_junk=exclude_junk,
             )
             copied_file_count += int(direct_files_result.get('copiedFileCount', 0) or 0)
             skipped_existing_count += int(direct_files_result.get('skippedExistingCount', 0) or 0)
             failed_files.extend(direct_files_result.get('failedFiles', []))
+            copied_file_pairs.extend(direct_files_result.get('copiedFilePairs', []))
             copied_any_source_content = int(direct_files_result.get('sourceFileCount', 0) or 0) > 0
 
         for child_name in self._normalize_copy_project_folder_names(selected_child_names):
@@ -17671,10 +17820,12 @@ Return ONLY the JSON object.
                     destination_child_folder,
                     skip_existing=skip_existing,
                     progress_callback=progress_callback,
+                    exclude_junk=exclude_junk,
                 )
                 copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                 skipped_existing_count += int(copy_result.get('skippedExistingCount', 0) or 0)
                 failed_files.extend(copy_result.get('failedFiles', []))
+                copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
                 copied_any_source_content = True
             else:
                 missing_child_folders.append(os.path.join(os.path.basename(source_folder), child_name))
@@ -17683,6 +17834,7 @@ Return ONLY the JSON object.
             'copiedFileCount': copied_file_count,
             'skippedExistingCount': skipped_existing_count,
             'failedFiles': failed_files,
+            'copiedFilePairs': copied_file_pairs,
             'missingChildFolders': missing_child_folders,
             'copiedAnySourceContent': copied_any_source_content,
         }
@@ -18766,6 +18918,7 @@ Return ONLY the JSON object.
             copied_file_count = 0
             skipped_existing_file_count = 0
             failed_files = []
+            copied_file_pairs = []
             report_progress = self._make_work_locally_progress_reporter(
                 launch_context, 'Copying locally'
             )
@@ -18795,12 +18948,14 @@ Return ONLY the JSON object.
                             bool(folder_request.get('includeParentRootFiles')),
                             skip_existing=skip_existing,
                             progress_callback=on_copied_file,
+                            exclude_junk=True,
                         )
                         if copy_result.get('copiedAnySourceContent'):
                             copied_folders.append(folder_name)
                         copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                         skipped_existing_file_count += int(copy_result.get('skippedExistingCount', 0) or 0)
                         failed_files.extend(copy_result.get('failedFiles', []))
+                        copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
                         missing_server_folders.extend(copy_result.get('missingChildFolders', []))
                     else:
                         copy_result = self._copy_folder_contents(
@@ -18808,24 +18963,37 @@ Return ONLY the JSON object.
                             destination_folder,
                             skip_existing=skip_existing,
                             progress_callback=on_copied_file,
+                            exclude_junk=True,
                         )
                         copied_folders.append(folder_name)
                         copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                         skipped_existing_file_count += int(copy_result.get('skippedExistingCount', 0) or 0)
                         failed_files.extend(copy_result.get('failedFiles', []))
+                        copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
                 else:
                     missing_server_folders.append(folder_name)
 
-            # Record what was just copied as the sync baseline. Without it, a file edited
-            # straight after the copy has no baseline, and a later change to the server
-            # copy would read as "one side is newer" instead of a conflict.
-            try:
-                self._compare_local_project_manager_files(
-                    local_project_path,
-                    normalized_server_path,
-                )
-            except Exception as e:
-                logging.warning(f"Could not record sync baselines after copying locally: {e}")
+            # Record baselines directly from the files just copied instead of re-walking
+            # the entire server project tree over the network.
+            if copied_file_pairs:
+                try:
+                    baseline_upserts = []
+                    for src_display, dst_display in copied_file_pairs:
+                        try:
+                            rel_path = os.path.relpath(dst_display, local_project_path)
+                            baseline_upserts.append(
+                                self._build_sync_baseline_for_paths(rel_path, dst_display, src_display)
+                            )
+                        except (OSError, ValueError):
+                            continue
+                    if baseline_upserts:
+                        _update_sync_baseline_files(
+                            local_project_path,
+                            normalized_server_path,
+                            upsert_entries=baseline_upserts,
+                        )
+                except Exception as e:
+                    logging.warning(f"Could not record sync baselines after copying locally: {e}")
 
             failed_file_count = len(failed_files)
             copy_warnings = []

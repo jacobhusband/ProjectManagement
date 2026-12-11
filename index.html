@@ -1481,7 +1481,10 @@
                 <div class="title">Work Locally</div>
                 <div class="muted tiny">Copy server project folders locally, or review local changes before copying them back to the server.</div>
             </div>
-            <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+            <div class="local-project-manager-header-actions">
+                <button class="btn ghost tiny" id="localProjectManagerRefreshBtn" type="button" hidden>Refresh</button>
+                <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+            </div>
         </div>
         <div class="modal-body stack tool-settings-body">
             <div id="localProjectManagerComparisonBanner" class="local-project-manager-banner" hidden></div>
@@ -1510,6 +1513,10 @@
                     <input type="checkbox" id="localProjectManagerAutoEnableInput" checked />
                     <span>Switch project to Work locally after copying</span>
                 </label>
+                <label id="localProjectManagerAutoDisableWrap" class="local-project-manager-auto-enable" hidden>
+                    <input type="checkbox" id="localProjectManagerAutoDisableInput" />
+                    <span>Switch project back to Server after syncing</span>
+                </label>
             </div>
             <div class="local-project-manager-footer-actions">
                 <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
@@ -1517,6 +1524,8 @@
                     hidden>Pull Server Updates</button>
                 <button class="btn ghost" id="localProjectManagerCopyToServerBtn" type="button"
                     hidden>Copy Local Changes to Server</button>
+                <button class="btn btn-accent" id="localProjectManagerSyncBothBtn" type="button"
+                    hidden>Sync Both Directions</button>
                 <button class="btn-primary" id="localProjectManagerSyncBtn" type="button"
                     disabled>Copy Selected Folders Locally</button>
             </div>

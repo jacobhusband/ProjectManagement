@@ -286,7 +286,7 @@ class LocalProjectSyncConflictTests(unittest.TestCase):
     def test_same_timestamp_with_different_sizes_is_a_conflict_without_a_baseline(self):
         rel_path = os.path.join("Electrical", "E04.00.dwg")
         self._write(self.server_dir, rel_path, "server copy", mtime=2_000_000_000)
-        self._write(self.local_dir, rel_path, "a different local copy", mtime=2_000_000_010)
+        self._write(self.local_dir, rel_path, "a different local copy", mtime=2_000_000_002)
 
         comparison = self.api._compare_local_project_manager_files(self.local_dir, self.server_dir)
 
@@ -563,6 +563,106 @@ class LocalProjectSyncConflictTests(unittest.TestCase):
 
 
 
+    def test_copy_project_locally_excludes_lock_and_junk_files_and_records_baselines_directly(self):
+        project_name = "Exclude Test Project"
+        server_project = os.path.join(self.temp_dir, "ServerExclude", project_name)
+        documents_root = os.path.join(self.temp_dir, "DocsExclude")
+        self._write(server_project, os.path.join("Electrical", "E01.dwg"), "dwg-data", mtime=2_000_000_000)
+        self._write(server_project, os.path.join("Electrical", "E01.dwl"), "alex\nWS-01\n", mtime=2_000_000_000)
+        self._write(server_project, os.path.join("Electrical", "E01.bak"), "bak-data", mtime=2_000_000_000)
+        self._write(server_project, os.path.join("Electrical", "~$Schedule.xlsx"), "lock", mtime=2_000_000_000)
+        self._write(server_project, os.path.join("Electrical", "plot.log"), "log", mtime=2_000_000_000)
+        self._write(server_project, os.path.join("Photos", "IMG_001.jpg"), "photo", mtime=2_000_000_000)
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=documents_root), \
+             patch.object(self.api, "_compare_local_project_manager_files") as mock_compare:
+            result = self.api.copy_project_locally(
+                server_project_path=server_project,
+                selected_folder_names=["Electrical"],
+            )
+
+        self.assertEqual("success", result["status"])
+        mock_compare.assert_not_called()
+        local_electrical = os.path.join(result["localProjectPath"], "Electrical")
+        self.assertTrue(os.path.isfile(os.path.join(local_electrical, "E01.dwg")))
+        self.assertFalse(os.path.exists(os.path.join(local_electrical, "E01.dwl")))
+        self.assertFalse(os.path.exists(os.path.join(local_electrical, "E01.bak")))
+        self.assertFalse(os.path.exists(os.path.join(local_electrical, "~$Schedule.xlsx")))
+        self.assertFalse(os.path.exists(os.path.join(local_electrical, "plot.log")))
+        baselines = main._get_sync_baseline_files(result["localProjectPath"], server_project)
+        self.assertIn(main._normalize_sync_metadata_file_key(os.path.join("Electrical", "E01.dwg")), baselines)
+
+    def test_pull_candidates_in_uncopied_folders_are_not_preselected(self):
+        self._write(self.local_dir, os.path.join("Electrical", "E01.dwg"), "same", mtime=2_000_000_000)
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "same", mtime=2_000_000_000)
+        self._write(self.server_dir, os.path.join("Electrical", "E02.dwg"), "new-e", mtime=2_000_000_100)
+        self._write(self.server_dir, os.path.join("Photos", "IMG_001.jpg"), "photo", mtime=2_000_000_100)
+
+        comparison = self.api._compare_local_project_manager_files(self.local_dir, self.server_dir)
+        by_path = {
+            os.path.normpath(entry["relativePath"]): entry
+            for entry in comparison["serverToLocalCandidates"]
+        }
+
+        e02 = by_path[os.path.join("Electrical", "E02.dwg")]
+        photo = by_path[os.path.join("Photos", "IMG_001.jpg")]
+        self.assertTrue(e02["selectedByDefault"])
+        self.assertEqual("Missing locally", e02["directionLabel"])
+        self.assertFalse(photo["selectedByDefault"])
+        self.assertEqual("Folder not copied locally", photo["directionLabel"])
+
+    def test_preview_surfaces_lock_warning_and_unselects_locked_destination(self):
+        rel_path = os.path.join("Electrical", "E09.dwg")
+        self._write(self.server_dir, rel_path, "server-old", mtime=2_000_000_000)
+        self._write(self.server_dir, os.path.join("Electrical", "E09.dwl"), "alex\nCAD-02\n", mtime=2_000_000_000)
+        self._write(self.local_dir, rel_path, "local-newer-edit", mtime=2_000_000_100)
+
+        comparison = self.api._compare_local_project_manager_files(self.local_dir, self.server_dir)
+        candidates = comparison["localToServerCandidates"]
+        self.assertEqual(1, len(candidates))
+        self.assertIn("alex", candidates[0]["lockWarning"])
+        self.assertFalse(candidates[0]["selectedByDefault"])
+
+    def test_quick_edit_after_10_seconds_without_baseline_wins_instead_of_conflict(self):
+        rel_path = os.path.join("Electrical", "E10.dwg")
+        self._write(self.server_dir, rel_path, "server-base", mtime=2_000_000_000)
+        self._write(self.local_dir, rel_path, "local-quick-edit", mtime=2_000_000_010)
+
+        comparison = self.api._compare_local_project_manager_files(self.local_dir, self.server_dir)
+        self.assertEqual(0, comparison["conflictCandidateCount"])
+        self.assertIn(rel_path, self._candidates(comparison, "localToServerCandidates"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows share locks only")
+    def test_pdf_held_open_without_sharing_is_reported_as_locked(self):
+        import ctypes
+        from ctypes import wintypes
+
+        rel_path = os.path.join("Electrical", "Cutsheet.pdf")
+        self._write(self.server_dir, rel_path, "%PDF-1.7", mtime=2_000_000_000)
+        pdf_path = os.path.join(self.server_dir, rel_path)
+        self.assertEqual("", self.api._detect_local_project_manager_file_lock(pdf_path))
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        ]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        # Open it the way a PDF viewer does: read access, no sharing.
+        holder = kernel32.CreateFileW(pdf_path, 0x80000000, 0, None, 3, 0x80, None)
+        self.assertNotIn(holder, (None, ctypes.c_void_p(-1).value))
+        try:
+            self.assertEqual(
+                "PDF is currently open in another application.",
+                self.api._detect_local_project_manager_file_lock(pdf_path),
+            )
+        finally:
+            kernel32.CloseHandle(holder)
+
+        self.assertEqual("", self.api._detect_local_project_manager_file_lock(pdf_path))
+
+
 class LocalProjectManagerComparisonScopeTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
@@ -775,6 +875,8 @@ class CopyProjectSourcePathResolutionTests(unittest.TestCase):
         self.assertEqual(
             os.path.normpath(resolution["path"]), os.path.normpath(project_dir)
         )
+
+
 
 
 if __name__ == "__main__":
