@@ -22,7 +22,7 @@ class ActivityTrayUiTests(unittest.TestCase):
         self.assertIn('class="activity-tray-header"', text)
         self.assertIn("Activity", text)
         self.assertIn("No activity yet.", text)
-        self.assertIn("Clear Completed", text)
+        self.assertIn("Clear completed", text)
 
     def test_activity_tray_styles_exist(self):
         text = STYLES_CSS_PATH.read_text(encoding="utf-8")
@@ -81,7 +81,7 @@ class ActivityTrayUiTests(unittest.TestCase):
         self.assertIn('textContent: "Accept"', text)
         self.assertIn('"Compare Old vs New"', text)
         self.assertIn('`${isQueued ? "Queued" : "Started"}: ${formatActivityDateTime(startedAt)}`', text)
-        self.assertIn('textContent: `Ended: ${formatActivityDateTime(endedAt)}`', text)
+        self.assertIn('title: `Ended: ${formatActivityDateTime(endedAt)}`', text)
         self.assertIn('"data-activity-duration-id": item.id', text)
         self.assertIn('"data-activity-action": "copy-combined-pdf"', text)
         self.assertIn('"data-activity-action": "open-combined-pdf"', text)

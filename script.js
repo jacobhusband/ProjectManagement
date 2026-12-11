@@ -11878,6 +11878,20 @@ function formatActivityDateTime(timestamp) {
   }).format(new Date(normalized));
 }
 
+// The tray shows a short stamp (time only for today); the full one stays in
+// the tooltip.
+function formatActivityTimeShort(timestamp) {
+  const normalized = normalizeActivityTimestamp(timestamp);
+  if (!normalized) return "Unknown";
+  const date = new Date(normalized);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(undefined, {
+    ...(sameDay ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
 function formatActivityDuration(startedAt, endedAt = Date.now()) {
   const start = normalizeActivityTimestamp(startedAt);
   const end = normalizeActivityTimestamp(endedAt, Date.now());
@@ -11890,6 +11904,28 @@ function formatActivityDuration(startedAt, endedAt = Date.now()) {
     .map((part) => String(part).padStart(2, "0"))
     .join(":");
   return days ? `${days}d ${clock}` : clock;
+}
+
+// Tray-sized duration: "45s", "2m 05s", "1h 02m", "3d 4h".
+function formatActivityDurationShort(startedAt, endedAt = Date.now()) {
+  const start = normalizeActivityTimestamp(startedAt);
+  const end = normalizeActivityTimestamp(endedAt, Date.now());
+  const totalSeconds = Math.max(0, Math.floor((end - start) / 1000));
+  const pad = (part) => String(part).padStart(2, "0");
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${pad(minutes)}m`;
+  if (minutes) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
+// Finished: the bare duration (its tooltip names it); running: "… elapsed".
+function formatActivityTrayDuration(isTerminal, startedAt, endedAt) {
+  const short = formatActivityDurationShort(startedAt, endedAt);
+  return isTerminal ? short : `${short} elapsed`;
 }
 
 function updateActivityTimingDurations(now = Date.now()) {
@@ -11908,7 +11944,8 @@ function updateActivityTimingDurations(now = Date.now()) {
     const endedAt = isTerminal
       ? normalizeActivityTimestamp(activity.endedAt, now)
       : now;
-    node.textContent = `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
+    node.textContent = formatActivityTrayDuration(isTerminal, activity.startedAt, endedAt);
+    node.title = `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
       activity.startedAt,
       endedAt
     )}`;
@@ -12373,7 +12410,13 @@ function renderActivityTray() {
   const activeCount = items.filter((item) => isRunningActivityStatus(item.status)).length;
   const queuedCount = items.filter((item) => isQueuedActivityStatus(item.status)).length;
   const completedCount = items.length - activeCount - queuedCount;
-  counts.textContent = `${activeCount} active, ${queuedCount} queued, ${completedCount} completed`;
+  const countParts = [
+    activeCount ? `${activeCount} running` : "",
+    queuedCount ? `${queuedCount} queued` : "",
+    completedCount ? `${completedCount} done` : "",
+  ].filter(Boolean);
+  counts.textContent = countParts.join(" · ") || "Nothing running";
+  counts.title = `${activeCount} active, ${queuedCount} queued, ${completedCount} completed`;
 
   if (!items.length) {
     tray.hidden = true;
@@ -12437,9 +12480,11 @@ function renderActivityTray() {
     );
     const failureSummary =
       status === ACTIVITY_STATUS.ERROR ? describeActivityFailure(item.message) : "";
+    const messageText = failureSummary || item.message || "Working...";
     const message = el("div", {
       className: "activity-card-message",
-      textContent: failureSummary || item.message || "Working...",
+      textContent: messageText,
+      title: messageText,
     });
     const isTerminal = isTerminalActivityStatus(status);
     const isQueued = isQueuedActivityStatus(status);
@@ -12460,7 +12505,7 @@ function renderActivityTray() {
     const timing = el("div", { className: "activity-card-timing" }, [
       el("span", {
         className: "activity-card-timing-item",
-        textContent: `${isQueued ? "Queued" : "Started"}: ${formatActivityDateTime(startedAt)}`,
+        textContent: `${isQueued ? "Queued" : "Started"} ${formatActivityTimeShort(startedAt)}`,
         title: `${isQueued ? "Queued" : "Started"}: ${formatActivityDateTime(startedAt)}`,
       }),
     ]);
@@ -12468,7 +12513,7 @@ function renderActivityTray() {
       timing.appendChild(
         el("span", {
           className: "activity-card-timing-item",
-          textContent: `Ended: ${formatActivityDateTime(endedAt)}`,
+          textContent: `Ended ${formatActivityTimeShort(endedAt)}`,
           title: `Ended: ${formatActivityDateTime(endedAt)}`,
         })
       );
@@ -12478,10 +12523,7 @@ function renderActivityTray() {
         className: "activity-card-timing-item activity-card-duration",
         textContent: isQueued
           ? "Waiting to start"
-          : `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
-              startedAt,
-              isTerminal ? endedAt : Date.now()
-            )}`,
+          : formatActivityTrayDuration(isTerminal, startedAt, isTerminal ? endedAt : Date.now()),
         "data-activity-duration-id": item.id,
       })
     );
@@ -12716,7 +12758,8 @@ function renderActivityTray() {
     content.append(header, message);
     if (publishTargetLine) content.append(publishTargetLine);
     content.append(timing);
-    if (!stoppedLabel) content.append(progress);
+    // Queued and finished runs have nothing for a bar to show.
+    if (!isTerminal && !isQueued) content.append(progress);
     if (actions.childNodes.length) {
       content.appendChild(actions);
     }
