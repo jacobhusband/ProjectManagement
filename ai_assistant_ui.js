@@ -6,8 +6,6 @@
   // of all projects, deliverables, due dates, notes, and timesheets.
 
   const STORAGE_AGENT_KEY = "acies_ai_assistant_agent_v1";
-  const STORAGE_WORKSPACE_CONTEXT_KEY = "acies_ai_assistant_workspace_context_v1"; // legacy on/off
-  const STORAGE_CONTEXT_SOURCES_KEY = "acies_ai_assistant_context_sources_v1";
 
   // What a chat can attach as context. Mirrors CONTEXT_SOURCES in local_agent_service.py.
   const CONTEXT_SOURCE_DEFS = [
@@ -24,8 +22,11 @@
     { id: "folder_emails", label: "📂 Folder + emails", sources: ["folder", "emails"], needsFolder: true },
     { id: "everything", label: "🧠 Everything", sources: ["deliverables", "emails", "folder", "timesheets", "notes"] },
   ];
-  const DEFAULT_CONTEXT_SOURCES = ["deliverables", "timesheets", "notes"];
-  const DELIVERABLE_DEFAULT_CONTEXT_SOURCES = ["folder", "emails"];
+  // A chat starts with no extra context: just the selected project's folder, when
+  // there is one. The user adds anything else from the + Context menu.
+  const DEFAULT_CONTEXT_SOURCES = ["folder"];
+  // What chats saved before per-source context attached when context was on.
+  const LEGACY_CONTEXT_SOURCES = ["deliverables", "timesheets", "notes"];
   const STORAGE_WIDTH_KEY = "acies_ai_assistant_width_v1"; // legacy: width only
   const STORAGE_LAYOUT_KEY = "acies_ai_assistant_layout_v1";
   const STORAGE_POPOUT_GEOMETRY_KEY = "acies_ai_assistant_popout_geometry_v1";
@@ -76,8 +77,7 @@
     manualContextOverride: false,
     // Context attached to the chat ({ deliverables, emails, folder, timesheets, notes }).
     // All off = message only: just the message and attachments, fewest input tokens.
-    contextSources: readContextSourcesPreference(),
-    contextMenuOpen: false,
+    contextSources: defaultContextSources(),
     emailAccess: null, // { desktopOutlook, agents: { codex|claude|antigravity: { available, via, message } } }
     emailAccessLoading: false,
     pendingImages: [], // { id, path, name, dataUrl }
@@ -88,7 +88,7 @@
     integrationsLoading: false,
     historySessions: [],
     historyQuery: "",
-    projectPickerOpen: false,
+    scopeMenuOpen: false, // header menu: project, deliverable, and context
     agentMenuOpen: false,
     moreMenuOpen: false,
     layoutMenuOpen: false,
@@ -128,35 +128,13 @@
   // Chats saved before per-source context only had an on/off flag and a folder flag.
   function contextSourcesFromLegacy(seed) {
     if (seed && seed.includeWorkspaceContext === false) return makeContextSources([]);
-    const keys = DEFAULT_CONTEXT_SOURCES.slice();
+    const keys = LEGACY_CONTEXT_SOURCES.slice();
     if (seed?.includeProjectFolder) keys.push("folder");
     return makeContextSources(keys);
   }
 
-  function readContextSourcesPreference() {
-    try {
-      const saved = normalizeContextSources(JSON.parse(window.localStorage?.getItem(STORAGE_CONTEXT_SOURCES_KEY) || "null"));
-      if (saved) return saved;
-      if (window.localStorage?.getItem(STORAGE_WORKSPACE_CONTEXT_KEY) === "off") return makeContextSources([]);
-    } catch {
-      /* storage unavailable or unreadable */
-    }
+  function defaultContextSources() {
     return makeContextSources(DEFAULT_CONTEXT_SOURCES);
-  }
-
-  function saveContextSourcesPreference(sources) {
-    try {
-      window.localStorage?.setItem(STORAGE_CONTEXT_SOURCES_KEY, JSON.stringify(sources));
-    } catch {
-      /* storage unavailable */
-    }
-  }
-
-  function defaultContextSourcesForScope(focusDeliverableId = "") {
-    if (String(focusDeliverableId || "").trim()) {
-      return makeContextSources(DELIVERABLE_DEFAULT_CONTEXT_SOURCES);
-    }
-    return readContextSourcesPreference();
   }
 
   function focusedProjectFolder(project) {
@@ -224,7 +202,7 @@
     if (!bridge?.ai_agent_get_email_access) return Promise.resolve();
     if (emailAccessPromise) return emailAccessPromise;
     state.emailAccessLoading = true;
-    if (state.contextMenuOpen) renderContextMenu();
+    if (state.scopeMenuOpen) renderScopeMenuSections();
     emailAccessPromise = (async () => {
       try {
         const res = await bridge.ai_agent_get_email_access(Boolean(force));
@@ -234,8 +212,7 @@
       } finally {
         state.emailAccessLoading = false;
         emailAccessPromise = null;
-        refreshContextChips();
-        renderQuickRecsBar();
+        refreshScopeHeader();
         if (state.messages.length === 0) renderEmptyState();
       }
     })();
@@ -264,7 +241,7 @@
       focusProjectId,
       focusDeliverableId,
       focusDeliverableName,
-      contextSources: explicitSources || defaultContextSourcesForScope(focusDeliverableId),
+      contextSources: explicitSources || defaultContextSources(),
       allowOutputWrites: false,
       manualScopeOverride: Boolean(seed.manualScopeOverride),
       manualContextOverride: Boolean(seed.manualContextOverride),
@@ -308,7 +285,7 @@
     state.focusProjectId = chat.focusProjectId;
     state.focusDeliverableId = chat.focusDeliverableId;
     state.focusDeliverableName = chat.focusDeliverableName;
-    state.contextSources = { ...(chat.contextSources || defaultContextSourcesForScope(chat.focusDeliverableId)) };
+    state.contextSources = { ...(chat.contextSources || defaultContextSources()) };
     state.manualScopeOverride = chat.manualScopeOverride;
     state.manualContextOverride = Boolean(chat.manualContextOverride);
     state.lastQuickCommand = chat.lastQuickCommand || "";
@@ -446,8 +423,7 @@
       activeAssistantChatId = "";
     }
 
-    refreshContextChips();
-    renderQuickRecsBar();
+    refreshScopeHeader();
     updateAgentHeader();
     updateSendButton();
     renderActiveChatsBar();
@@ -1247,18 +1223,16 @@
     state.agentMenuOpen = false;
     state.moreMenuOpen = false;
     state.layoutMenuOpen = false;
-    state.projectPickerOpen = false;
-    state.contextMenuOpen = false;
-    const contextMenu = byId("aiContextMenuPopover");
-    if (contextMenu) contextMenu.hidden = true;
+    state.scopeMenuOpen = false;
+    const scopeMenu = byId("aiScopeMenu");
+    if (scopeMenu) scopeMenu.hidden = true;
+    byId("aiScopeBtn")?.setAttribute("aria-expanded", "false");
     const agentMenu = byId("aiAgentMenu");
     const moreMenu = byId("aiMoreMenu");
-    const projPicker = byId("aiProjectPickerPopover");
     if (agentMenu) agentMenu.hidden = true;
     if (moreMenu) moreMenu.hidden = true;
     const layoutMenu = byId("aiLayoutMenu");
     if (layoutMenu) layoutMenu.hidden = true;
-    if (projPicker) projPicker.hidden = true;
   }
 
   function renderAgentMenu() {
@@ -1340,8 +1314,7 @@
     } catch {}
     updateAgentHeader();
     renderAgentMenu();
-    refreshContextChips(); // email context and email actions depend on the agent
-    renderQuickRecsBar();
+    refreshScopeHeader(); // email context and email actions depend on the agent
     if (state.messages.length === 0) {
       renderEmptyState();
     } else {
@@ -1367,154 +1340,47 @@
   }
 
   // =========================================================================
-  //  Context Chips & Project Scope Picker
+  //  Chat Scope Menu (project, deliverable, context)
   // =========================================================================
 
-  function refreshContextChips() {
-    const host = byId("aiContextChips");
-    if (!host) return;
-    host.textContent = "";
-
-    const projects = getProjectsDb();
+  // The chat's project, deliverable, and context live in the header: its title
+  // names what the chat is about, and clicking it opens one menu to change them.
+  function refreshScopeHeader() {
     const focused = getFocusedProject();
     const activeKeys = activeContextSourceKeys(state.contextSources, focused);
     const withContext = activeKeys.length > 0;
+    const projects = getProjectsDb();
 
-    // Context chip: opens the menu of sources (deliverables, emails, folder, ...).
-    const activeDefs = CONTEXT_SOURCE_DEFS.filter((d) => activeKeys.includes(d.key));
-    const contextLabel = !withContext
-      ? "Message only"
-      : activeDefs.length === 1
-        ? activeDefs[0].label
-        : activeDefs.map((d) => d.icon).join(" ");
-    const contextChip = el(
-      "button",
-      {
-        type: "button",
-        className: `ai-context-chip ai-context-toggle${withContext ? " is-active" : " is-off"}`,
-        "aria-haspopup": "true",
-        "aria-expanded": state.contextMenuOpen ? "true" : "false",
-        title: withContext
-          ? `Context attached: ${activeDefs.map((d) => d.label).join(", ")}. Click to choose what to include.`
-          : "Continue this chat without attaching app data. Click to choose sources.",
-      },
-      [
-        el("span", { textContent: withContext ? "🧠" : "💬" }),
-        el("span", { className: "ai-context-chip-label", textContent: contextLabel }),
-        el("span", { className: "ai-context-chip-clear", textContent: "▾" }),
-      ]
-    );
-    contextChip.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const willOpen = !state.contextMenuOpen;
-      closeAllPopovers();
-      if (willOpen) {
-        state.contextMenuOpen = true;
-        renderContextMenu();
-        void refreshEmailAccess();
+    const btn = byId("aiScopeBtn");
+    if (btn) {
+      btn.textContent = "";
+      const activeDefs = CONTEXT_SOURCE_DEFS.filter((d) => activeKeys.includes(d.key));
+      const contextLine = activeDefs.length
+        ? `Context: ${activeDefs.map((d) => d.label).join(", ")}.`
+        : "No context attached beyond your message.";
+      const scopeLine = focused
+        ? `${formatProjectShortLabel(focused)}${state.focusDeliverableName ? ` · ${state.focusDeliverableName}` : ""}`
+        : `All projects (${projects.length})`;
+      btn.title = `${scopeLine}. ${contextLine} Click to change the project or context.`;
+      btn.setAttribute("aria-expanded", state.scopeMenuOpen ? "true" : "false");
+      btn.appendChild(
+        el("span", {
+          className: "ai-scope-project",
+          textContent: focused ? formatProjectShortLabel(focused) : "All projects",
+        })
+      );
+      if (focused && state.focusDeliverableName) {
+        btn.appendChild(el("span", { className: "ai-scope-sep", textContent: "›", "aria-hidden": "true" }));
+        btn.appendChild(el("span", { className: "ai-scope-dlv", textContent: state.focusDeliverableName }));
       }
-      refreshContextChips();
-    });
-    host.appendChild(contextChip);
-
-    const agent = getSelectedAgent();
-    if (agent.isInstalled && agent.isCliHeadless !== false) {
-      const writesEnabled = state.chats.get(state.activeChatId)?.allowOutputWrites === true;
-      const writeChip = el("button", {
-        type: "button",
-        className: `ai-context-chip${writesEnabled ? " is-active" : ""}`,
-        "aria-pressed": String(writesEnabled),
-        title: "Allow this chat to save files to its output folder.",
-        textContent: "Write files",
-      });
-      writeChip.addEventListener("click", () => {
-        const chat = getActiveChat();
-        chat.allowOutputWrites = !chat.allowOutputWrites;
-        writeChip.setAttribute("aria-pressed", String(chat.allowOutputWrites));
-        writeChip.classList.toggle("is-active", chat.allowOutputWrites);
-      });
-      host.appendChild(writeChip);
+      btn.appendChild(el("span", { className: "ai-scope-caret", textContent: "▾", "aria-hidden": "true" }));
     }
+
+    if (state.scopeMenuOpen) renderScopeMenuSections();
 
     const input = byId("aiChatInput");
-
-    // Primary scope chip: All Projects vs Focused Project
-    const scopeChip = el(
-      "button",
-      {
-        type: "button",
-        className: `ai-context-chip${focused ? " is-active" : ""}`,
-        title: focused
-          ? `Focused on just ${formatProjectShortLabel(focused)} (other projects excluded). Click to switch scope.`
-          : `Covers all ${projects.length} projects. Click to focus on one project.`,
-      },
-      [
-        el("span", { textContent: focused ? "📁" : "🌐" }),
-        el("span", {
-          className: "ai-context-chip-label",
-          textContent: focused
-            ? formatProjectShortLabel(focused)
-            : `All projects (${projects.length})`,
-        }),
-        el("span", { className: "ai-context-chip-clear", textContent: "▾" }),
-      ]
-    );
-    scopeChip.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const willOpen = !state.projectPickerOpen;
-      closeAllPopovers();
-      if (willOpen) {
-        state.projectPickerOpen = true;
-        renderProjectPicker("");
-        const pop = byId("aiProjectPickerPopover");
-        if (pop) pop.hidden = false;
-        window.setTimeout(() => byId("aiProjectPickerSearch")?.focus(), 20);
-      }
-    });
-    host.appendChild(scopeChip);
-
-    if (focused) {
-      // Selected deliverable badge chip (auto-populated when clicking a deliverable)
-      if (state.focusDeliverableId && state.focusDeliverableName) {
-        const dlvChip = el(
-          "button",
-          {
-            type: "button",
-            className: "ai-context-chip is-deliverable",
-            title: `Selected deliverable: ${state.focusDeliverableName}. Click to clear deliverable focus while staying on this project.`,
-          },
-          [
-            el("span", { textContent: "📌" }),
-            el("span", { className: "ai-context-chip-label", textContent: state.focusDeliverableName }),
-            el("span", { className: "ai-context-chip-clear", textContent: "✕" }),
-          ]
-        );
-        dlvChip.addEventListener("click", () => {
-          setFocusProject(state.focusProjectId, { deliverableId: "", deliverableName: "", manual: true });
-        });
-        host.appendChild(dlvChip);
-      }
-
-      // Clear focus chip
-      const clearBtn = el(
-        "button",
-        {
-          type: "button",
-          className: "ai-context-chip",
-          title: "Switch back to All Projects scope",
-        },
-        [el("span", { textContent: "✕ All projects" })]
-      );
-      clearBtn.addEventListener("click", () => {
-        setFocusProject("", { manual: true });
-      });
-      host.appendChild(clearBtn);
-    }
-
-    if (state.contextMenuOpen) renderContextMenu();
-
     if (input && !withContext) {
-      input.placeholder = "Ask anything — no workspace context attached…";
+      input.placeholder = "Ask anything…";
     } else if (input) {
       input.placeholder = focused
         ? state.focusDeliverableName
@@ -1524,41 +1390,87 @@
     }
   }
 
+  function toggleScopeMenu() {
+    const willOpen = !state.scopeMenuOpen;
+    closeAllPopovers();
+    if (willOpen) {
+      state.scopeMenuOpen = true;
+      renderScopeMenu();
+      void refreshEmailAccess();
+      window.setTimeout(() => byId("aiProjectPickerSearch")?.focus(), 20);
+    }
+    refreshScopeHeader();
+  }
+
+  // Builds the menu: a project search, the selected deliverable, then the context
+  // sources. Ticking a source re-renders only the lower sections, so a search in
+  // progress is kept.
+  function renderScopeMenu() {
+    const pop = byId("aiScopeMenu");
+    if (!pop) return;
+    pop.textContent = "";
+    pop.hidden = false;
+
+    pop.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Project" }));
+    const search = el("input", {
+      id: "aiProjectPickerSearch",
+      className: "ai-project-picker-search",
+      type: "search",
+      placeholder: "Filter by project number, name, or nickname…",
+      "aria-label": "Filter projects",
+    });
+    search.addEventListener("input", () => renderProjectPicker(search.value || ""));
+    pop.appendChild(el("div", { className: "ai-project-picker-search-wrap" }, [search]));
+    pop.appendChild(el("div", { id: "aiProjectPickerList", className: "ai-project-picker-list" }));
+    pop.appendChild(el("div", { id: "aiScopeMenuSections" }));
+
+    renderProjectPicker("");
+    renderScopeMenuSections();
+  }
+
+  function renderScopeMenuSections() {
+    const host = byId("aiScopeMenuSections");
+    if (!host) return;
+    host.textContent = "";
+
+    const focused = getFocusedProject();
+    if (focused && state.focusDeliverableId && state.focusDeliverableName) {
+      host.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Deliverable" }));
+      const remove = el("button", {
+        type: "button",
+        className: "ai-scope-remove-dlv",
+        textContent: "Remove",
+        title: "Keep this project but stop focusing on this deliverable",
+      });
+      remove.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setFocusProject(state.focusProjectId, { deliverableId: "", deliverableName: "", manual: true });
+      });
+      host.appendChild(
+        el("div", { className: "ai-scope-dlv-row" }, [
+          el("span", { className: "ai-scope-dlv-name", textContent: `📌 ${state.focusDeliverableName}` }),
+          remove,
+        ])
+      );
+    }
+
+    appendContextSections(host, focused);
+  }
+
   function setContextSources(sources) {
     state.contextSources = makeContextSources(CONTEXT_SOURCE_DEFS.map((d) => d.key).filter((k) => sources[k]));
     state.manualContextOverride = true;
-    if (!state.focusDeliverableId) {
-      saveContextSourcesPreference(state.contextSources);
-    }
     syncActiveChatScopeFromView();
-    refreshContextChips();
-    renderQuickRecsBar();
+    refreshScopeHeader();
     if (state.messages.length === 0) renderEmptyState();
   }
 
-  function renderContextMenu() {
-    const composer = byId("aiComposerArea");
-    if (!composer) return;
-    let pop = byId("aiContextMenuPopover");
-    if (!pop) {
-      pop = el("div", {
-        id: "aiContextMenuPopover",
-        className: "ai-project-picker-popover ai-context-menu",
-        role: "dialog",
-        "aria-label": "Context to include",
-      });
-      composer.prepend(pop);
-    }
-    pop.textContent = "";
-    pop.hidden = !state.contextMenuOpen;
-    if (!state.contextMenuOpen) return;
-
-    const focused = getFocusedProject();
+  function appendContextSections(pop, focused) {
     const hasFolder = Boolean(focusedProjectFolder(focused));
     const current = activeContextSourceKeys(state.contextSources, focused);
     const emailsBlocked = emailsBlockedForAgent();
 
-    pop.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Quick picks" }));
+    pop.appendChild(el("div", { className: "ai-popover-section-label", textContent: "Context" }));
     const presetRow = el("div", { className: "ai-context-presets" });
     for (const preset of CONTEXT_PRESETS) {
       const needsEmails = preset.sources.includes("emails");
@@ -1585,12 +1497,6 @@
     }
     pop.appendChild(presetRow);
 
-    pop.appendChild(
-      el("div", {
-        className: "ai-popover-section-label",
-        textContent: focused ? `Include for ${formatProjectShortLabel(focused)}` : "Include (all projects)",
-      })
-    );
     const list = el("div", { className: "ai-context-source-list" });
     for (const def of CONTEXT_SOURCE_DEFS) {
       const isEmails = def.key === "emails";
@@ -1625,7 +1531,7 @@
     pop.appendChild(
       el("div", {
         className: "ai-context-menu-foot",
-        textContent: "Your conversation continues when you change sources. Quick actions include their own sources.",
+        textContent: "New chats start with just the project's folder. Quick actions bring their own context.",
       })
     );
   }
@@ -1639,21 +1545,12 @@
     if (manual) state.manualScopeOverride = true;
     if (!projectChanged && !dlvChanged) return;
 
-    const hadDeliverable = Boolean(state.focusDeliverableId);
-    const hasDeliverable = Boolean(normDlvId);
     state.focusProjectId = normalized;
     state.focusDeliverableId = normDlvId;
     state.focusDeliverableName = normDlvName;
-    if (hadDeliverable !== hasDeliverable || (hasDeliverable && dlvChanged && state.messages.length === 0)) {
-      state.manualContextOverride = false;
-      state.contextSources = defaultContextSourcesForScope(normDlvId);
-    } else if (!state.manualContextOverride) {
-      state.contextSources = defaultContextSourcesForScope(normDlvId);
-    }
     syncActiveChatScopeFromView();
 
-    refreshContextChips();
-    renderQuickRecsBar();
+    refreshScopeHeader();
     if (state.messages.length === 0) {
       renderEmptyState();
     } else if (announce && projectChanged && state.open && !state.busy) {
@@ -1767,84 +1664,8 @@
   }
 
   // =========================================================================
-  //  Quick Commands & Quick Recommendations Strip
+  //  Quick Commands
   // =========================================================================
-
-  function renderQuickRecsBar() {
-    const bar = byId("aiQuickRecsBar");
-    if (!bar) return;
-    bar.textContent = "";
-
-    const focused = getFocusedProject();
-    const items = focused
-      ? [
-          {
-            label: "🎯 What to do & watch out for",
-            title: "Look into this deliverable/project and summarize what you need to do and be aware of",
-            cmd: "deliverable_briefing",
-          },
-          {
-            label: "📄 Review submittal → PDF Editor",
-            title: "Review this project's submittal PDF and open it in AciesPDFEditor",
-            cmd: "review_submittal",
-          },
-          {
-            label: "✉️ Draft me an email",
-            title: "Draft a professional email for this project/deliverable with one-click Open in Outlook",
-            cmd: "draft_email",
-          },
-          {
-            label: "📧 Check emails",
-            title: "Check recent Outlook emails for updates or new deliverables on this project",
-            cmd: "check_email_deliverables",
-          },
-          {
-            label: "⏱️ Fill today's timesheet",
-            title: "Fill out today's timesheet based on what you completed and emailed today",
-            cmd: "fill_timesheet_today",
-          },
-        ]
-      : [
-          {
-            label: "📧 Check email for deliverables",
-            title: "Scan recent Outlook inbox emails for new projects, deliverables, or updates",
-            cmd: "check_email_deliverables",
-          },
-          {
-            label: "⏱️ Fill today's timesheet",
-            title: "Fill out today's timesheet based on what you completed and emailed today",
-            cmd: "fill_timesheet_today",
-          },
-          {
-            label: "✉️ Draft me an email",
-            title: "Draft a professional email with one-click Open in Outlook",
-            cmd: "draft_email",
-          },
-          {
-            label: "📄 Open AciesPDFEditor",
-            title: "Pick a submittal PDF and open it directly in AciesPDFEditor",
-            cmd: "open_pdf_editor",
-          },
-          {
-            label: "📅 What's due this week?",
-            title: "Prioritized briefing of overdue and upcoming deliverables",
-            cmd: "whats_due_week",
-          },
-        ];
-
-    for (const item of items) {
-      const blocked = quickCommandBlockedReason(item.cmd);
-      const btn = el("button", {
-        type: "button",
-        className: "ai-quick-rec-pill",
-        title: blocked || item.title,
-        disabled: state.busy || Boolean(blocked),
-        textContent: item.label,
-      });
-      btn.addEventListener("click", () => void runQuickCommand(item.cmd));
-      bar.appendChild(btn);
-    }
-  }
 
   async function runQuickCommand(commandId, { extraNote = "" } = {}) {
     if (state.busy) return;
@@ -1913,7 +1734,7 @@
       }
       state.contextSources = { ...state.contextSources, folder: true };
       syncActiveChatScopeFromView();
-      refreshContextChips();
+      refreshScopeHeader();
 
       let autoOpenedNote = "";
       let topPdf = null;
@@ -2020,12 +1841,16 @@
       if (state.agents.length > 0 && installedCount === 0) {
         subEl.textContent =
           "I couldn't find Claude Code, Codex CLI, or Antigravity CLI on this PC. Install one of them and click Re-scan under the agent picker.";
-      } else if (focused) {
-        subEl.textContent = state.focusDeliverableName
-          ? `Focused on just ${formatProjectShortLabel(focused)} (selected deliverable: ${state.focusDeliverableName}). Other projects are excluded so answers stay on target.`
-          : `Focused on just ${formatProjectShortLabel(focused)} — other projects are excluded. Ask about deliverables, notes, tasks, or draft updates.`;
       } else {
-        subEl.textContent = `Connected to all ${projectCount} projects, deliverables, notes, and recent timesheets via ${getSelectedAgent().displayName}.`;
+        const attached = CONTEXT_SOURCE_DEFS.filter((d) => activeContextSourceKeys(state.contextSources, focused).includes(d.key))
+          .map((d) => d.label.toLowerCase());
+        const scope = focused
+          ? `Focused on ${formatProjectShortLabel(focused)}${state.focusDeliverableName ? ` · ${state.focusDeliverableName}` : ""}.`
+          : `Working across all ${projectCount} projects.`;
+        const context = attached.length
+          ? `Context: ${attached.join(", ")}.`
+          : "No context attached yet.";
+        subEl.textContent = `${scope} ${context} Click the chat title above to change either, or start with a suggestion below.`;
       }
     }
 
@@ -2666,6 +2491,40 @@
     ]);
   }
 
+  // Chats are read-only until the agent asks to save something: the reply carries
+  // a writeAccessRequest, and allowing it turns on file writing for this chat and
+  // tells the agent to go ahead.
+  function buildWriteAccessCard(msg, request) {
+    const chat = getActiveChat();
+    const granted = Boolean(msg.writeAccessGranted);
+    const canWrite = getSelectedAgent().isCliHeadless !== false;
+    const btn = el("button", {
+      type: "button",
+      className: "btn btn-primary tiny",
+      textContent: granted ? "✓ File writing allowed" : "Allow file writing",
+      title: canWrite ? "" : `${getSelectedAgent().displayName} can't save files from the app.`,
+      disabled: granted || !canWrite || Boolean(chat.busy),
+    });
+    btn.addEventListener("click", () => void grantWriteAccess(msg));
+    return el("div", { className: "ai-reply-action-card" }, [
+      el("div", { className: "ai-reply-action-title", textContent: "📝 Needs permission to save files" }),
+      el("div", {
+        className: "ai-reply-action-sub",
+        textContent: `${request?.reason ? `${request.reason} ` : ""}Files go to this chat's own output folder; your project files and records aren't changed.`,
+      }),
+      el("div", { className: "ai-reply-action-btns" }, [btn]),
+    ]);
+  }
+
+  async function grantWriteAccess(msg) {
+    const chat = getActiveChat();
+    if (chat.busy || msg.writeAccessGranted) return;
+    chat.allowOutputWrites = true;
+    msg.writeAccessGranted = true;
+    renderTranscript();
+    await sendMessage("File writing is allowed now. Go ahead and save the files.");
+  }
+
   function buildPdfEditorActionCard(pdfActions) {
     if (!Array.isArray(pdfActions) || !pdfActions.length) return null;
     const btns = el("div", { className: "ai-reply-action-btns" });
@@ -2978,48 +2837,7 @@
     ]);
   }
 
-  function buildFollowUpChips(msg) {
-    const focused = getFocusedProject();
-    const cmd = msg.quickCommand || "";
-    const chips = [];
-
-    if (cmd === "deliverable_briefing") {
-      chips.push({ label: "✉️ Draft me an email about this", run: () => void runQuickCommand("draft_email", { extraNote: "Follow up on the action items and open questions from the briefing above" }) });
-      chips.push({ label: "📄 Review submittal in PDF Editor", run: () => void runQuickCommand("review_submittal") });
-      chips.push({ label: "⏱️ Log hours for today", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
-    } else if (cmd === "check_email_deliverables") {
-      chips.push({ label: "✉️ Draft a reply email", run: () => void runQuickCommand("draft_email", { extraNote: "Draft a concise reply acknowledging the highest-priority email above" }) });
-      chips.push({ label: "⏱️ Fill today's timesheet", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
-    } else if (cmd === "review_submittal") {
-      chips.push({ label: "✉️ Draft submittal review email", run: () => void runQuickCommand("draft_email", { extraNote: "Draft a submittal review transmittal / comment summary email based on the review above" }) });
-      chips.push({ label: "⏱️ Log submittal review hours", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
-    } else if (cmd === "fill_timesheet_today") {
-      chips.push({ label: "📅 What's due next?", run: () => void runQuickCommand("whats_due_week") });
-      chips.push({ label: "📧 Check email for new deliverables", cmd: "check_email_deliverables", run: () => void runQuickCommand("check_email_deliverables") });
-    } else {
-      chips.push({ label: "✉️ Draft me an email", run: () => void runQuickCommand("draft_email") });
-      if (focused) {
-        chips.push({ label: "📄 Open submittal in PDF Editor", run: () => void runQuickCommand("review_submittal") });
-      }
-      chips.push({ label: "⏱️ Fill today's timesheet", cmd: "fill_timesheet_today", run: () => void runQuickCommand("fill_timesheet_today") });
-    }
-
-    const row = el("div", { className: "ai-followups-row" });
-    for (const c of chips) {
-      if (c.cmd && quickCommandBlockedReason(c.cmd)) continue;
-      const btn = el("button", {
-        type: "button",
-        className: "ai-followup-chip",
-        disabled: state.busy,
-        textContent: c.label,
-      });
-      btn.addEventListener("click", c.run);
-      row.appendChild(btn);
-    }
-    return row;
-  }
-
-  function renderMessageNode(msg, { isLatestAssistant = false } = {}) {
+  function renderMessageNode(msg) {
     if (msg.role === "system") {
       return el("div", { className: "ai-msg-row is-system" }, [
         el("div", { className: "ai-system-pill", textContent: msg.text }),
@@ -3146,13 +2964,11 @@
       const psEl = buildPanelScheduleActionCard(actions.panelScheduleExport);
       if (psEl) card.appendChild(psEl);
     }
-
-    const children = [head, card];
-    if (isLatestAssistant && !msg.isError && !state.busy) {
-      children.push(buildFollowUpChips(msg));
+    if (actions.writeAccessRequest) {
+      card.appendChild(buildWriteAccessCard(msg, actions.writeAccessRequest));
     }
 
-    return el("div", { className: "ai-msg-row is-assistant" }, children);
+    return el("div", { className: "ai-msg-row is-assistant" }, [head, card]);
   }
 
   function renderTranscript() {
@@ -3160,14 +2976,8 @@
     const host = byId("aiMessagesHost");
     if (!host) return;
     host.textContent = "";
-    let lastAssistantIdx = -1;
-    state.messages.forEach((m, idx) => {
-      if (m.role === "assistant") lastAssistantIdx = idx;
-    });
-    state.messages.forEach((msg, idx) => {
-      host.appendChild(
-        renderMessageNode(msg, { isLatestAssistant: idx === lastAssistantIdx && !activeAssistantNodes })
-      );
+    state.messages.forEach((msg) => {
+      host.appendChild(renderMessageNode(msg));
     });
     if (activeAssistantNodes?.row) {
       host.appendChild(activeAssistantNodes.row);
@@ -3260,7 +3070,7 @@
     updateSendButton();
     const attachBtn = byId("aiAttachImageBtn");
     if (attachBtn) attachBtn.disabled = state.busy;
-    document.querySelectorAll(".ai-suggestion-card, .ai-quick-rec-pill, .ai-followup-chip").forEach((b) => {
+    document.querySelectorAll(".ai-suggestion-card").forEach((b) => {
       b.disabled = state.busy;
     });
   }
@@ -5018,8 +4828,7 @@
       const data = await bridge.get_tasks();
       if (Array.isArray(data)) {
         popoutProjects = data;
-        refreshContextChips();
-        renderQuickRecsBar();
+        refreshScopeHeader();
       }
     } catch {}
   }
@@ -5174,8 +4983,7 @@
     }
     const activeChat = getActiveChat();
     activeChat.unread = false;
-    refreshContextChips();
-    renderQuickRecsBar();
+    refreshScopeHeader();
     renderActiveChatsBar();
     updateAgentHeader();
     renderEmptyState();
@@ -5275,8 +5083,9 @@
       }
     });
 
-    byId("aiProjectPickerSearch")?.addEventListener("input", (e) => {
-      renderProjectPicker(e.target.value || "");
+    byId("aiScopeBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleScopeMenu();
     });
 
     byId("aiAttachImageBtn")?.addEventListener("click", () => void pickAttachmentsViaDialog());
@@ -5338,14 +5147,13 @@
 
     // Close popovers on outside click
     document.addEventListener("click", (e) => {
-      if (!state.agentMenuOpen && !state.moreMenuOpen && !state.layoutMenuOpen && !state.projectPickerOpen && !state.contextMenuOpen) return;
+      if (!state.agentMenuOpen && !state.moreMenuOpen && !state.layoutMenuOpen && !state.scopeMenuOpen) return;
       const target = e.target;
       if (
         target?.closest?.("#aiAgentMenu") ||
         target?.closest?.("#aiMoreMenu") ||
         target?.closest?.("#aiLayoutMenu") ||
-        target?.closest?.("#aiProjectPickerPopover") ||
-        target?.closest?.("#aiContextMenuPopover")
+        target?.closest?.("#aiScopeMenu")
       ) {
         return;
       }
@@ -5359,7 +5167,7 @@
         if (IS_POPOUT) byId("aiChatInput")?.focus();
         else toggleDrawer();
       } else if (e.key === "Escape" && state.open) {
-        if (state.agentMenuOpen || state.moreMenuOpen || state.layoutMenuOpen || state.projectPickerOpen || state.contextMenuOpen) {
+        if (state.agentMenuOpen || state.moreMenuOpen || state.layoutMenuOpen || state.scopeMenuOpen) {
           e.preventDefault();
           closeAllPopovers();
         }
@@ -5378,8 +5186,7 @@
         syncFromSelection(sel);
       }
     }
-    refreshContextChips();
-    renderQuickRecsBar();
+    refreshScopeHeader();
     renderActiveChatsBar();
     updateAgentHeader();
     updateSendButton();

@@ -421,6 +421,28 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertNotIn("250421", prompt)
         self.assertEqual("Follow up", svc.build_prompt("Follow up", info, is_resuming=True))
 
+    def test_read_only_runs_ask_for_write_access_instead_of_writing(self):
+        svc = las.LocalAgentService(self.app_dir)
+        info = svc.prepare_context_workspace(include_workspace_context=False, session_id="chat_write")
+        prompt = svc.build_prompt("Save this as a draft file", info, is_resuming=False)
+        self.assertIn("File access is read-only for this turn", prompt)
+        self.assertIn('"writeAccessRequest"', prompt)
+
+        info["outputDir"] = str(Path(info["workspaceDir"]) / "outputs")
+        prompt = svc.build_prompt("Save this as a draft file", info, is_resuming=False)
+        self.assertNotIn('"writeAccessRequest"', prompt)
+
+        reply = 'I would save it as draft.md.\n\n```json\n{"writeAccessRequest": {"reason": "  Saving   draft.md. "}}\n```'
+        actions = las.extract_agent_actions_from_text(reply)
+        self.assertEqual({"reason": "Saving draft.md."}, actions["writeAccessRequest"])
+        self.assertEqual("I would save it as draft.md.", las.format_clean_assistant_response(reply, actions))
+
+        bare = '```json\n{"writeAccessRequest": {"reason": "Saving draft.md."}}\n```'
+        self.assertEqual(
+            "I need permission to save files to finish this.",
+            las.format_clean_assistant_response(bare, las.extract_agent_actions_from_text(bare)),
+        )
+
     def test_empty_context_sources_is_message_only(self):
         svc = las.LocalAgentService(self.app_dir)
         info = svc.prepare_context_workspace(focus_project_id="250421", context_sources=[])
@@ -886,7 +908,7 @@ class AiAssistantWiringTests(unittest.TestCase):
         self.assertIn('id="aiAssistantBtn"', html)
         self.assertIn('id="aiAssistantDrawer"', html)
         self.assertIn('id="aiActiveChatsBar"', html)
-        self.assertIn('id="aiQuickRecsBar"', html)
+        self.assertNotIn('id="aiQuickRecsBar"', html)
         self.assertIn('id="aiIntegrationsView"', html)
         self.assertIn('href="ai_assistant.css', html)
         self.assertIn('src="ai_assistant_ui.js', html)

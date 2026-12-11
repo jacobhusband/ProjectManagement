@@ -112,6 +112,12 @@ function walkElements(root, predicate, out = []) {
   return out;
 }
 
+// The context source checkboxes in the scope menu, in CONTEXT_SOURCE_DEFS order:
+// deliverables, emails, folder, timesheets, notes.
+function sourceBoxes(menu) {
+  return walkElements(menu, (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'checkbox');
+}
+
 function createHarness({ projects = [], initialSelection = null, storedContextSources = null, emailAccess = null, startDictation = null, history = new Map() } = {}) {
   const elements = new Map();
   const register = (id, tag = 'div') => {
@@ -123,9 +129,9 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
   for (const id of [
     'aiAssistantDrawer',
     'aiAssistantBtn',
-    'aiContextChips',
+    'aiScopeBtn',
+    'aiScopeMenu',
     'aiComposerArea',
-    'aiQuickRecsBar',
     'aiActiveChatsBar',
     'aiEmptyState',
     'aiChatScroll',
@@ -138,9 +144,6 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
     'aiHistoryList',
     'aiSendBtn',
     'aiDictateBtn',
-    'aiProjectPickerPopover',
-    'aiProjectPickerList',
-    'aiProjectPickerSearch',
     'aiAgentPickerBtn',
     'aiAgentLabel',
     'aiAgentStatusDot',
@@ -288,23 +291,20 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
     setSelectedContext(next) {
       selectedContext = next;
     },
-    getContextChip() {
-      const host = documentObj.getElementById('aiContextChips');
-      return host.children[0];
+    getScopeButton() {
+      return documentObj.getElementById('aiScopeBtn');
     },
-    getDeliverableChip() {
-      const host = documentObj.getElementById('aiContextChips');
-      return host.children.find((c) => c.className.includes('is-deliverable')) || null;
-    },
-    getAllProjectsChip() {
-      const host = documentObj.getElementById('aiContextChips');
-      return host.children.find((c) => c.textContent.includes('All projects')) || null;
-    },
-    openContextMenu() {
-      if (!assistant._state.contextMenuOpen) {
-        this.getContextChip().click();
+    openScopeMenu() {
+      if (!assistant._state.scopeMenuOpen) {
+        this.getScopeButton().click();
       }
-      return documentObj.getElementById('aiContextMenuPopover');
+      return documentObj.getElementById('aiScopeMenu');
+    },
+    getRemoveDeliverableButton() {
+      return walkElements(this.openScopeMenu(), (n) => n.className === 'ai-scope-remove-dlv')[0] || null;
+    },
+    getAllProjectsOption() {
+      return walkElements(this.openScopeMenu(), (n) => n.tagName === 'BUTTON' && n.textContent.includes('All Projects'))[0] || null;
     },
     async sendText(text) {
       const input = documentObj.getElementById('aiChatInput');
@@ -313,27 +313,44 @@ function createHarness({ projects = [], initialSelection = null, storedContextSo
       documentObj.getElementById('aiSendBtn').click();
       await new Promise(setImmediate);
     },
-    async completeRun(finalOutput) {
-      completedRuns[`run_${startRunCalls.length}`] = { status: 'completed', finalOutput };
+    async completeRun(finalOutput, extra = {}) {
+      completedRuns[`run_${startRunCalls.length}`] = { status: 'completed', finalOutput, ...extra };
       intervals.get(assistant._state.pollTimer)();
       await new Promise(setImmediate);
     },
   };
 }
 
-test('Write files is opt-in for each chat and passes permission to the backend', async () => {
+test('chats are read-only until the agent asks to save files and the engineer allows it', async () => {
   const h = createHarness();
   h.assistant.open();
-  const writeChip = () => h.document.getElementById('aiContextChips').children.find((chip) => chip.textContent === 'Write files');
-  assert.equal(writeChip().getAttribute('aria-pressed'), 'false');
-  writeChip().click();
-  assert.equal(writeChip().getAttribute('aria-pressed'), 'true');
   await h.sendText('Save a draft file');
-  assert.equal(h.startRunCalls[0].allowOutputWrites, true);
+  assert.equal(h.startRunCalls[0].allowOutputWrites, false);
+
+  await h.completeRun('I can write that draft as notes.md.', {
+    actions: { writeAccessRequest: { reason: 'Saving the draft as notes.md.' } },
+  });
+  const host = h.document.getElementById('aiMessagesHost');
+  const allow = () => walkElements(host, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Allow file writing'))[0];
+  assert.match(host.textContent, /Needs permission to save files/);
+  assert.match(host.textContent, /Saving the draft as notes\.md\./);
+
+  allow().click();
+  await new Promise(setImmediate);
+  const followUp = h.startRunCalls[1];
+  assert.equal(followUp.allowOutputWrites, true);
+  assert.equal(followUp.sessionId, h.startRunCalls[0].sessionId);
+  assert.match(followUp.message, /File writing is allowed now/);
+
+  // Writing stays on for that chat only.
+  await h.completeRun('Saved notes.md.');
+  await h.sendText('Add a second section');
+  assert.equal(h.startRunCalls.at(-1).allowOutputWrites, true);
+  await h.completeRun('Done.');
   h.document.getElementById('aiNewChatBtn').click();
-  assert.equal(writeChip().getAttribute('aria-pressed'), 'false');
   await h.sendText('Review my notes');
   assert.equal(h.startRunCalls.at(-1).allowOutputWrites, false);
+  assert.equal(walkElements(h.document.getElementById('aiScopeMenu'), (n) => n.textContent === 'Write files').length, 0);
 });
 
 const SAMPLE_PROJECTS = [
@@ -392,195 +409,103 @@ test('the dictation control stays hidden without a native Windows voice typing b
   assert.equal(h.document.getElementById('aiDictateBtn').hidden, true);
 });
 
-test('selecting a project deliverable defaults AI context to only that project folder + emails', async () => {
+const ALL_OFF = { deliverables: false, emails: false, folder: false, timesheets: false, notes: false };
+const FOLDER_ONLY = { ...ALL_OFF, folder: true };
+
+test('a chat starts with only the selected project folder as context', async () => {
   const h = createHarness({
     projects: SAMPLE_PROJECTS,
-    storedContextSources: {
-      deliverables: true,
-      emails: false,
-      folder: false,
-      timesheets: true,
-      notes: true,
-    },
+    // A preference saved by an older version no longer changes the default.
+    storedContextSources: { deliverables: true, emails: true, folder: false, timesheets: true, notes: true },
   });
+  assert.deepEqual(plain(h.assistant._state.contextSources), FOLDER_ONLY);
 
-  // Before selecting a deliverable, the saved general preference applies.
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: true,
-    emails: false,
-    folder: false,
-    timesheets: true,
-    notes: true,
-  });
+  // All projects: nothing to attach beyond the message.
+  await h.sendText('What is a good naming scheme for sheets?');
+  assert.deepEqual(plain(h.startRunCalls[0].contextSources), []);
+  assert.equal(h.startRunCalls[0].includeWorkspaceContext, false);
 
-  // Select a project deliverable in the app.
+  // Selecting a deliverable attaches just that project's folder.
+  h.document.getElementById('aiNewChatBtn').click();
   const proj = SAMPLE_PROJECTS[0];
   const dlv = proj.deliverables[0];
   h.setSelectedContext({ project: proj, deliverable: dlv });
   h.assistant.syncFromSelection({ project: proj, deliverable: dlv });
+  assert.deepEqual(plain(h.assistant._state.contextSources), FOLDER_ONLY);
 
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
-
-  // Sending a chat message passes ONLY folder + emails and focuses that project + deliverable.
   await h.sendText('Check the latest plan check comments');
-  assert.equal(h.startRunCalls.length, 1);
-  assert.equal(h.startRunCalls[0].focusProjectId, '250421');
-  assert.equal(h.startRunCalls[0].focusDeliverableId, 'dlv_1');
-  assert.equal(h.startRunCalls[0].includeProjectFolder, true);
-  assert.equal(h.startRunCalls[0].includeWorkspaceContext, true);
-  assert.deepEqual(plain(h.startRunCalls[0].contextSources), ['emails', 'folder']);
+  const run = h.startRunCalls.at(-1);
+  assert.equal(run.focusProjectId, '250421');
+  assert.equal(run.focusDeliverableId, 'dlv_1');
+  assert.equal(run.includeProjectFolder, true);
+  assert.deepEqual(plain(run.contextSources), ['folder']);
 });
 
-test('clearing deliverable selection restores the general context preference', () => {
-  const savedPref = {
-    deliverables: true,
-    emails: false,
-    folder: false,
-    timesheets: true,
-    notes: false,
-  };
-  const h = createHarness({
-    projects: SAMPLE_PROJECTS,
-    storedContextSources: savedPref,
-  });
-
+test('the chat title names its project and deliverable and opens the scope menu', () => {
   const proj = SAMPLE_PROJECTS[0];
-  const dlv = proj.deliverables[0];
-  h.assistant.syncFromSelection({ project: proj, deliverable: dlv });
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
+  const h = createHarness({ projects: SAMPLE_PROJECTS });
+  assert.equal(h.getScopeButton().textContent, 'All projects▾');
 
-  // Clearing the deliverable chip returns to the non-deliverable preference.
-  h.getDeliverableChip().click();
+  h.assistant.syncFromSelection({ project: proj, deliverable: proj.deliverables[0] });
+  const title = h.getScopeButton();
+  assert.match(title.textContent, /250421.*›100% CD▾$/);
+  assert.match(title.title, /Context: Project folder\./);
+  assert.equal(title.getAttribute('aria-expanded'), 'false');
+
+  const menu = h.openScopeMenu();
+  assert.equal(menu.hidden, false);
+  assert.equal(h.getScopeButton().getAttribute('aria-expanded'), 'true');
+  // Project search and list, the selected deliverable, then context.
+  assert.ok(walkElements(menu, (n) => n.id === 'aiProjectPickerSearch').length);
+  assert.ok(h.getAllProjectsOption());
+  assert.ok(h.getRemoveDeliverableButton());
+  assert.deepEqual(sourceBoxes(menu).map((b) => b.checked), [false, false, true, false, false]);
+  for (const label of ['Message only', 'Deliverables + emails', 'Folder only', 'Folder + emails', 'Everything']) {
+    assert.ok(walkElements(menu, (n) => n.tagName === 'BUTTON' && n.textContent.includes(label)).length, label);
+  }
+
+  // Ticking a source keeps the menu open and the title unchanged.
+  const emails = sourceBoxes(menu)[1];
+  emails.checked = true;
+  emails.dispatchEvent('change');
+  assert.equal(menu.hidden, false);
+  assert.equal(sourceBoxes(menu)[1].checked, true);
+  assert.match(h.getScopeButton().textContent, /100% CD▾$/);
+  assert.match(h.getScopeButton().title, /Context: Emails, Project folder\./);
+
+  // Removing the deliverable keeps the project.
+  h.getRemoveDeliverableButton().click();
   assert.equal(h.assistant._state.focusProjectId, '250421');
   assert.equal(h.assistant._state.focusDeliverableId, '');
-  assert.deepEqual(plain(h.assistant._state.contextSources), savedPref);
-
-  // Re-selecting a deliverable defaults back to folder + emails, and clearing board selection restores again.
-  h.assistant.syncFromSelection({ project: proj, deliverable: dlv });
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
-
-  h.assistant.syncFromSelection({ project: null, deliverable: null });
-  assert.equal(h.assistant._state.focusProjectId, '');
-  assert.deepEqual(plain(h.assistant._state.contextSources), savedPref);
+  assert.equal(h.getRemoveDeliverableButton(), null);
+  assert.doesNotMatch(h.getScopeButton().textContent, /›/);
 });
 
-test('manual context edits on a deliverable stay for that chat without overwriting the general preference', () => {
-  const savedPref = {
-    deliverables: true,
-    emails: false,
-    folder: false,
-    timesheets: true,
-    notes: true,
-  };
-  const h = createHarness({
-    projects: SAMPLE_PROJECTS,
-    storedContextSources: savedPref,
-  });
-
+test('context added to a chat stays with it across selections, and a new chat starts clean', () => {
   const proj = SAMPLE_PROJECTS[0];
-  const dlv = proj.deliverables[0];
-  h.setSelectedContext({ project: proj, deliverable: dlv });
-  h.assistant.syncFromSelection({ project: proj, deliverable: dlv });
+  const h = createHarness({ projects: SAMPLE_PROJECTS });
+  h.assistant.syncFromSelection({ project: proj, deliverable: proj.deliverables[0] });
 
-  // Open context menu and also turn on Deliverables & notes.
-  const menu = h.openContextMenu();
-  const checkboxes = walkElements(menu, (n) => n.tagName === 'INPUT');
-  // Order matches CONTEXT_SOURCE_DEFS: deliverables, emails, folder, timesheets, notes.
-  assert.equal(checkboxes[0].checked, false);
-  assert.equal(checkboxes[1].checked, true);
-  assert.equal(checkboxes[2].checked, true);
+  const menu = h.openScopeMenu();
+  const deliverablesBox = sourceBoxes(menu)[0];
+  deliverablesBox.checked = true;
+  deliverablesBox.dispatchEvent('change');
+  const added = { ...FOLDER_ONLY, deliverables: true };
+  assert.deepEqual(plain(h.assistant._state.contextSources), added);
 
-  checkboxes[0].checked = true;
-  checkboxes[0].dispatchEvent('change');
+  h.assistant.syncFromSelection({ project: proj, deliverable: proj.deliverables[1] });
+  assert.deepEqual(plain(h.assistant._state.contextSources), added);
+  h.getRemoveDeliverableButton().click();
+  assert.deepEqual(plain(h.assistant._state.contextSources), added);
+  // Nothing is remembered for later chats.
+  assert.equal(h.storage.has('acies_ai_assistant_context_sources_v1'), false);
 
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: true,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
-  // General localStorage preference must stay untouched.
-  assert.deepEqual(
-    JSON.parse(h.storage.get('acies_ai_assistant_context_sources_v1')),
-    savedPref
-  );
-});
-
-test('new chat and Ask AI Assistant inherit folder + emails when a deliverable is selected', () => {
-  const proj = SAMPLE_PROJECTS[0];
-  const dlv = proj.deliverables[0];
-  const h = createHarness({
-    projects: SAMPLE_PROJECTS,
-    initialSelection: { project: proj, deliverable: dlv },
-  });
-
-  // Initial selection picked up on boot.
-  assert.equal(h.assistant._state.focusDeliverableId, 'dlv_1');
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
-
-  // Simulate an existing message in the current chat, then click New Chat.
-  const firstChat = h.assistant._state.chats.get(h.assistant._state.activeChatId);
-  firstChat.messages.push({ role: 'user', text: 'Earlier question' });
+  h.assistant._state.chats.get(h.assistant._state.activeChatId).messages.push({ role: 'user', text: 'Earlier question' });
   h.document.getElementById('aiNewChatBtn').click();
-
-  assert.equal(h.assistant._state.focusProjectId, '250421');
-  assert.equal(h.assistant._state.focusDeliverableId, 'dlv_1');
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
-
-  // Clear to All Projects, then invoke focusProject("250421", { deliverableId, deliverableName }).
-  h.getAllProjectsChip().click();
-  assert.equal(h.assistant._state.focusProjectId, '');
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: true,
-    emails: false,
-    folder: false,
-    timesheets: true,
-    notes: true,
-  });
-
-  h.assistant.focusProject('250421', { deliverableId: 'dlv_2', deliverableName: 'Submittal Review' });
-  assert.equal(h.assistant._state.focusDeliverableId, 'dlv_2');
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
+  assert.deepEqual(plain(h.assistant._state.contextSources), FOLDER_ONLY);
 });
 
-test('deliverable on a project without a folder falls back cleanly to emails only', async () => {
+test('a deliverable on a project without a folder sends the message alone', async () => {
   const proj = SAMPLE_PROJECTS[1];
   const dlv = proj.deliverables[0];
   const h = createHarness({ projects: SAMPLE_PROJECTS });
@@ -592,13 +517,12 @@ test('deliverable on a project without a folder falls back cleanly to emails onl
   assert.equal(h.startRunCalls[0].focusProjectId, '250999');
   assert.equal(h.startRunCalls[0].focusDeliverableId, 'dlv_nf');
   assert.equal(h.startRunCalls[0].includeProjectFolder, false);
-  assert.deepEqual(plain(h.startRunCalls[0].contextSources), ['emails']);
+  assert.deepEqual(plain(h.startRunCalls[0].contextSources), []);
 });
 
 test('emails cannot be picked for a model that cannot read Outlook, and come back for one that can', async () => {
   const h = createHarness({
     projects: SAMPLE_PROJECTS,
-    storedContextSources: { deliverables: true, emails: true, folder: false, timesheets: false, notes: false },
     emailAccess: {
       desktopOutlook: { available: false, message: 'Desktop Outlook did not respond.' },
       agents: {
@@ -609,13 +533,23 @@ test('emails cannot be picked for a model that cannot read Outlook, and come bac
     },
   });
   h.assistant._state.agents.push({ kind: 'claude', displayName: 'Claude Code', isInstalled: true, executablePath: 'claude' });
-  h.assistant._state.chosenAgentKind = 'claude';
 
-  let menu = h.openContextMenu();
+  // With Codex, add deliverables and emails.
+  h.openScopeMenu();
   await new Promise((r) => setImmediate(r));
-  menu = h.document.getElementById('aiContextMenuPopover');
+  let boxes = sourceBoxes(h.document.getElementById('aiScopeMenu'));
+  boxes[0].checked = true;
+  boxes[0].dispatchEvent('change');
+  boxes = sourceBoxes(h.document.getElementById('aiScopeMenu'));
+  boxes[1].checked = true;
+  boxes[1].dispatchEvent('change');
 
-  const emailsBox = walkElements(menu, (n) => n.tagName === 'INPUT')[1];
+  // Switch to Claude Code and reopen the menu.
+  h.assistant._state.chosenAgentKind = 'claude';
+  h.getScopeButton().click(); // close
+  h.getScopeButton().click(); // open
+  const menu = h.document.getElementById('aiScopeMenu');
+  const emailsBox = sourceBoxes(menu)[1];
   assert.equal(emailsBox.disabled, true);
   assert.equal(emailsBox.checked, false);
   assert.match(menu.textContent, /Claude Code can't read your Outlook here: Desktop Outlook did not respond\. Switch to Codex CLI for emails\./);
@@ -623,7 +557,7 @@ test('emails cannot be picked for a model that cannot read Outlook, and come bac
   assert.ok(emailPresets.length >= 2);
   assert.ok(emailPresets.every((b) => b.disabled));
 
-  // The saved choice is kept, but not sent with Claude Code.
+  // The choice is kept, but not sent with Claude Code.
   assert.equal(h.assistant._state.contextSources.emails, true);
   await h.sendText('What changed this week?');
   assert.deepEqual(plain(h.startRunCalls[0].contextSources), ['deliverables']);
@@ -636,7 +570,7 @@ test('emails cannot be picked for a model that cannot read Outlook, and come bac
   assert.deepEqual(plain(h.startRunCalls.at(-1).contextSources), ['deliverables', 'emails']);
 });
 
-test('email-reading quick actions are disabled for a model that cannot read Outlook', async () => {
+test('email-reading suggestions are disabled for a model that cannot read Outlook', async () => {
   const h = createHarness({
     projects: SAMPLE_PROJECTS,
     emailAccess: {
@@ -652,25 +586,20 @@ test('email-reading quick actions are disabled for a model that cannot read Outl
   h.assistant.open();
   await new Promise((r) => setImmediate(r));
 
-  const pills = () => walkElements(h.document.getElementById('aiQuickRecsBar'), (n) => n.tagName === 'BUTTON');
   const cards = () => walkElements(h.document.getElementById('aiSuggestionsList'), (n) => n.tagName === 'BUTTON');
   const named = (list, text) => list.find((b) => b.textContent.includes(text));
 
   // Codex reads Outlook through its connector: everything enabled.
-  assert.equal(named(pills(), 'Check email').disabled, false);
+  assert.equal(named(cards(), 'Check my email').disabled, false);
   assert.equal(named(cards(), 'timesheet').disabled, false);
 
   // Claude Code can't: checking email and filling the timesheet are off; drafting stays on.
   h.assistant._state.chosenAgentKind = 'claude';
-  h.assistant.open(); // re-renders the quick actions for the selected agent
-  const pillCheck = named(pills(), 'Check email');
-  const pillTimesheet = named(pills(), 'timesheet');
-  assert.equal(pillCheck.disabled, true);
-  assert.equal(pillTimesheet.disabled, true);
-  assert.match(pillCheck.getAttribute('title'), /Claude Code can't read your Outlook here/);
-  assert.equal(named(pills(), 'Draft me an email').disabled, false);
+  h.assistant.open(); // re-renders the suggestions for the selected agent
   const cardCheck = named(cards(), 'Check my email');
   assert.equal(cardCheck.disabled, true);
+  assert.equal(named(cards(), 'timesheet').disabled, true);
+  assert.equal(named(cards(), 'Draft me an email').disabled, false);
   assert.match(cardCheck.textContent, /Switch to Codex CLI for emails/);
 
   // A stale button still can't start the run.
@@ -681,41 +610,30 @@ test('email-reading quick actions are disabled for a model that cannot read Outl
   assert.equal(h.startRunCalls.length, before);
 });
 
-test('customizing All Projects context does not prevent deliverable selection from defaulting to folder + emails', () => {
+test('suggestions show only before the first message of a chat', async () => {
   const h = createHarness({ projects: SAMPLE_PROJECTS });
+  h.assistant.open();
+  assert.equal(h.document.getElementById('aiEmptyState').hidden, false);
+  assert.ok(walkElements(h.document.getElementById('aiSuggestionsList'), (n) => n.tagName === 'BUTTON').length > 0);
 
-  // While on All Projects, change context to Message only.
-  const menu = h.openContextMenu();
-  const messageOnlyBtn = walkElements(menu, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Message only'))[0];
-  messageOnlyBtn.click();
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: false,
-    folder: false,
-    timesheets: false,
-    notes: false,
-  });
+  await h.sendText('Summarize my week');
+  await h.completeRun('Here is your week.');
+  assert.equal(h.document.getElementById('aiEmptyState').hidden, true);
+  const host = h.document.getElementById('aiMessagesHost');
+  assert.equal(walkElements(host, (n) => /followup|quick-rec/.test(n.className)).length, 0);
+  assert.equal(h.document.getElementById('aiQuickRecsBar'), null);
 
-  // Now select a deliverable: it should still default to folder + emails.
-  const proj = SAMPLE_PROJECTS[0];
-  const dlv = proj.deliverables[0];
-  h.assistant.syncFromSelection({ project: proj, deliverable: dlv });
-  assert.deepEqual(plain(h.assistant._state.contextSources), {
-    deliverables: false,
-    emails: true,
-    folder: true,
-    timesheets: false,
-    notes: false,
-  });
+  h.document.getElementById('aiNewChatBtn').click();
+  assert.equal(h.document.getElementById('aiEmptyState').hidden, false);
 });
 
 test('a follow-up keeps the transcript when widening the project scope', async () => {
-  const h = createHarness({ projects: SAMPLE_PROJECTS, storedContextSources: { timesheets: true } });
+  const h = createHarness({ projects: SAMPLE_PROJECTS });
   h.assistant.focusProject(SAMPLE_PROJECTS[0].id);
   await h.sendText('Draft my timesheet for this week');
   await h.completeRun('I found two hours for the selected project.');
 
-  h.getAllProjectsChip().click();
+  h.getAllProjectsOption().click();
   await h.sendText('Can you do it for all projects?');
 
   const [first, followUp] = h.startRunCalls;
@@ -741,7 +659,7 @@ test('reopening a saved chat in a new app session restores the transcript and cu
   const project = SAMPLE_PROJECTS[0];
   const deliverable = project.deliverables[0];
   before.assistant.syncFromSelection({ project, deliverable });
-  const menu = before.openContextMenu();
+  const menu = before.openScopeMenu();
   const messageOnly = walkElements(menu, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Message only'))[0];
   messageOnly.click();
   await before.sendText('Write a draft status update');

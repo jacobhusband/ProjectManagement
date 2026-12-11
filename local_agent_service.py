@@ -1758,6 +1758,7 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
     - `pdfEditorActions`: launched directly in AciesPDFEditor
     - `panelScheduleExport`: saved to ACIES Template.xlsx or opened in Panel Schedule Studio
     - `outputFiles`: text files saved by the app to the chat output folder when enabled
+    - `writeAccessRequest`: the agent needs file writing, which the engineer can allow
     """
     actions: Dict[str, Any] = {
         "proposals": None,
@@ -1849,10 +1850,22 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
         if "outputFiles" not in actions and isinstance(parsed.get("outputFiles"), list):
             actions["outputFiles"] = parsed["outputFiles"]
 
+        if "writeAccessRequest" not in actions and isinstance(parsed.get("writeAccessRequest"), dict):
+            reason = " ".join(str(parsed["writeAccessRequest"].get("reason") or "").split())
+            actions["writeAccessRequest"] = {"reason": reason[:300]}
+
     return actions
 
 
-ACTION_JSON_KEYS = ("proposals", "timesheetEntries", "emailDraft", "pdfEditorActions", "panelScheduleExport", "outputFiles")
+ACTION_JSON_KEYS = (
+    "proposals",
+    "timesheetEntries",
+    "emailDraft",
+    "pdfEditorActions",
+    "panelScheduleExport",
+    "outputFiles",
+    "writeAccessRequest",
+)
 
 
 def _save_text_outputs(output_dir: str, files: List[Any]) -> str:
@@ -1994,6 +2007,8 @@ def format_clean_assistant_response(
 
     if "outputFiles" in actions:
         return cleaned
+    if "writeAccessRequest" in actions and not cleaned:
+        return "I need permission to save files to finish this."
     return cleaned or (raw_text or "").strip()
 
 
@@ -2745,7 +2760,14 @@ class LocalAgentService:
                 "",
             ])
         else:
-            parts.extend(["- File access is read-only for this turn.", ""])
+            parts.extend([
+                "- File access is read-only for this turn. If the request needs you to create, save, or "
+                "edit files (other than through the app's action blocks above), do not try. Say briefly "
+                'what you would save, and include `"writeAccessRequest": {"reason": "One short sentence"}` '
+                "in a fenced JSON block at the end of your reply. The app asks the engineer to allow file "
+                "writing for this chat, then tells you to go ahead.",
+                "",
+            ])
 
         if staged_extra:
             parts.append("### Live Data Files Just Staged for This Request (Read these before answering)")

@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
     <link rel="stylesheet" href="modern-workspace.css?v=20261211-compact-tray" />
     <link rel="stylesheet" href="deliverables-workspace.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="ai_assistant.css?v=20261211-compact-tray" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261211-chat-scope" />
     <link rel="stylesheet" href="guided_copilot.css?v=20261208-v1" />
 </head>
 
@@ -4703,7 +4703,9 @@
                     </svg>
                 </div>
                 <div class="ai-drawer-title-group">
-                    <div class="ai-drawer-title">Assistant</div>
+                    <button id="aiScopeBtn" class="ai-drawer-title ai-scope-btn" type="button" aria-haspopup="dialog"
+                        aria-controls="aiScopeMenu" aria-expanded="false"
+                        title="Change this chat's project or context">All projects</button>
                     <button id="aiAgentPickerBtn" class="ai-agent-picker-btn" type="button"
                         aria-haspopup="menu" aria-controls="aiAgentMenu" title="Switch local AI agent">
                         <span id="aiAgentStatusDot" class="ai-agent-status-dot"></span>
@@ -4760,6 +4762,8 @@
             <div id="aiAgentMenu" class="ai-popover-menu" role="menu" hidden></div>
             <div id="aiMoreMenu" class="ai-popover-menu is-right" role="menu" hidden></div>
             <div id="aiLayoutMenu" class="ai-popover-menu is-right" role="menu" hidden></div>
+            <div id="aiScopeMenu" class="ai-popover-menu ai-scope-menu" role="dialog"
+                aria-label="This chat's project and context" hidden></div>
         </header>
 
         <div id="aiActiveChatsBar" class="ai-active-chats-bar" role="tablist" aria-label="Active chats" hidden></div>
@@ -4809,18 +4813,6 @@
         </div>
 
         <footer id="aiComposerArea" class="ai-composer-area">
-            <div id="aiProjectPickerPopover" class="ai-project-picker-popover" hidden>
-                <div class="ai-project-picker-search-wrap">
-                    <input id="aiProjectPickerSearch" class="ai-project-picker-search" type="search"
-                        placeholder="Filter by project number, name, or nickname…" aria-label="Filter projects" />
-                </div>
-                <div id="aiProjectPickerList" class="ai-project-picker-list"></div>
-            </div>
-
-            <div id="aiQuickRecsBar" class="ai-quick-recs-bar" aria-label="Quick recommendations"></div>
-
-            <div id="aiContextChips" class="ai-context-chips"></div>
-
             <div class="ai-composer-box">
                 <div id="aiPendingImages" class="ai-pending-images" hidden></div>
                 <div class="ai-composer-row">
@@ -4867,7 +4859,7 @@
     <script src="industry-projects.js?v=20261207-ux-pass5"></script>
     <script src="industry-shell.js?v=20261207-ux-pass5"></script>
     <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>
-    <script src="ai_assistant_ui.js?v=20261211-chat-context"></script>
+    <script src="ai_assistant_ui.js?v=20261211-chat-scope"></script>
     <script src="guided_copilot_ui.js?v=20261208-v1"></script>
 </body>
 
