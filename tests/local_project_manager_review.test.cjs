@@ -243,6 +243,8 @@ function reviewUiContext(candidateFiles) {
   for (const name of [
     'getLocalProjectManagerCopyToServerReviewGroups',
     'buildLocalProjectManagerCopyToServerReviewPayload',
+    'filterLocalProjectManagerReviewItems',
+    'createLocalProjectManagerFilterBar',
     'createLocalProjectManagerReviewFileRow',
     'createLocalProjectManagerReviewSection',
     'describeSkippedLocalProjectManagerReviewFile',
@@ -395,4 +397,66 @@ test('batch conflict resolution submits one confirmed request for the reviewed f
   assert.equal(requests[0][3], 'keep_server');
   assert.equal(refreshes, 1);
   assert.equal(scope.copyProjectLocallyDialogState.conflictResolving, false);
+});
+
+test('review filter bar filters rows and lockWarning renders lock badge', () => {
+  const candidates = [
+    { relativePath: 'Electrical\\E01.dwg', changeType: 'newer', selected: true },
+    { relativePath: 'Xrefs\\A-FP.dwg', changeType: 'newer', selected: false, lockWarning: 'Drawing is currently open in AutoCAD by alex.' },
+  ];
+  const { scope, makeEl } = reviewUiContext(candidates);
+  const container = makeEl('div');
+
+  scope.renderLocalProjectManagerCopyToServerReview(container, scope.copyProjectLocallyDialogState.sync);
+  const lockNodes = findNodes(container, (n) => n.props.className === 'local-project-manager-lock-warning');
+  assert.equal(lockNodes.length, 1);
+  assert.match(lockNodes[0].props.textContent, /alex/);
+
+  scope.copyProjectLocallyDialogState.reviewFilterQuery = 'xrefs';
+  scope.renderLocalProjectManagerCopyToServerReview(container, scope.copyProjectLocallyDialogState.sync);
+  const visibleRows = findNodes(container, (n) => String(n.props.className || '').includes('local-project-manager-review-row'));
+  assert.equal(visibleRows.length, 1);
+});
+
+test('combined confirm payload supports includeBoth and autoDisableWorkLocally', () => {
+  const scope = vm.createContext({
+    copyProjectLocallyDialogState: {
+      localProjectExists: true,
+      syncReviewVisible: true,
+      autoDisableWorkLocally: true,
+      localProjectPath: 'C:\\Local Projects\\260243',
+      launchContext: null,
+      sync: {
+        previewLoaded: true,
+        resolvedServerProjectPath: 'S:\\260243',
+        candidateFiles: [
+          { relativePath: 'Electrical\\E01.dwg', changeType: 'newer', selected: true },
+        ],
+      },
+      copyToLocal: {
+        previewLoaded: true,
+        resolvedServerProjectPath: 'S:\\260243',
+        candidateFiles: [
+          { relativePath: 'Xrefs\\A-FP.dwg', changeType: 'newer', selected: true },
+        ],
+      },
+    },
+    getLocalProjectManagerServerPathInfo: () => ({ path: 'S:\\260243' }),
+    deepCloneJson: (value, fallback) => value ?? fallback,
+  });
+  for (const name of [
+    'getLocalProjectManagerDirectionState',
+    'buildLocalProjectManagerDirectionSelectionPayload',
+    'getLocalProjectManagerCopyToServerReviewGroups',
+    'buildLocalProjectManagerCopyToServerReviewPayload',
+    'buildLocalProjectManagerCopyToLocalConfirmPayload',
+    'buildLocalProjectManagerCombinedConfirmPayload',
+  ]) {
+    vm.runInContext(extract(name), scope);
+  }
+
+  const combined = scope.buildLocalProjectManagerCombinedConfirmPayload({ includeBoth: true });
+  assert.deepEqual(Array.from(combined.localSelectedRelativePaths), ['Electrical\\E01.dwg']);
+  assert.deepEqual(Array.from(combined.serverSelectedRelativePaths), ['Xrefs\\A-FP.dwg']);
+  assert.equal(combined.autoDisableWorkLocally, true);
 });

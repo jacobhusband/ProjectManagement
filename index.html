@@ -20,9 +20,9 @@
     <link rel="stylesheet" href="styles.css?v=20261207-ux-pass5" />
     <link rel="stylesheet" href="intake_proposals.css?v=20261208-inbox-polish" />
     <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="modern-workspace.css?v=20261207-ux-pass5" />
+    <link rel="stylesheet" href="modern-workspace.css?v=20261211-compact-tray" />
     <link rel="stylesheet" href="deliverables-workspace.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="ai_assistant.css?v=20261211-dictation" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261211-compact-tray" />
     <link rel="stylesheet" href="guided_copilot.css?v=20261208-v1" />
 </head>
 
@@ -1481,7 +1481,10 @@
                 <div class="title">Work Locally</div>
                 <div class="muted tiny">Copy server project folders locally, or review local changes before copying them back to the server.</div>
             </div>
-            <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+            <div class="local-project-manager-header-actions">
+                <button class="btn ghost tiny" id="localProjectManagerRefreshBtn" type="button" hidden>Refresh</button>
+                <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+            </div>
         </div>
         <div class="modal-body stack tool-settings-body">
             <div id="localProjectManagerComparisonBanner" class="local-project-manager-banner" hidden></div>
@@ -1510,6 +1513,10 @@
                     <input type="checkbox" id="localProjectManagerAutoEnableInput" checked />
                     <span>Switch project to Work locally after copying</span>
                 </label>
+                <label id="localProjectManagerAutoDisableWrap" class="local-project-manager-auto-enable" hidden>
+                    <input type="checkbox" id="localProjectManagerAutoDisableInput" />
+                    <span>Switch project back to Server after syncing</span>
+                </label>
             </div>
             <div class="local-project-manager-footer-actions">
                 <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
@@ -1517,6 +1524,8 @@
                     hidden>Pull Server Updates</button>
                 <button class="btn ghost" id="localProjectManagerCopyToServerBtn" type="button"
                     hidden>Copy Local Changes to Server</button>
+                <button class="btn btn-accent" id="localProjectManagerSyncBothBtn" type="button"
+                    hidden>Sync Both Directions</button>
                 <button class="btn-primary" id="localProjectManagerSyncBtn" type="button"
                     disabled>Copy Selected Folders Locally</button>
             </div>
@@ -4181,8 +4190,9 @@
                     title="Reopen finished activity, including items you have cleared">
                     History
                 </button>
-                <button id="activityTrayClearAll" class="activity-tray-clear" type="button">
-                    Clear Completed
+                <button id="activityTrayClearAll" class="activity-tray-clear" type="button"
+                    title="Clear completed activity">
+                    Clear
                 </button>
             </div>
             <div id="activityTrayBody" class="activity-tray-body">
@@ -4853,7 +4863,7 @@
     <div id="updateCheckIndicator" class="corner-status" hidden>Checking for updates...</div>
     <!-- Heavy feature bundles (project-pages-editor, symbol_counter, panel_schedule_export, panel_schedule_ai)
          load on demand via script.js the first time the user opens them. -->
-    <script src="script.js?v=20261207-ux-pass5"></script>
+    <script src="script.js?v=20261211-compact-tray"></script>
     <script src="industry-projects.js?v=20261207-ux-pass5"></script>
     <script src="industry-shell.js?v=20261207-ux-pass5"></script>
     <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>

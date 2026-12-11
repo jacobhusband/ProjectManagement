@@ -4840,7 +4840,13 @@ function getLocalProjectManagerLinkedProject(launchContext, serverProjectPath = 
 async function syncLocalProjectManagerProjectPath(
   launchContext,
   localProjectPath,
-  { saveNow = true, enableWorkLocally = false, recordSyncTimestamp = false, serverProjectPath = "" } = {}
+  {
+    saveNow = true,
+    enableWorkLocally = false,
+    disableWorkLocally = false,
+    recordSyncTimestamp = false,
+    serverProjectPath = "",
+  } = {}
 ) {
   const normalizedPath = normalizeWindowsPath(localProjectPath || "");
   if (!normalizedPath) return false;
@@ -4849,10 +4855,13 @@ async function syncLocalProjectManagerProjectPath(
   if (!project) return false;
 
   const pathChanged = normalizeWindowsPath(project.localProjectPath || "") !== normalizedPath;
-  const modeChanged = enableWorkLocally && project.workLocally !== true;
+  const modeChanged =
+    (enableWorkLocally && project.workLocally !== true) ||
+    (disableWorkLocally && project.workLocally === true);
   if (!pathChanged && !modeChanged && !recordSyncTimestamp) return false;
   if (pathChanged) project.localProjectPath = normalizedPath;
-  if (modeChanged) project.workLocally = true;
+  if (enableWorkLocally && project.workLocally !== true) project.workLocally = true;
+  else if (disableWorkLocally && project.workLocally === true) project.workLocally = false;
   if (recordSyncTimestamp) project.lastLocalSyncAt = new Date().toISOString();
   if (saveNow) await save();
   else debouncedSave();
@@ -5038,16 +5047,37 @@ async function runLocalProjectManager(launchContext = null) {
       }
       const deletedCount = Number(syncResult?.deletedFileCount) || 0;
       const changedFiles = copiedToLocalCount + copiedToServerCount + deletedCount;
-      if (copyToLocalResult || changedFiles > 0) {
+      const shouldDisableWorkLocally =
+        warningParts.length === 0 && managerResult.autoDisableWorkLocally === true;
+      if (copyToLocalResult || changedFiles > 0 || shouldDisableWorkLocally) {
         await syncLocalProjectManagerProjectPath(
           resolvedLaunchContext,
           copyToLocalResult?.localProjectPath || managerResult.localProjectPath,
           {
             serverProjectPath: managerResult.serverProjectPath,
+            disableWorkLocally: shouldDisableWorkLocally,
             recordSyncTimestamp: changedFiles > 0 && warningParts.length === 0,
           }
         );
       }
+
+      const warningDetails = [
+        ...(Array.isArray(copyToLocalResult?.blockedEntries) ? copyToLocalResult.blockedEntries : []),
+        ...(Array.isArray(syncResult?.blockedEntries) ? syncResult.blockedEntries : []),
+        ...(Array.isArray(copyToLocalResult?.failedFiles) ? copyToLocalResult.failedFiles : []),
+        ...(Array.isArray(syncResult?.failedFiles) ? syncResult.failedFiles : []),
+      ]
+        .slice(0, 2)
+        .map((entry) => {
+          const rel = String(entry?.relativePath || entry?.destination || "").trim();
+          const name = rel.split(/[\\/]+/).pop() || rel;
+          const reason = String(entry?.error || entry?.reason || "").trim();
+          return name && reason ? `${name} (${reason})` : name || reason;
+        })
+        .filter(Boolean);
+      const warningDetailSuffix = warningDetails.length
+        ? ` — ${warningDetails.join("; ")}`
+        : "";
 
       const directionParts = [];
       if (serverSelectedRelativePaths.length) {
@@ -5086,7 +5116,7 @@ async function runLocalProjectManager(launchContext = null) {
       completeActivity(activityId, {
         status: warningParts.length ? ACTIVITY_STATUS.WARNING : ACTIVITY_STATUS.SUCCESS,
         message: warningParts.length
-          ? `Copy completed with warnings: ${warningParts.join(", ")}.`
+          ? `Copy completed with warnings: ${warningParts.join(", ")}${warningDetailSuffix}.`
           : `Copy completed (${directionParts.join(", ")}).`,
         openFolderPath: openFolderPreference.path,
         openFolderLabel: openFolderPreference.label,
@@ -11848,6 +11878,20 @@ function formatActivityDateTime(timestamp) {
   }).format(new Date(normalized));
 }
 
+// The tray shows a short stamp (time only for today); the full one stays in
+// the tooltip.
+function formatActivityTimeShort(timestamp) {
+  const normalized = normalizeActivityTimestamp(timestamp);
+  if (!normalized) return "Unknown";
+  const date = new Date(normalized);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return new Intl.DateTimeFormat(undefined, {
+    ...(sameDay ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
 function formatActivityDuration(startedAt, endedAt = Date.now()) {
   const start = normalizeActivityTimestamp(startedAt);
   const end = normalizeActivityTimestamp(endedAt, Date.now());
@@ -11860,6 +11904,28 @@ function formatActivityDuration(startedAt, endedAt = Date.now()) {
     .map((part) => String(part).padStart(2, "0"))
     .join(":");
   return days ? `${days}d ${clock}` : clock;
+}
+
+// Tray-sized duration: "45s", "2m 05s", "1h 02m", "3d 4h".
+function formatActivityDurationShort(startedAt, endedAt = Date.now()) {
+  const start = normalizeActivityTimestamp(startedAt);
+  const end = normalizeActivityTimestamp(endedAt, Date.now());
+  const totalSeconds = Math.max(0, Math.floor((end - start) / 1000));
+  const pad = (part) => String(part).padStart(2, "0");
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (days) return `${days}d ${hours}h`;
+  if (hours) return `${hours}h ${pad(minutes)}m`;
+  if (minutes) return `${minutes}m ${pad(seconds)}s`;
+  return `${seconds}s`;
+}
+
+// Finished: the bare duration (its tooltip names it); running: "… elapsed".
+function formatActivityTrayDuration(isTerminal, startedAt, endedAt) {
+  const short = formatActivityDurationShort(startedAt, endedAt);
+  return isTerminal ? short : `${short} elapsed`;
 }
 
 function updateActivityTimingDurations(now = Date.now()) {
@@ -11878,7 +11944,8 @@ function updateActivityTimingDurations(now = Date.now()) {
     const endedAt = isTerminal
       ? normalizeActivityTimestamp(activity.endedAt, now)
       : now;
-    node.textContent = `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
+    node.textContent = formatActivityTrayDuration(isTerminal, activity.startedAt, endedAt);
+    node.title = `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
       activity.startedAt,
       endedAt
     )}`;
@@ -12343,7 +12410,13 @@ function renderActivityTray() {
   const activeCount = items.filter((item) => isRunningActivityStatus(item.status)).length;
   const queuedCount = items.filter((item) => isQueuedActivityStatus(item.status)).length;
   const completedCount = items.length - activeCount - queuedCount;
-  counts.textContent = `${activeCount} active, ${queuedCount} queued, ${completedCount} completed`;
+  const countParts = [
+    activeCount ? `${activeCount} running` : "",
+    queuedCount ? `${queuedCount} queued` : "",
+    completedCount ? `${completedCount} done` : "",
+  ].filter(Boolean);
+  counts.textContent = countParts.join(" · ") || "Nothing running";
+  counts.title = `${activeCount} active, ${queuedCount} queued, ${completedCount} completed`;
 
   if (!items.length) {
     tray.hidden = true;
@@ -12407,9 +12480,11 @@ function renderActivityTray() {
     );
     const failureSummary =
       status === ACTIVITY_STATUS.ERROR ? describeActivityFailure(item.message) : "";
+    const messageText = failureSummary || item.message || "Working...";
     const message = el("div", {
       className: "activity-card-message",
-      textContent: failureSummary || item.message || "Working...",
+      textContent: messageText,
+      title: messageText,
     });
     const isTerminal = isTerminalActivityStatus(status);
     const isQueued = isQueuedActivityStatus(status);
@@ -12430,7 +12505,7 @@ function renderActivityTray() {
     const timing = el("div", { className: "activity-card-timing" }, [
       el("span", {
         className: "activity-card-timing-item",
-        textContent: `${isQueued ? "Queued" : "Started"}: ${formatActivityDateTime(startedAt)}`,
+        textContent: `${isQueued ? "Queued" : "Started"} ${formatActivityTimeShort(startedAt)}`,
         title: `${isQueued ? "Queued" : "Started"}: ${formatActivityDateTime(startedAt)}`,
       }),
     ]);
@@ -12438,7 +12513,7 @@ function renderActivityTray() {
       timing.appendChild(
         el("span", {
           className: "activity-card-timing-item",
-          textContent: `Ended: ${formatActivityDateTime(endedAt)}`,
+          textContent: `Ended ${formatActivityTimeShort(endedAt)}`,
           title: `Ended: ${formatActivityDateTime(endedAt)}`,
         })
       );
@@ -12448,10 +12523,7 @@ function renderActivityTray() {
         className: "activity-card-timing-item activity-card-duration",
         textContent: isQueued
           ? "Waiting to start"
-          : `${isTerminal ? "Duration" : "Elapsed"}: ${formatActivityDuration(
-              startedAt,
-              isTerminal ? endedAt : Date.now()
-            )}`,
+          : formatActivityTrayDuration(isTerminal, startedAt, isTerminal ? endedAt : Date.now()),
         "data-activity-duration-id": item.id,
       })
     );
@@ -12686,7 +12758,8 @@ function renderActivityTray() {
     content.append(header, message);
     if (publishTargetLine) content.append(publishTargetLine);
     content.append(timing);
-    if (!stoppedLabel) content.append(progress);
+    // Queued and finished runs have nothing for a bar to show.
+    if (!isTerminal && !isQueued) content.append(progress);
     if (actions.childNodes.length) {
       content.appendChild(actions);
     }
@@ -14720,6 +14793,8 @@ const DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE = {
   syncReviewVisible: false,
   pullReviewVisible: false,
   autoEnableWorkLocally: true,
+  autoDisableWorkLocally: false,
+  reviewFilterQuery: "",
   conflictResolving: false,
   folderOptions: [],
   managedFoldersInitialized: false,
@@ -19452,8 +19527,10 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null) {
       const action = String(dialog.dataset.localProjectManagerAction || "").trim();
       let result = null;
       if (dialog.returnValue === "confirm") {
-        if (action === "sync") {
-          result = buildLocalProjectManagerCombinedConfirmPayload();
+        if (action === "sync" || action === "sync-both") {
+          result = buildLocalProjectManagerCombinedConfirmPayload({
+            includeBoth: action === "sync-both",
+          });
         } else if (action === "copy") {
           result = {
             action: "copy",
@@ -19659,6 +19736,7 @@ function normalizeLocalProjectManagerDirectionCandidateFile(
         ? formatCopyProjectLocallySizeLabel(sizeBytesValue)
         : "Size unavailable"),
     selected: candidate?.selectedByDefault === true,
+    lockWarning: String(candidate?.lockWarning || "").trim(),
   };
 }
 
@@ -20434,17 +20512,27 @@ function createLocalProjectManagerReviewFileRow(
     });
     children.push(checkbox);
   }
+  const lockWarning = String(candidate?.lockWarning || "").trim();
+  const contentChildren = [
+    el("div", {
+      className: "copy-project-locally-row-title",
+      textContent: fileName,
+    }),
+    el("div", {
+      className: "local-project-manager-sync-row-meta",
+      textContent: metaParts.join(" | "),
+    }),
+  ];
+  if (lockWarning) {
+    contentChildren.push(
+      el("div", {
+        className: "local-project-manager-lock-warning",
+        textContent: lockWarning,
+      })
+    );
+  }
   children.push(
-    el("div", { className: "local-project-manager-sync-row-content" }, [
-      el("div", {
-        className: "copy-project-locally-row-title",
-        textContent: fileName,
-      }),
-      el("div", {
-        className: "local-project-manager-sync-row-meta",
-        textContent: metaParts.join(" | "),
-      }),
-    ]),
+    el("div", { className: "local-project-manager-sync-row-content" }, contentChildren),
     el("div", {
       className: "copy-project-locally-row-size",
       textContent: candidate?.sizeLabel || "Size unavailable",
@@ -20459,6 +20547,9 @@ function createLocalProjectManagerReviewFileRow(
   if (selectable) {
     rowClasses.push("is-selectable");
     if (!isSelected) rowClasses.push("is-unselected");
+  }
+  if (lockWarning) {
+    rowClasses.push("is-locked");
   }
 
   return el(
@@ -20536,9 +20627,47 @@ function createLocalProjectManagerReviewSection(
   return section;
 }
 
+function filterLocalProjectManagerReviewItems(items, query = "") {
+  const normalized = String(query || "").trim().toLowerCase();
+  if (!normalized) return Array.isArray(items) ? items : [];
+  return (Array.isArray(items) ? items : []).filter((item) => {
+    const rel = String(item?.relativePath || "").toLowerCase();
+    const label = String(item?.directionLabel || "").toLowerCase();
+    return rel.includes(normalized) || label.includes(normalized);
+  });
+}
+
+function createLocalProjectManagerFilterBar() {
+  const input = el("input", {
+    type: "search",
+    className: "local-project-manager-filter-input",
+    placeholder: "Filter files or folders...",
+    "aria-label": "Filter files or folders",
+    value: copyProjectLocallyDialogState.reviewFilterQuery || "",
+    oninput: (event) => {
+      copyProjectLocallyDialogState.reviewFilterQuery = String(event?.target?.value || "");
+      const cursorPos = event?.target?.selectionStart;
+      renderCopyProjectLocallyDialog();
+      const refreshedInput = document.querySelector(".local-project-manager-filter-input");
+      if (refreshedInput) {
+        refreshedInput.focus();
+        if (typeof cursorPos === "number") {
+          try {
+            refreshedInput.setSelectionRange(cursorPos, cursorPos);
+          } catch (_) {}
+        }
+      }
+    },
+  });
+  return el("div", { className: "local-project-manager-filter-bar" }, [input]);
+}
+
 function describeSkippedLocalProjectManagerReviewFile(candidate) {
   const changeType = String(candidate?.changeType || "").trim().toLowerCase();
   const directionLabel = String(candidate?.directionLabel || "").trim();
+  if (candidate?.lockWarning) {
+    return "Destination file appears to be open. Close it or check to retry";
+  }
   if (changeType === "deleted") {
     return "Deleted locally since the last sync. Server copy kept unless checked";
   }
@@ -20588,25 +20717,40 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
 
   const { replaceFiles, addFiles, deleteFiles, skippedFiles } =
     getLocalProjectManagerCopyToServerReviewGroups(syncState);
-  const skippedSection = skippedFiles.length
+  const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
+  const hasAnyCandidates =
+    replaceFiles.length + addFiles.length + deleteFiles.length + skippedFiles.length > 0;
+  const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
+  const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
+  const filteredDelete = filterLocalProjectManagerReviewItems(deleteFiles, filterQuery);
+  const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
+  const selectableSkipped = filteredSkipped.filter(
+    (item) => String(item?.changeType || "").toLowerCase() !== "deleted" && !item?.lockWarning
+  );
+  const skippedSection = filteredSkipped.length
     ? createLocalProjectManagerReviewSection(
         "Not copied",
-        skippedFiles,
+        filteredSkipped,
         "",
         describeSkippedLocalProjectManagerReviewFile,
         {
           selectable: true,
           onToggle: toggleLocalProjectManagerReviewCandidate,
+          bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
+          onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
         }
       )
     : null;
   const totalFiles = replaceFiles.length + addFiles.length + deleteFiles.length;
   if (!totalFiles) {
-    renderLocalProjectManagerEmptyState(
-      container,
-      skippedFiles.length
-        ? "No local changes are selected. Check items below to include them."
-        : "No local changes are ready to copy to the server."
+    if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
+    container.appendChild(
+      el("div", {
+        className: "local-project-manager-empty",
+        textContent: skippedFiles.length
+          ? "No local changes are selected. Check items below to include them."
+          : "No local changes are ready to copy to the server.",
+      })
     );
     if (skippedSection) container.appendChild(skippedSection);
     return;
@@ -20619,6 +20763,7 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
     onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
   };
 
+  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
   container.appendChild(
     el("div", {
       className: "local-project-manager-review-summary",
@@ -20636,8 +20781,8 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
   container.appendChild(
     createLocalProjectManagerReviewSection(
       "Replace on server",
-      replaceFiles,
-      "No server files will be replaced.",
+      filteredReplace,
+      filterQuery ? "No matching server replacements." : "No server files will be replaced.",
       "Will replace server file",
       activeSectionOpts
     )
@@ -20645,17 +20790,17 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
   container.appendChild(
     createLocalProjectManagerReviewSection(
       "Add to server",
-      addFiles,
-      "No files will be added to the server.",
+      filteredAdd,
+      filterQuery ? "No matching additions." : "No files will be added to the server.",
       "Will be added to server",
       activeSectionOpts
     )
   );
-  if (deleteFiles.length) {
+  if (filteredDelete.length) {
     container.appendChild(
       createLocalProjectManagerReviewSection(
         "Delete from server",
-        deleteFiles,
+        filteredDelete,
         "",
         "Deleted locally. Will be deleted from the server (a backup is kept)",
         activeSectionOpts
@@ -20680,8 +20825,14 @@ function getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState = nul
 
 function describeSkippedLocalProjectManagerPullFile(candidate) {
   const directionLabel = String(candidate?.directionLabel || "").trim();
+  if (candidate?.lockWarning) {
+    return "Local file appears to be open. Close it or check to retry";
+  }
   if (directionLabel.toLowerCase() === "deleted locally") {
     return "Deleted locally since the last sync. Not restored unless checked";
+  }
+  if (directionLabel.toLowerCase() === "folder not copied locally") {
+    return "Folder was not copied locally. Check to download it";
   }
   return `${directionLabel || "Changed"} — unchecked, will not be copied`;
 }
@@ -20713,25 +20864,36 @@ function renderLocalProjectManagerPullFromServerReview(container, copyToLocalSta
 
   const { replaceFiles, addFiles, skippedFiles } =
     getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState);
-  const skippedSection = skippedFiles.length
+  const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
+  const hasAnyCandidates = replaceFiles.length + addFiles.length + skippedFiles.length > 0;
+  const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
+  const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
+  const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
+  const selectableSkipped = filteredSkipped.filter((item) => !item?.lockWarning);
+  const skippedSection = filteredSkipped.length
     ? createLocalProjectManagerReviewSection(
         "Not copied",
-        skippedFiles,
+        filteredSkipped,
         "",
         describeSkippedLocalProjectManagerPullFile,
         {
           selectable: true,
           onToggle: toggleLocalProjectManagerReviewCandidate,
+          bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
+          onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
         }
       )
     : null;
   const totalFiles = replaceFiles.length + addFiles.length;
   if (!totalFiles) {
-    renderLocalProjectManagerEmptyState(
-      container,
-      skippedFiles.length
-        ? "No server updates are selected. Check items below to include them."
-        : "No server updates are ready to pull locally."
+    if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
+    container.appendChild(
+      el("div", {
+        className: "local-project-manager-empty",
+        textContent: skippedFiles.length
+          ? "No server updates are selected. Check items below to include them."
+          : "No server updates are ready to pull locally.",
+      })
     );
     if (skippedSection) container.appendChild(skippedSection);
     return;
@@ -20744,6 +20906,7 @@ function renderLocalProjectManagerPullFromServerReview(container, copyToLocalSta
     onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
   };
 
+  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
   container.appendChild(
     el("div", {
       className: "local-project-manager-review-summary",
@@ -20757,8 +20920,8 @@ function renderLocalProjectManagerPullFromServerReview(container, copyToLocalSta
   container.appendChild(
     createLocalProjectManagerReviewSection(
       "Update local copy",
-      replaceFiles,
-      "No local files will be replaced.",
+      filteredReplace,
+      filterQuery ? "No matching local updates." : "No local files will be replaced.",
       "Newer on server — will update local copy",
       activeSectionOpts
     )
@@ -20766,8 +20929,8 @@ function renderLocalProjectManagerPullFromServerReview(container, copyToLocalSta
   container.appendChild(
     createLocalProjectManagerReviewSection(
       "Add to local copy",
-      addFiles,
-      "No new files will be added locally.",
+      filteredAdd,
+      filterQuery ? "No matching additions." : "No new files will be added locally.",
       "Missing locally — will be copied from server",
       activeSectionOpts
     )
@@ -21134,13 +21297,44 @@ function buildLocalProjectManagerCopyToServerReviewPayload() {
     serverSelectedRelativePaths: [],
     localSelectedRelativePaths: reviewedRelativePaths,
     localSelectedDeletionRelativePaths: deleteFiles.map((entry) => entry.relativePath),
+    autoDisableWorkLocally: copyProjectLocallyDialogState.autoDisableWorkLocally === true,
     launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
   };
 }
 
-function buildLocalProjectManagerCombinedConfirmPayload() {
+function buildLocalProjectManagerCombinedConfirmPayload({ includeBoth = false } = {}) {
   if (copyProjectLocallyDialogState.localProjectExists !== true) {
     return null;
+  }
+  if (includeBoth) {
+    const serverPathInfo = getLocalProjectManagerServerPathInfo();
+    const pullSelection = buildLocalProjectManagerDirectionSelectionPayload("to_local");
+    const { replaceFiles, addFiles, deleteFiles } =
+      getLocalProjectManagerCopyToServerReviewGroups(copyProjectLocallyDialogState.sync);
+    const localSelectedRelativePaths = [...replaceFiles, ...addFiles, ...deleteFiles]
+      .map((entry) => String(entry?.relativePath || "").trim())
+      .filter(Boolean);
+    const serverSelectedRelativePaths = pullSelection.selectedRelativePaths || [];
+    if (
+      !copyProjectLocallyDialogState.localProjectPath ||
+      (!serverSelectedRelativePaths.length && !localSelectedRelativePaths.length)
+    ) {
+      return null;
+    }
+    return {
+      action: "sync",
+      localProjectPath: copyProjectLocallyDialogState.localProjectPath || "",
+      serverProjectPath:
+        copyProjectLocallyDialogState.sync.resolvedServerProjectPath ||
+        copyProjectLocallyDialogState.copyToLocal.resolvedServerProjectPath ||
+        serverPathInfo.path ||
+        "",
+      serverSelectedRelativePaths,
+      localSelectedRelativePaths,
+      localSelectedDeletionRelativePaths: deleteFiles.map((entry) => entry.relativePath),
+      autoDisableWorkLocally: copyProjectLocallyDialogState.autoDisableWorkLocally === true,
+      launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
+    };
   }
   if (copyProjectLocallyDialogState.syncReviewVisible === true) {
     return buildLocalProjectManagerCopyToServerReviewPayload();
@@ -21189,12 +21383,29 @@ function updateLocalProjectManagerAutoEnableControl({ show = false } = {}) {
   if (input) input.checked = copyProjectLocallyDialogState.autoEnableWorkLocally === true;
 }
 
+function updateLocalProjectManagerAutoDisableControl({ show = false } = {}) {
+  const wrap = document.getElementById("localProjectManagerAutoDisableWrap");
+  const input = document.getElementById("localProjectManagerAutoDisableInput");
+  if (wrap) wrap.hidden = !show;
+  if (input) input.checked = copyProjectLocallyDialogState.autoDisableWorkLocally === true;
+}
+
 function updateLocalProjectManagerFooter() {
   const summaryEl = document.getElementById("localProjectManagerFooterSummary");
   const syncBtn = document.getElementById("localProjectManagerSyncBtn");
+  const syncBothBtn = document.getElementById("localProjectManagerSyncBothBtn");
   const copyToServerBtn = document.getElementById("localProjectManagerCopyToServerBtn");
   const pullFromServerBtn = document.getElementById("localProjectManagerPullFromServerBtn");
+  const refreshBtn = document.getElementById("localProjectManagerRefreshBtn");
   const fallbackVisible = shouldShowLocalProjectManagerServerPathFallback();
+  if (refreshBtn) {
+    const showRefresh = copyProjectLocallyDialogState.localProjectExists === true && !fallbackVisible;
+    refreshBtn.hidden = !showRefresh;
+    refreshBtn.disabled =
+      !showRefresh ||
+      copyProjectLocallyDialogState.comparisonLoading === true ||
+      copyProjectLocallyDialogState.conflictResolving === true;
+  }
   const hidePullBtn = () => {
     if (pullFromServerBtn) {
       pullFromServerBtn.hidden = true;
@@ -21202,6 +21413,30 @@ function updateLocalProjectManagerFooter() {
       pullFromServerBtn.textContent = "Pull Server Updates";
     }
   };
+  const updateSyncBothBtn = ({ allow = false } = {}) => {
+    if (!syncBothBtn) return;
+    if (!allow || fallbackVisible) {
+      syncBothBtn.hidden = true;
+      syncBothBtn.disabled = true;
+      return;
+    }
+    const pullSelected = buildLocalProjectManagerDirectionSelectionPayload("to_local").selectedRelativePaths.length;
+    const { replaceFiles, addFiles, deleteFiles } =
+      getLocalProjectManagerCopyToServerReviewGroups(copyProjectLocallyDialogState.sync);
+    const pushSelected = replaceFiles.length + addFiles.length + deleteFiles.length;
+    const canSyncBoth =
+      pullSelected > 0 &&
+      pushSelected > 0 &&
+      copyProjectLocallyDialogState.sync.previewLoaded === true &&
+      copyProjectLocallyDialogState.copyToLocal.previewLoaded === true;
+    syncBothBtn.hidden = !canSyncBoth;
+    syncBothBtn.disabled = !canSyncBoth;
+    if (canSyncBoth) {
+      syncBothBtn.textContent = `Sync Both (${pushSelected} up, ${pullSelected} down)`;
+    }
+  };
+  updateLocalProjectManagerAutoDisableControl({ show: false });
+  updateSyncBothBtn({ allow: false });
 
   if (copyProjectLocallyDialogState.localProjectExists !== true) {
     const metrics = getLocalProjectManagerFirstCopySelectionMetrics();
@@ -21320,6 +21555,7 @@ function updateLocalProjectManagerFooter() {
   if (copyProjectLocallyDialogState.pullReviewVisible === true) {
     hidePullBtn();
     updateLocalProjectManagerAutoEnableControl({ show: false });
+    updateSyncBothBtn({ allow: true });
     const pullState = copyProjectLocallyDialogState.copyToLocal;
     const { replaceFiles, addFiles } =
       getLocalProjectManagerPullFromServerReviewGroups(pullState);
@@ -21366,6 +21602,14 @@ function updateLocalProjectManagerFooter() {
   if (copyProjectLocallyDialogState.syncReviewVisible === true) {
     hidePullBtn();
     updateLocalProjectManagerAutoEnableControl({ show: false });
+    const linkedProject = getLocalProjectManagerLinkedProject(
+      copyProjectLocallyDialogState.launchContext,
+      getLocalProjectManagerServerPathInfo().path
+    );
+    updateLocalProjectManagerAutoDisableControl({
+      show: !fallbackVisible && linkedProject?.workLocally === true,
+    });
+    updateSyncBothBtn({ allow: true });
     const syncState = copyProjectLocallyDialogState.sync;
     const { replaceFiles, addFiles, deleteFiles } =
       getLocalProjectManagerCopyToServerReviewGroups(syncState);
@@ -41771,6 +42015,47 @@ function initEventListeners() {
       } catch (error) {
         toast(error?.message || "Failed to review local changes.", 7000);
       }
+    };
+  }
+  const localProjectManagerRefreshBtn = document.getElementById(
+    "localProjectManagerRefreshBtn"
+  );
+  if (localProjectManagerRefreshBtn) {
+    localProjectManagerRefreshBtn.onclick = async () => {
+      if (copyProjectLocallyDialogState.comparisonLoading || copyProjectLocallyDialogState.conflictResolving) {
+        return;
+      }
+      await autoCompareTimestampsAndSelectTab();
+    };
+  }
+  const localProjectManagerAutoDisableInput = document.getElementById(
+    "localProjectManagerAutoDisableInput"
+  );
+  if (localProjectManagerAutoDisableInput) {
+    localProjectManagerAutoDisableInput.onchange = () => {
+      copyProjectLocallyDialogState.autoDisableWorkLocally = Boolean(
+        localProjectManagerAutoDisableInput.checked
+      );
+    };
+  }
+  const localProjectManagerSyncBothBtn = document.getElementById(
+    "localProjectManagerSyncBothBtn"
+  );
+  if (localProjectManagerSyncBothBtn) {
+    localProjectManagerSyncBothBtn.onclick = () => {
+      const dialog = document.getElementById("copyProjectLocallyDlg");
+      if (!dialog) return;
+      const payload = buildLocalProjectManagerCombinedConfirmPayload({ includeBoth: true });
+      if (
+        !payload ||
+        (!payload.serverSelectedRelativePaths.length && !payload.localSelectedRelativePaths.length)
+      ) {
+        toast("Select files in both directions to sync.");
+        updateLocalProjectManagerFooter();
+        return;
+      }
+      dialog.dataset.localProjectManagerAction = "sync-both";
+      dialog.close("confirm");
     };
   }
   const localProjectManagerSyncBtn = document.getElementById(

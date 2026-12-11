@@ -155,6 +155,44 @@ body.ai-assistant-docked.scratchpad-open .cmd-dock {
   right: calc(var(--scratchpad-width) + var(--ai-drawer-width));
 }
 
+/* The Activity tray is pinned bottom-right above everything (z 1100), which
+   put it on top of the assistant's composer and the scratchpad. Instead it
+   sits just left of whatever right-hand panels are open, and shrinks to the
+   room left over. When the window is too narrow for both, it slides only as
+   far as it can while staying fully on screen. */
+@media (min-width: 721px) {
+  body.scratchpad-open {
+    --activity-tray-offset: calc(var(--scratchpad-width) + 16px);
+  }
+
+  body.ai-assistant-open {
+    --activity-tray-offset: calc(min(var(--ai-drawer-width, 460px), calc(100vw - 24px)) + 16px);
+  }
+
+  /* Floating, the panel slides over the scratchpad: clear the wider of the two. */
+  body.ai-assistant-open.scratchpad-open:not(.ai-assistant-docked) {
+    --activity-tray-offset: calc(max(min(var(--ai-drawer-width, 460px), calc(100vw - 24px)), var(--scratchpad-width)) + 16px);
+  }
+
+  /* Docked, the scratchpad sits left of the panel: clear both. */
+  body.ai-assistant-docked.scratchpad-open {
+    --activity-tray-offset: calc(var(--scratchpad-width) + var(--ai-drawer-width) + 16px);
+  }
+
+  body:is(.ai-assistant-open, .scratchpad-open) #activityTray {
+    right: min(var(--activity-tray-offset), calc(100vw - 296px));
+    width: clamp(280px, calc(100vw - var(--activity-tray-offset) - 16px), 380px);
+  }
+
+  #activityTray {
+    transition: right 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  body.ai-assistant-resizing #activityTray {
+    transition: none;
+  }
+}
+
 /* Docked, the page is narrower than the viewport its media queries measure.
    ai_assistant_ui.js sets data-ai-page-width to the breakpoints the remaining
    page width falls under; these mirror the Projects toolbar's own narrow-window
@@ -2230,7 +2268,8 @@ html.ai-popout-root body {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-assistant-drawer,
-  body.ai-assistant-docked {
+  body.ai-assistant-docked,
+  #activityTray {
     transition: none;
   }
 }
