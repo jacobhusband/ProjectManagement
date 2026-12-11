@@ -990,13 +990,25 @@ function updateCommandDockContext() {
   // Work locally is per project, so it is off limits while several are selected.
   const workLocallyProject = multiCount ? null : project;
   const workLocally = !!workLocallyProject && isProjectWorkLocally(workLocallyProject);
-  if (workLocally) dock.scope.textContent += " · working on the local copy";
+  const syncAgeLabel =
+    workLocally &&
+    workLocallyProject?.lastLocalSyncAt &&
+    typeof formatLocalSyncAgeLabel === "function"
+      ? formatLocalSyncAgeLabel(workLocallyProject.lastLocalSyncAt)
+      : "";
+  if (workLocally) {
+    dock.scope.textContent += syncAgeLabel
+      ? ` · working on the local copy · ${syncAgeLabel}`
+      : " · working on the local copy";
+  }
   dock.workLocallyInput.checked = workLocally;
   dock.workLocallyInput.disabled = !workLocallyProject;
   dock.workLocally.classList.toggle("is-checked", workLocally);
   dock.workLocally.classList.toggle("is-disabled", !workLocallyProject);
   dock.workLocally.title = workLocallyProject
-    ? "Work on the local copy: the folder, quick access and tools use this project's Local Projects folder instead of the server"
+    ? `Work on the local copy: the folder, quick access and tools use this project's Local Projects folder instead of the server${
+        syncAgeLabel ? ` (last ${syncAgeLabel})` : ""
+      }`
     : "Select a project to work on its local copy";
   if (dock.pendingKey) {
     const pending = dock.items.find(item => item.key === dock.pendingKey);
@@ -1041,6 +1053,15 @@ async function toggleCommandDockWorkLocally(enabled) {
   try {
     if (!(await setProjectWorkLocally(project, enabled))) {
       toast(WORK_LOCALLY_MISSING_COPY_MESSAGE, 6000);
+      if (
+        enabled &&
+        typeof runLocalProjectManager === "function" &&
+        typeof buildProjectsTabToolLaunchContext === "function"
+      ) {
+        void runLocalProjectManager(
+          buildProjectsTabToolLaunchContext(project, dock.deliverable)
+        );
+      }
     } else if (typeof renderProjectsPreservingExpandedDeliverables === "function") {
       renderProjectsPreservingExpandedDeliverables();
     }

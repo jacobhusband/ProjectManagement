@@ -4364,6 +4364,18 @@ function isProjectWorkLocally(project) {
   return project?.workLocally === true;
 }
 
+function formatLocalSyncAgeLabel(isoTimestamp, nowMs = Date.now()) {
+  const timestamp = Date.parse(String(isoTimestamp || "").trim());
+  if (!Number.isFinite(timestamp)) return "";
+  const seconds = Math.max(0, Math.floor((nowMs - timestamp) / 1000));
+  if (seconds < 60) return "synced just now";
+  if (seconds < 3600) return `synced ${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `synced ${Math.floor(seconds / 3600)}h ago`;
+  if (seconds < 604800) return `synced ${Math.floor(seconds / 86400)}d ago`;
+  const date = new Date(timestamp).toLocaleDateString([], { month: "short", day: "numeric" });
+  return `synced ${date}`;
+}
+
 function getProjectLocalFolderPath(project) {
   return normalizeWindowsPath(project?.localProjectPath || "");
 }
@@ -4792,52 +4804,49 @@ async function resolveCadFilesBeforeLaunch(launchContext = null, toolId = "") {
   };
 }
 
-async function setWorkroomLocalProjectPath(project, nextPath, { saveNow = true } = {}) {
-  if (!project) return false;
-  const normalizedNext = normalizeWorkroomFolderPath(nextPath);
-  const normalizedCurrent = normalizeWorkroomFolderPath(project.localProjectPath || "");
-  if (!normalizedNext || normalizedCurrent === normalizedNext) return false;
-  project.localProjectPath = normalizedNext;
-  if (saveNow) await save();
-  else debouncedSave();
-  return true;
-}
-
 function renderWorkroomProjectHeader() {}
+
+function getLocalProjectManagerLinkedProject(launchContext, serverProjectPath = "") {
+  const byPath =
+    findProjectByNormalizedPath(serverProjectPath) ||
+    findProjectByNormalizedPath(launchContext?.serverProjectPath) ||
+    findProjectByNormalizedPath(launchContext?.projectPath) ||
+    findProjectByNormalizedPath(launchContext?.rootProjectPath) ||
+    findProjectByNormalizedPath(getLaunchContextProjectRoot(launchContext));
+  if (byPath) return byPath;
+  const projectId = String(launchContext?.projectId || "").trim();
+  if (!projectId) return null;
+  const matches = db.filter((project) => String(project?.id || "").trim() === projectId);
+  return matches.length === 1 ? matches[0] : null;
+}
 
 async function syncLocalProjectManagerProjectPath(
   launchContext,
   localProjectPath,
-  { saveNow = true } = {}
+  { saveNow = true, enableWorkLocally = false, recordSyncTimestamp = false, serverProjectPath = "" } = {}
 ) {
   const normalizedPath = normalizeWindowsPath(localProjectPath || "");
   if (!normalizedPath) return false;
 
-  const launchSource = String(launchContext?.source || "").trim().toLowerCase();
-  if (launchSource === "workroom") {
-    const activeProject = db[activeChecklistProject];
-    if (!activeProject) return false;
-    const changed = await setWorkroomLocalProjectPath(activeProject, normalizedPath, {
-      saveNow,
-    });
-    if (changed) {
-      renderWorkroomProjectHeader();
-    }
-    return changed;
-  }
-
-  const project =
-    findProjectByNormalizedPath(launchContext?.projectPath || "") ||
-    findProjectByNormalizedPath(launchContext?.rootProjectPath || "") ||
-    findProjectByNormalizedPath(getLaunchContextProjectRoot(launchContext));
+  const project = getLocalProjectManagerLinkedProject(launchContext, serverProjectPath);
   if (!project) return false;
 
-  const normalizedCurrent = normalizeWindowsPath(project.localProjectPath || "");
-  if (!normalizedPath || normalizedCurrent === normalizedPath) return false;
-  project.localProjectPath = normalizedPath;
+  const pathChanged = normalizeWindowsPath(project.localProjectPath || "") !== normalizedPath;
+  const modeChanged = enableWorkLocally && project.workLocally !== true;
+  if (!pathChanged && !modeChanged && !recordSyncTimestamp) return false;
+  if (pathChanged) project.localProjectPath = normalizedPath;
+  if (modeChanged) project.workLocally = true;
+  if (recordSyncTimestamp) project.lastLocalSyncAt = new Date().toISOString();
   if (saveNow) await save();
   else debouncedSave();
-  renderProjectsPreservingExpandedDeliverables();
+
+  if (String(launchContext?.source || "").trim().toLowerCase() === "workroom") {
+    renderWorkroomProjectHeader();
+  } else {
+    renderProjectsPreservingExpandedDeliverables();
+  }
+  if (typeof renderCommandDockItems === "function") renderCommandDockItems();
+  if (typeof updateCommandDockContext === "function") updateCommandDockContext();
   return true;
 }
 
@@ -4899,6 +4908,7 @@ async function runLocalProjectManager(launchContext = null) {
           ""
       ).trim(),
     });
+    const activeCopyContext = { ...(resolvedLaunchContext || {}), activityId };
     const waitForTurn = () =>
       waitForToolTurn(activityId, "toolCopyProjectLocally", resolvedLaunchContext, [
         managerResult.serverProjectPath,
@@ -4928,14 +4938,17 @@ async function runLocalProjectManager(launchContext = null) {
       if (serverSelectedRelativePaths.length) {
         updateActivity(activityId, {
           message: "Copying server files to local...",
-          progress: 42,
+          progress: 26,
         });
         copyToLocalResult =
           await window.pywebview.api.apply_local_project_manager_copy_to_local(
             managerResult.localProjectPath,
             managerResult.serverProjectPath,
             serverSelectedRelativePaths,
-            resolvedLaunchContext
+            {
+              ...activeCopyContext,
+              workLocallyProgressPhase: localSelectedRelativePaths.length ? "first" : "",
+            }
           );
 
         if (copyToLocalResult?.status !== "success") {
@@ -4943,24 +4956,22 @@ async function runLocalProjectManager(launchContext = null) {
             copyToLocalResult?.message || "Failed to copy server files to local."
           );
         }
-
-        await syncLocalProjectManagerProjectPath(
-          resolvedLaunchContext,
-          copyToLocalResult?.localProjectPath,
-          { saveNow: true }
-        );
       }
 
       if (localSelectedRelativePaths.length) {
         updateActivity(activityId, {
           message: "Copying local changes to server...",
-          progress: serverSelectedRelativePaths.length ? 68 : 42,
+          progress: serverSelectedRelativePaths.length ? 60 : 26,
         });
         syncResult = await window.pywebview.api.apply_local_project_manager_sync(
           managerResult.localProjectPath,
           managerResult.serverProjectPath,
           localSelectedRelativePaths,
-          resolvedLaunchContext
+          {
+            ...activeCopyContext,
+            workLocallyProgressPhase: serverSelectedRelativePaths.length ? "second" : "",
+          },
+          managerResult.localSelectedDeletionRelativePaths || []
         );
 
         if (syncResult?.status !== "success") {
@@ -5002,6 +5013,25 @@ async function runLocalProjectManager(launchContext = null) {
         );
       }
 
+      const skippedCount =
+        (Number(copyToLocalResult?.skippedFileCount) || 0) +
+        (Number(syncResult?.skippedFileCount) || 0);
+      if (skippedCount) {
+        warningParts.push(`${skippedCount} skipped file${skippedCount === 1 ? "" : "s"}`);
+      }
+      const deletedCount = Number(syncResult?.deletedFileCount) || 0;
+      const changedFiles = copiedToLocalCount + copiedToServerCount + deletedCount;
+      if (copyToLocalResult || changedFiles > 0) {
+        await syncLocalProjectManagerProjectPath(
+          resolvedLaunchContext,
+          copyToLocalResult?.localProjectPath || managerResult.localProjectPath,
+          {
+            serverProjectPath: managerResult.serverProjectPath,
+            recordSyncTimestamp: changedFiles > 0 && warningParts.length === 0,
+          }
+        );
+      }
+
       const directionParts = [];
       if (serverSelectedRelativePaths.length) {
         directionParts.push(
@@ -5012,6 +5042,10 @@ async function runLocalProjectManager(launchContext = null) {
         directionParts.push(
           `${copiedToServerCount} local item${copiedToServerCount === 1 ? "" : "s"} to server`
         );
+      }
+
+      if (deletedCount) {
+        directionParts.push(`${deletedCount} deleted from server`);
       }
 
       const openFolderPreference = serverSelectedRelativePaths.length
@@ -5052,11 +5086,11 @@ async function runLocalProjectManager(launchContext = null) {
 
     updateActivity(activityId, {
       message: "Copying selected folders...",
-      progress: 42,
+      progress: 26,
     });
     const copyResult = await window.pywebview.api.copy_project_locally(
       managerResult.serverProjectPath || "",
-      resolvedLaunchContext,
+      activeCopyContext,
       selectionPayload.selectedFolderNames,
       selectionPayload.selectedFolderRequests,
       managerResult.replaceExistingLocal === true
@@ -5070,17 +5104,21 @@ async function runLocalProjectManager(launchContext = null) {
     const failedFileCount = Number.isFinite(Number(copyResult?.failedFileCount))
       ? Number(copyResult.failedFileCount)
       : failedFiles.length;
-    const hasWarnings = failedFileCount > 0;
+    const missingFolders = Array.isArray(copyResult?.missingServerFolders)
+      ? copyResult.missingServerFolders
+      : [];
+    const hasWarnings = failedFileCount > 0 || missingFolders.length > 0;
 
     await syncLocalProjectManagerProjectPath(
       resolvedLaunchContext,
       copyResult?.localProjectPath,
-      { saveNow: true }
+      {
+        serverProjectPath: managerResult.serverProjectPath,
+        enableWorkLocally: !hasWarnings && managerResult.autoEnableWorkLocally === true,
+        recordSyncTimestamp: !hasWarnings && Number(copyResult?.copiedFileCount) > 0,
+      }
     );
 
-    const missingFolders = Array.isArray(copyResult?.missingServerFolders)
-      ? copyResult.missingServerFolders
-      : [];
     const warningParts = [];
     if (failedFileCount > 0) {
       warningParts.push(
@@ -5095,11 +5133,11 @@ async function runLocalProjectManager(launchContext = null) {
 
     completeActivity(activityId, {
       status:
-        hasWarnings || missingFolders.length
+        hasWarnings
           ? ACTIVITY_STATUS.WARNING
           : ACTIVITY_STATUS.SUCCESS,
       message:
-        hasWarnings || missingFolders.length
+        hasWarnings
           ? `Project copied locally with warnings: ${warningParts.join(", ")}.`
           : managerResult.replaceExistingLocal === true
             ? "Local project updated from server files."
@@ -14663,6 +14701,9 @@ const DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE = {
   comparisonBannerMessage: "",
   comparisonBannerTone: "info",
   syncReviewVisible: false,
+  pullReviewVisible: false,
+  autoEnableWorkLocally: true,
+  conflictResolving: false,
   folderOptions: [],
   managedFoldersInitialized: false,
   replacementReview: createDefaultLocalProjectManagerReplacementReviewState(),
@@ -18427,6 +18468,7 @@ function normalizeProject(project) {
     path: normalizeProjectPath(project.path || ""),
     localProjectPath: normalizeWindowsPath(project.localProjectPath || ""),
     workLocally: project.workLocally === true,
+    lastLocalSyncAt: String(project.lastLocalSyncAt || "").trim(),
     workroomRootPath: normalizeWindowsPath(project.workroomRootPath || ""),
     notes: project.notes || "",
     page: normalizePage(project.page),
@@ -19277,6 +19319,19 @@ function renderLocalProjectManagerActivePane() {
     return;
   }
 
+  if (localProjectExists && copyProjectLocallyDialogState.pullReviewVisible === true) {
+    renderLocalProjectManagerPullFromServerReview(
+      listEl,
+      copyProjectLocallyDialogState.copyToLocal
+    );
+    renderLocalProjectManagerBlockedEntries(
+      blockedListEl,
+      copyProjectLocallyDialogState.copyToLocal.blockedEntries,
+      "localProjectManagerBlockedSection"
+    );
+    return;
+  }
+
   if (localProjectExists && copyProjectLocallyDialogState.syncReviewVisible === true) {
     renderLocalProjectManagerCopyToServerReview(
       listEl,
@@ -19391,6 +19446,9 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null) {
               copyProjectLocallyDialogState.localProjectExists === true &&
               copyProjectLocallyDialogState.replacementReview?.visible === true &&
               copyProjectLocallyDialogState.replacementReview?.previewLoaded === true,
+            autoEnableWorkLocally:
+              copyProjectLocallyDialogState.localProjectExists !== true &&
+              copyProjectLocallyDialogState.autoEnableWorkLocally === true,
             launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
           };
         }
@@ -19516,7 +19574,7 @@ function buildLocalProjectManagerComparisonBannerMessage(summary = "") {
     case "conflict":
       return {
         tone: "danger",
-        message: "File conflicts detected. Select Keep Local or Keep Server to resolve them.",
+        message: "Review each conflict and choose which versions to keep.",
       };
     case "equal":
       return {
@@ -20310,8 +20368,7 @@ function getLocalProjectManagerCopyToServerReviewGroups(syncState = null) {
   const candidateFiles = Array.isArray(syncState?.candidateFiles)
     ? syncState.candidateFiles
     : [];
-  // Only preselected rows are copied. Rows the backend leaves unselected, such as files
-  // deleted on one side since the last sync, are listed as not copied and never sent.
+  // Send the current selections, including deletions the user explicitly checks.
   const selectedFiles = candidateFiles.filter((entry) => entry?.selected !== false);
   const changeTypeOf = (entry) => String(entry?.changeType || "").trim().toLowerCase();
   return {
@@ -20322,7 +20379,11 @@ function getLocalProjectManagerCopyToServerReviewGroups(syncState = null) {
   };
 }
 
-function createLocalProjectManagerReviewFileRow(candidate, actionLabel = "") {
+function createLocalProjectManagerReviewFileRow(
+  candidate,
+  actionLabel = "",
+  { selectable = false, onToggle = null } = {}
+) {
   const relativePath = String(candidate?.relativePath || "").trim();
   const pathParts = splitLocalProjectManagerRelativePath(relativePath);
   const fileName = pathParts[pathParts.length - 1] || relativePath || "Untitled file";
@@ -20339,41 +20400,97 @@ function createLocalProjectManagerReviewFileRow(candidate, actionLabel = "") {
   if (localModifiedLabel) metaParts.push(`Local ${localModifiedLabel}`);
   if (serverModifiedLabel) metaParts.push(`Server ${serverModifiedLabel}`);
 
+  const isSelected = candidate?.selected !== false;
+  const children = [];
+  let checkbox = null;
+  if (selectable) {
+    checkbox = el("input", {
+      type: "checkbox",
+      className: "copy-project-locally-checkbox",
+      checked: isSelected,
+      "aria-label": `Include ${fileName}`,
+      onchange: (event) => {
+        if (typeof onToggle === "function") {
+          onToggle(candidate, Boolean(event?.target?.checked));
+        }
+      },
+    });
+    children.push(checkbox);
+  }
+  children.push(
+    el("div", { className: "local-project-manager-sync-row-content" }, [
+      el("div", {
+        className: "copy-project-locally-row-title",
+        textContent: fileName,
+      }),
+      el("div", {
+        className: "local-project-manager-sync-row-meta",
+        textContent: metaParts.join(" | "),
+      }),
+    ]),
+    el("div", {
+      className: "copy-project-locally-row-size",
+      textContent: candidate?.sizeLabel || "Size unavailable",
+    })
+  );
+
+  const rowClasses = [
+    "copy-project-locally-row",
+    "local-project-manager-sync-row",
+    "local-project-manager-review-row",
+  ];
+  if (selectable) {
+    rowClasses.push("is-selectable");
+    if (!isSelected) rowClasses.push("is-unselected");
+  }
+
   return el(
     "div",
     {
-      className:
-        "copy-project-locally-row local-project-manager-sync-row local-project-manager-review-row",
+      className: rowClasses.join(" "),
       role: "listitem",
+      "data-selected": selectable ? String(isSelected) : null,
+      onclick: selectable
+        ? (event) => {
+            if (event?.target === checkbox || event?.target?.closest?.("input, button")) return;
+            if (typeof onToggle === "function") {
+              onToggle(candidate, !isSelected);
+            }
+          }
+        : undefined,
     },
-    [
-      el("div", { className: "local-project-manager-sync-row-content" }, [
-        el("div", {
-          className: "copy-project-locally-row-title",
-          textContent: fileName,
-        }),
-        el("div", {
-          className: "local-project-manager-sync-row-meta",
-          textContent: metaParts.join(" | "),
-        }),
-      ]),
-      el("div", {
-        className: "copy-project-locally-row-size",
-        textContent: candidate?.sizeLabel || "Size unavailable",
-      }),
-    ]
+    children
   );
 }
 
-function createLocalProjectManagerReviewSection(title, items, emptyMessage, actionLabel) {
+function createLocalProjectManagerReviewSection(
+  title,
+  items,
+  emptyMessage,
+  actionLabel,
+  { selectable = false, onToggle = null, bulkActionLabel = "", onBulkAction = null } = {}
+) {
   const section = el("section", {
     className: "local-project-manager-review-section",
   });
-  section.appendChild(
+  const headerChildren = [
     el("div", {
       className: "local-project-manager-review-title",
       textContent: `${title} (${items.length})`,
-    })
+    }),
+  ];
+  if (selectable && items.length > 1 && bulkActionLabel && typeof onBulkAction === "function") {
+    headerChildren.push(
+      el("button", {
+        type: "button",
+        className: "btn ghost tiny local-project-manager-review-bulk-btn",
+        textContent: bulkActionLabel,
+        onclick: () => onBulkAction(items),
+      })
+    );
+  }
+  section.appendChild(
+    el("div", { className: "local-project-manager-review-header" }, headerChildren)
   );
 
   const list = el("div", {
@@ -20392,7 +20509,8 @@ function createLocalProjectManagerReviewSection(title, items, emptyMessage, acti
       list.appendChild(
         createLocalProjectManagerReviewFileRow(
           candidate,
-          typeof actionLabel === "function" ? actionLabel(candidate) : actionLabel
+          typeof actionLabel === "function" ? actionLabel(candidate) : actionLabel,
+          { selectable, onToggle }
         )
       )
     );
@@ -20402,9 +20520,28 @@ function createLocalProjectManagerReviewSection(title, items, emptyMessage, acti
 }
 
 function describeSkippedLocalProjectManagerReviewFile(candidate) {
-  return String(candidate?.changeType || "").toLowerCase() === "deleted"
-    ? "Deleted locally since the last sync. The server copy is kept"
-    : `${candidate?.directionLabel || "Changed"} since the last sync. Not copied`;
+  const changeType = String(candidate?.changeType || "").trim().toLowerCase();
+  const directionLabel = String(candidate?.directionLabel || "").trim();
+  if (changeType === "deleted") {
+    return "Deleted locally since the last sync. Server copy kept unless checked";
+  }
+  if (directionLabel.toLowerCase() === "deleted on server") {
+    return "Deleted on server since the last sync. Not copied unless checked";
+  }
+  return `${directionLabel || "Changed"} — unchecked, will not be copied`;
+}
+
+function toggleLocalProjectManagerReviewCandidate(candidate, selected) {
+  if (!candidate) return;
+  candidate.selected = Boolean(selected);
+  renderCopyProjectLocallyDialog();
+}
+
+function setLocalProjectManagerReviewCandidatesSelected(items, selected) {
+  (Array.isArray(items) ? items : []).forEach((candidate) => {
+    if (candidate) candidate.selected = Boolean(selected);
+  });
+  renderCopyProjectLocallyDialog();
 }
 
 function renderLocalProjectManagerCopyToServerReview(container, syncState = null) {
@@ -20439,18 +20576,31 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
         "Not copied",
         skippedFiles,
         "",
-        describeSkippedLocalProjectManagerReviewFile
+        describeSkippedLocalProjectManagerReviewFile,
+        {
+          selectable: true,
+          onToggle: toggleLocalProjectManagerReviewCandidate,
+        }
       )
     : null;
   const totalFiles = replaceFiles.length + addFiles.length + deleteFiles.length;
   if (!totalFiles) {
     renderLocalProjectManagerEmptyState(
       container,
-      "No local changes are ready to copy to the server."
+      skippedFiles.length
+        ? "No local changes are selected. Check items below to include them."
+        : "No local changes are ready to copy to the server."
     );
     if (skippedSection) container.appendChild(skippedSection);
     return;
   }
+
+  const activeSectionOpts = {
+    selectable: true,
+    onToggle: toggleLocalProjectManagerReviewCandidate,
+    bulkActionLabel: "Clear all",
+    onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
+  };
 
   container.appendChild(
     el("div", {
@@ -20471,7 +20621,8 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
       "Replace on server",
       replaceFiles,
       "No server files will be replaced.",
-      "Will replace server file"
+      "Will replace server file",
+      activeSectionOpts
     )
   );
   container.appendChild(
@@ -20479,7 +20630,8 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
       "Add to server",
       addFiles,
       "No files will be added to the server.",
-      "Will be added to server"
+      "Will be added to server",
+      activeSectionOpts
     )
   );
   if (deleteFiles.length) {
@@ -20488,11 +20640,131 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
         "Delete from server",
         deleteFiles,
         "",
-        "Deleted locally. Will be deleted from the server (a backup is kept)"
+        "Deleted locally. Will be deleted from the server (a backup is kept)",
+        activeSectionOpts
       )
     );
   }
   if (skippedSection) container.appendChild(skippedSection);
+}
+
+function getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState = null) {
+  const candidateFiles = Array.isArray(copyToLocalState?.candidateFiles)
+    ? copyToLocalState.candidateFiles
+    : [];
+  const selectedFiles = candidateFiles.filter((entry) => entry?.selected !== false);
+  const changeTypeOf = (entry) => String(entry?.changeType || "").trim().toLowerCase();
+  return {
+    replaceFiles: selectedFiles.filter((entry) => changeTypeOf(entry) === "newer"),
+    addFiles: selectedFiles.filter((entry) => changeTypeOf(entry) === "missing"),
+    skippedFiles: candidateFiles.filter((entry) => entry?.selected === false),
+  };
+}
+
+function describeSkippedLocalProjectManagerPullFile(candidate) {
+  const directionLabel = String(candidate?.directionLabel || "").trim();
+  if (directionLabel.toLowerCase() === "deleted locally") {
+    return "Deleted locally since the last sync. Not restored unless checked";
+  }
+  return `${directionLabel || "Changed"} — unchecked, will not be copied`;
+}
+
+function renderLocalProjectManagerPullFromServerReview(container, copyToLocalState = null) {
+  if (!container) return;
+  container.replaceChildren();
+
+  if (copyToLocalState?.previewLoading) {
+    renderLocalProjectManagerEmptyState(
+      container,
+      "Checking server files to pull locally..."
+    );
+    return;
+  }
+
+  if (copyToLocalState?.previewError) {
+    renderLocalProjectManagerEmptyState(container, copyToLocalState.previewError);
+    return;
+  }
+
+  if (copyToLocalState?.previewLoaded !== true) {
+    renderLocalProjectManagerEmptyState(
+      container,
+      "Click Pull Server Updates to review server files."
+    );
+    return;
+  }
+
+  const { replaceFiles, addFiles, skippedFiles } =
+    getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState);
+  const skippedSection = skippedFiles.length
+    ? createLocalProjectManagerReviewSection(
+        "Not copied",
+        skippedFiles,
+        "",
+        describeSkippedLocalProjectManagerPullFile,
+        {
+          selectable: true,
+          onToggle: toggleLocalProjectManagerReviewCandidate,
+        }
+      )
+    : null;
+  const totalFiles = replaceFiles.length + addFiles.length;
+  if (!totalFiles) {
+    renderLocalProjectManagerEmptyState(
+      container,
+      skippedFiles.length
+        ? "No server updates are selected. Check items below to include them."
+        : "No server updates are ready to pull locally."
+    );
+    if (skippedSection) container.appendChild(skippedSection);
+    return;
+  }
+
+  const activeSectionOpts = {
+    selectable: true,
+    onToggle: toggleLocalProjectManagerReviewCandidate,
+    bulkActionLabel: "Clear all",
+    onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
+  };
+
+  container.appendChild(
+    el("div", {
+      className: "local-project-manager-review-summary",
+      textContent: `${replaceFiles.length} file${
+        replaceFiles.length === 1 ? "" : "s"
+      } will update local copies (backed up first). ${addFiles.length} file${
+        addFiles.length === 1 ? "" : "s"
+      } will be added locally.`,
+    })
+  );
+  container.appendChild(
+    createLocalProjectManagerReviewSection(
+      "Update local copy",
+      replaceFiles,
+      "No local files will be replaced.",
+      "Newer on server — will update local copy",
+      activeSectionOpts
+    )
+  );
+  container.appendChild(
+    createLocalProjectManagerReviewSection(
+      "Add to local copy",
+      addFiles,
+      "No new files will be added locally.",
+      "Missing locally — will be copied from server",
+      activeSectionOpts
+    )
+  );
+  if (skippedSection) container.appendChild(skippedSection);
+}
+
+async function openLocalProjectManagerConflictFile(filePath) {
+  try {
+    const result = await window.pywebview.api.open_path(filePath);
+    if (result?.status === "error") toast(result.message || "Unable to open the file.");
+  } catch (error) {
+    toast(error?.message || "Unable to open the file.");
+  }
 }
 
 function renderLocalProjectManagerConflictResolutionView(container) {
@@ -20512,84 +20784,111 @@ function renderLocalProjectManagerConflictResolutionView(container) {
     return;
   }
 
-  const titleEl = el("div", {
-    className: "local-project-manager-review-summary",
-    style: "margin-bottom: 12px; color: var(--danger-color, #d9534f); font-weight: bold;",
-    textContent: `${conflicts.length} conflicting file${conflicts.length === 1 ? "" : "s"} detected. Select a resolution strategy for each:`,
+  const resolving = copyProjectLocallyDialogState.conflictResolving === true;
+  const headerBar = el("div", {
+    className: "local-project-manager-review-summary local-project-manager-replace-warning local-project-manager-conflict-header",
   });
-  container.appendChild(titleEl);
+  headerBar.appendChild(
+    el("span", {
+      textContent: `${conflicts.length} conflicting file${conflicts.length === 1 ? "" : "s"} changed on both sides since the last sync.`,
+    })
+  );
+  if (conflicts.length > 1) {
+    const batchActions = el("div", { className: "local-project-manager-conflict-batch" });
+    for (const [label, strategy] of [
+      ["Keep All Local", "keep_local"],
+      ["Keep All Server", "keep_server"],
+    ]) {
+      batchActions.appendChild(el("button", {
+        type: "button",
+        className: "btn ghost tiny",
+        textContent: label,
+        disabled: resolving,
+        onclick: () => resolveLocalProjectManagerConflicts(conflicts, strategy),
+      }));
+    }
+    headerBar.appendChild(batchActions);
+  }
+  container.appendChild(headerBar);
 
   const listContainer = el("div", {
-    className: "local-project-manager-review-list",
-    style: "display: flex; flex-direction: column; gap: 16px;",
-    role: "list"
+    className: "local-project-manager-review-list local-project-manager-conflict-list",
+    role: "list",
   });
 
   conflicts.forEach((conflict) => {
-    const relativePath = conflict.relativePath;
+    const relativePath = String(conflict.relativePath || "").trim();
     const pathParts = relativePath.split(/[\\/]+/);
     const fileName = pathParts[pathParts.length - 1] || relativePath;
     const parentPath = pathParts.slice(0, -1).join("\\");
 
-    const localTime = formatLocalProjectManagerTimestampLabel(new Date(conflict.localMtime * 1000).toISOString());
-    const serverTime = formatLocalProjectManagerTimestampLabel(new Date(conflict.serverMtime * 1000).toISOString());
+    const localTime = conflict.localMtime
+      ? formatLocalProjectManagerTimestampLabel(new Date(conflict.localMtime * 1000).toISOString())
+      : conflict.localModifiedAt || "Unknown";
+    const serverTime = conflict.serverMtime
+      ? formatLocalProjectManagerTimestampLabel(new Date(conflict.serverMtime * 1000).toISOString())
+      : conflict.serverModifiedAt || "Unknown";
 
     const localSize = formatCopyProjectLocallySizeLabel(conflict.localSize);
     const serverSize = formatCopyProjectLocallySizeLabel(conflict.serverSize);
 
     const row = el("div", {
-      className: "copy-project-locally-row",
-      style: "display: flex; flex-direction: column; padding: 12px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background-color: rgba(255,0,0,0.02); gap: 8px;",
+      className: "local-project-manager-conflict-card",
+      role: "listitem",
     });
 
-    // File header
-    const header = el("div", { style: "display: flex; justify-content: space-between; font-weight: bold;" }, [
+    const header = el("div", { className: "local-project-manager-conflict-card-header" }, [
       el("span", { textContent: fileName, className: "copy-project-locally-row-title" }),
-      el("span", { textContent: parentPath, style: "font-size: 0.8rem; opacity: 0.7;" })
+      el("span", { textContent: parentPath, className: "local-project-manager-file-path tiny" }),
     ]);
 
-    // Side-by-side Info Card
-    const infoContainer = el("div", { style: "display: flex; gap: 16px; width: 100%;" }, [
-      // Local info
-      el("div", { style: "flex: 1; padding: 8px; border-radius: 4px; background: rgba(0,0,0,0.02); font-size: 0.85rem;" }, [
-        el("div", { style: "font-weight: bold; margin-bottom: 4px;", textContent: "Local Copy" }),
-        el("div", { textContent: `Modified: ${localTime}` }),
-        el("div", { textContent: `Size: ${localSize}` })
+    const infoContainer = el("div", { className: "local-project-manager-conflict-sides" }, [
+      el("div", { className: "local-project-manager-conflict-side" }, [
+        el("div", { className: "local-project-manager-conflict-side-header" }, [
+          el("span", { className: "local-project-manager-conflict-side-title", textContent: "Local Copy" }),
+          el("button", {
+            type: "button",
+            className: "btn ghost tiny",
+            textContent: "Open",
+            "aria-label": `Open local copy of ${fileName}`,
+            disabled: resolving || !conflict.localPath,
+            onclick: () => openLocalProjectManagerConflictFile(conflict.localPath),
+          }),
+        ]),
+        el("div", { className: "tiny muted", textContent: `Modified: ${localTime}` }),
+        el("div", { className: "tiny muted", textContent: `Size: ${localSize}` }),
       ]),
-      // Server info
-      el("div", { style: "flex: 1; padding: 8px; border-radius: 4px; background: rgba(0,0,0,0.02); font-size: 0.85rem;" }, [
-        el("div", { style: "font-weight: bold; margin-bottom: 4px;", textContent: "Server (Remote) Copy" }),
-        el("div", { textContent: `Modified: ${serverTime}` }),
-        el("div", { textContent: `Size: ${serverSize}` })
-      ])
+      el("div", { className: "local-project-manager-conflict-side" }, [
+        el("div", { className: "local-project-manager-conflict-side-header" }, [
+          el("span", { className: "local-project-manager-conflict-side-title", textContent: "Server Copy" }),
+          el("button", {
+            type: "button",
+            className: "btn ghost tiny",
+            textContent: "Open",
+            "aria-label": `Open server copy of ${fileName}`,
+            disabled: resolving || !conflict.serverPath,
+            onclick: () => openLocalProjectManagerConflictFile(conflict.serverPath),
+          }),
+        ]),
+        el("div", { className: "tiny muted", textContent: `Modified: ${serverTime}` }),
+        el("div", { className: "tiny muted", textContent: `Size: ${serverSize}` }),
+      ]),
     ]);
 
-    // Action buttons
-    const actions = el("div", { style: "display: flex; gap: 12px; justify-content: flex-end;" });
-
-    const keepLocalBtn = el("button", {
-      className: "btn btn-accent",
-      style: "padding: 6px 12px;",
-      textContent: "Keep Local (Upload)",
-      onclick: async () => {
-        keepLocalBtn.disabled = true;
-        keepServerBtn.disabled = true;
-        await resolveConflict(conflict.relativePath, "keep_local");
-      }
-    });
-
-    const keepServerBtn = el("button", {
-      className: "btn btn-secondary",
-      style: "padding: 6px 12px;",
-      textContent: "Keep Server (Download)",
-      onclick: async () => {
-        keepLocalBtn.disabled = true;
-        keepServerBtn.disabled = true;
-        await resolveConflict(conflict.relativePath, "keep_server");
-      }
-    });
-
-    actions.append(keepLocalBtn, keepServerBtn);
+    const actions = el("div", { className: "local-project-manager-conflict-actions" });
+    for (const [label, strategy, style] of [
+      ["Keep Both", "keep_both", "ghost"],
+      ["Keep Server (Download)", "keep_server", "ghost"],
+      ["Keep Local (Upload)", "keep_local", "btn-accent"],
+    ]) {
+      actions.appendChild(el("button", {
+        type: "button",
+        className: `btn ${style} tiny`,
+        textContent: label,
+        disabled: resolving,
+        onclick: () => resolveLocalProjectManagerConflicts([conflict], strategy),
+      }));
+    }
     row.append(header, infoContainer, actions);
     listContainer.appendChild(row);
   });
@@ -20597,32 +20896,52 @@ function renderLocalProjectManagerConflictResolutionView(container) {
   container.appendChild(listContainer);
 }
 
-async function resolveConflict(relativePath, strategy) {
-  const localProjectPath = copyProjectLocallyDialogState.localProjectPath;
-  const serverPathInfo = getLocalProjectManagerServerPathInfo();
-  
-  if (!localProjectPath || !serverPathInfo.path) {
-    toast("Project paths are unavailable.");
-    return;
-  }
+async function resolveLocalProjectManagerConflicts(conflicts, strategy) {
+  const state = copyProjectLocallyDialogState;
+  const { path: serverPath } = getLocalProjectManagerServerPathInfo();
+  if (state.conflictResolving || !state.localProjectPath || !serverPath || !conflicts.length) return;
+  state.conflictResolving = true;
+  renderCopyProjectLocallyDialog();
 
   try {
-    toast("Resolving conflict...");
-    const result = await window.pywebview.api.resolve_local_project_manager_conflict(
-      localProjectPath,
-      serverPathInfo.path,
-      relativePath,
+    if (conflicts.length > 1) {
+      const keepLocal = strategy === "keep_local";
+      const destination = keepLocal ? "server" : "local";
+      const confirmed = await confirmAction(
+        `Replace ${conflicts.length} ${destination} copies? The current copies will be backed up first.`,
+        {
+          title: "Resolve file conflicts",
+          confirmLabel: keepLocal ? "Keep All Local" : "Keep All Server",
+        }
+      );
+      if (!confirmed || copyProjectLocallyDialogState !== state) return;
+    }
+
+    const result = await window.pywebview.api.resolve_local_project_manager_conflicts(
+      state.localProjectPath,
+      serverPath,
+      conflicts.map((conflict) => conflict.relativePath),
       strategy
     );
-
-    if (result?.status === "success") {
-      toast(`Resolved: ${strategy === 'keep_local' ? 'Kept Local' : 'Kept Server'}`);
-      await autoCompareTimestampsAndSelectTab();
-    } else {
-      toast(`Resolution failed: ${result?.message || 'unknown error'}`);
+    if (result?.status !== "success") {
+      throw new Error(result?.message || "Conflict resolution failed.");
     }
+    const resolved = result.resolvedFiles || [];
+    const failed = result.failedFiles || [];
+    if (failed.length) {
+      const firstFailure = failed[0];
+      toast(`Resolved ${resolved.length} of ${conflicts.length}. ${firstFailure.relativePath}${firstFailure.message ? ` — ${firstFailure.message}` : ""}`, 7000);
+    } else if (strategy === "keep_both" && resolved[0]?.conflictCopyRelativePath) {
+      toast(`Both versions saved. Local edit saved as ${resolved[0].conflictCopyRelativePath}.`);
+    } else {
+      toast(`Resolved ${resolved.length} file conflict${resolved.length === 1 ? "" : "s"}.`);
+    }
+    if (copyProjectLocallyDialogState === state) await autoCompareTimestampsAndSelectTab();
   } catch (error) {
-    toast(`Error: ${error.message}`);
+    toast(error?.message || "Conflict resolution failed.", 7000);
+  } finally {
+    state.conflictResolving = false;
+    if (copyProjectLocallyDialogState === state) renderCopyProjectLocallyDialog();
   }
 }
 
@@ -20797,6 +21116,7 @@ function buildLocalProjectManagerCopyToServerReviewPayload() {
       syncState.resolvedServerProjectPath || serverPathInfo.path || "",
     serverSelectedRelativePaths: [],
     localSelectedRelativePaths: reviewedRelativePaths,
+    localSelectedDeletionRelativePaths: deleteFiles.map((entry) => entry.relativePath),
     launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
   };
 }
@@ -20845,14 +21165,39 @@ function getLocalProjectManagerFirstCopySelectionMetrics() {
 
 
 
+function updateLocalProjectManagerAutoEnableControl({ show = false } = {}) {
+  const wrap = document.getElementById("localProjectManagerAutoEnableWrap");
+  const input = document.getElementById("localProjectManagerAutoEnableInput");
+  if (wrap) wrap.hidden = !show;
+  if (input) input.checked = copyProjectLocallyDialogState.autoEnableWorkLocally === true;
+}
+
 function updateLocalProjectManagerFooter() {
   const summaryEl = document.getElementById("localProjectManagerFooterSummary");
   const syncBtn = document.getElementById("localProjectManagerSyncBtn");
   const copyToServerBtn = document.getElementById("localProjectManagerCopyToServerBtn");
+  const pullFromServerBtn = document.getElementById("localProjectManagerPullFromServerBtn");
   const fallbackVisible = shouldShowLocalProjectManagerServerPathFallback();
+  const hidePullBtn = () => {
+    if (pullFromServerBtn) {
+      pullFromServerBtn.hidden = true;
+      pullFromServerBtn.disabled = true;
+      pullFromServerBtn.textContent = "Pull Server Updates";
+    }
+  };
 
   if (copyProjectLocallyDialogState.localProjectExists !== true) {
     const metrics = getLocalProjectManagerFirstCopySelectionMetrics();
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({
+      show:
+        !fallbackVisible &&
+        copyProjectLocallyDialogState.copyPreviewLoaded === true &&
+        Boolean(getLocalProjectManagerLinkedProject(
+          copyProjectLocallyDialogState.launchContext,
+          getLocalProjectManagerServerPathInfo().path
+        )),
+    });
     if (copyToServerBtn) {
       copyToServerBtn.hidden = true;
       copyToServerBtn.disabled = true;
@@ -20886,6 +21231,8 @@ function updateLocalProjectManagerFooter() {
   }
 
   if (copyProjectLocallyDialogState.localProjectExists === true && copyProjectLocallyDialogState.comparisonSummary?.conflictCandidateCount > 0) {
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({ show: false });
     if (copyToServerBtn) {
       copyToServerBtn.hidden = true;
       copyToServerBtn.disabled = true;
@@ -20901,6 +21248,8 @@ function updateLocalProjectManagerFooter() {
   }
 
   if (copyProjectLocallyDialogState.replacementReview?.visible === true) {
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({ show: false });
     const reviewState = copyProjectLocallyDialogState.replacementReview;
     const newerLocalFiles = Array.isArray(reviewState.newerLocalFiles)
       ? reviewState.newerLocalFiles
@@ -20951,7 +21300,55 @@ function updateLocalProjectManagerFooter() {
     return;
   }
 
+  if (copyProjectLocallyDialogState.pullReviewVisible === true) {
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({ show: false });
+    const pullState = copyProjectLocallyDialogState.copyToLocal;
+    const { replaceFiles, addFiles } =
+      getLocalProjectManagerPullFromServerReviewGroups(pullState);
+    const candidateFiles = [...replaceFiles, ...addFiles];
+    const totalBytes = candidateFiles.reduce((sum, entry) => {
+      return sum + (Number.isFinite(entry?.sizeBytes) ? Number(entry.sizeBytes) : 0);
+    }, 0);
+    if (copyToServerBtn) {
+      copyToServerBtn.hidden = false;
+      copyToServerBtn.disabled = false;
+      copyToServerBtn.textContent = "Back to Server Files";
+    }
+    if (syncBtn) {
+      syncBtn.textContent = "Pull Selected Server Files";
+      syncBtn.disabled =
+        fallbackVisible ||
+        pullState.previewLoading === true ||
+        pullState.previewLoaded !== true ||
+        candidateFiles.length === 0;
+    }
+    if (!summaryEl) return;
+    if (fallbackVisible) {
+      summaryEl.textContent = "Select the project folder to continue.";
+      return;
+    }
+    if (pullState.previewLoading) {
+      summaryEl.textContent = "Checking server files...";
+      return;
+    }
+    if (pullState.previewError) {
+      summaryEl.textContent = pullState.previewError;
+      return;
+    }
+    if (!candidateFiles.length) {
+      summaryEl.textContent = "No server updates selected to pull locally.";
+      return;
+    }
+    summaryEl.textContent = `${replaceFiles.length} update | ${addFiles.length} add${
+      totalBytes > 0 ? ` | ${formatCopyProjectLocallySizeLabel(totalBytes)}` : ""
+    }`;
+    return;
+  }
+
   if (copyProjectLocallyDialogState.syncReviewVisible === true) {
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({ show: false });
     const syncState = copyProjectLocallyDialogState.sync;
     const { replaceFiles, addFiles, deleteFiles } =
       getLocalProjectManagerCopyToServerReviewGroups(syncState);
@@ -21000,6 +21397,20 @@ function updateLocalProjectManagerFooter() {
   }
 
   const metrics = getLocalProjectManagerFirstCopySelectionMetrics();
+  updateLocalProjectManagerAutoEnableControl({ show: false });
+  const pullCandidates = Array.isArray(copyProjectLocallyDialogState.copyToLocal?.candidateFiles)
+    ? copyProjectLocallyDialogState.copyToLocal.candidateFiles
+    : [];
+  const selectedPullCount = pullCandidates.filter((entry) => entry?.selected !== false).length;
+  if (pullFromServerBtn) {
+    pullFromServerBtn.hidden = fallbackVisible || pullCandidates.length === 0;
+    pullFromServerBtn.disabled =
+      fallbackVisible || copyProjectLocallyDialogState.copyToLocal.previewLoading === true;
+    pullFromServerBtn.textContent =
+      selectedPullCount > 0
+        ? `Pull Server Updates (${selectedPullCount})`
+        : `Pull Server Updates (${pullCandidates.length})`;
+  }
   if (copyToServerBtn) {
     copyToServerBtn.hidden = fallbackVisible;
     copyToServerBtn.disabled =
@@ -21082,6 +21493,7 @@ function applyCopyProjectLocallyPreviewResult(preview, launchContext = null) {
       : [];
   copyProjectLocallyDialogState.managedFoldersInitialized = false;
   copyProjectLocallyDialogState.syncReviewVisible = false;
+  copyProjectLocallyDialogState.pullReviewVisible = false;
   resetLocalProjectManagerReplacementReview();
   applyLocalProjectManagerFirstCopyFolderDefaults();
   resetLocalProjectManagerDirectionPreview("to_local");
@@ -21274,6 +21686,7 @@ async function openLocalProjectManagerReplacementReview() {
   reviewState.previewLoading = true;
   copyProjectLocallyDialogState.replacementReview = reviewState;
   copyProjectLocallyDialogState.syncReviewVisible = false;
+  copyProjectLocallyDialogState.pullReviewVisible = false;
   renderCopyProjectLocallyDialog();
 
   try {
@@ -21351,6 +21764,7 @@ async function openLocalProjectManagerCopyToServerReview() {
   }
 
   copyProjectLocallyDialogState.syncReviewVisible = true;
+  copyProjectLocallyDialogState.pullReviewVisible = false;
   renderCopyProjectLocallyDialog();
 
   if (localProjectManagerComparisonPromise) {
@@ -21364,6 +21778,35 @@ async function openLocalProjectManagerCopyToServerReview() {
   resetLocalProjectManagerDirectionPreview("to_server");
   renderCopyProjectLocallyDialog();
   await previewLocalProjectManagerSync({ force: true });
+}
+
+async function openLocalProjectManagerPullFromServerReview() {
+  if (copyProjectLocallyDialogState.localProjectExists !== true) {
+    toast("Create the local project copy before pulling server updates.", 7000);
+    return;
+  }
+  const serverPathInfo = getLocalProjectManagerServerPathInfo();
+  if (!serverPathInfo.path) {
+    toast("Choose the server project folder before reviewing server updates.", 7000);
+    return;
+  }
+
+  copyProjectLocallyDialogState.pullReviewVisible = true;
+  copyProjectLocallyDialogState.syncReviewVisible = false;
+  resetLocalProjectManagerReplacementReview();
+  renderCopyProjectLocallyDialog();
+
+  if (localProjectManagerComparisonPromise) {
+    await localProjectManagerComparisonPromise;
+    if (copyProjectLocallyDialogState.pullReviewVisible !== true) return;
+  }
+  if (copyProjectLocallyDialogState.copyToLocal.previewLoaded === true) {
+    renderCopyProjectLocallyDialog();
+    return;
+  }
+  resetLocalProjectManagerDirectionPreview("to_local");
+  renderCopyProjectLocallyDialog();
+  await previewLocalProjectManagerCopyToLocal({ force: true });
 }
 
 async function ensureLocalProjectManagerActiveTabPreview({ force = false } = {}) {
@@ -21460,7 +21903,11 @@ async function runLocalProjectManagerTimestampComparison() {
     const reviewingSyncChanges =
       copyProjectLocallyDialogState.syncReviewVisible === true ||
       copyProjectLocallyDialogState.activeTab === "sync";
-    if (hasNewerLocalManagedFiles && !(result?.conflictCandidateCount > 0)) {
+    if (
+      hasNewerLocalManagedFiles &&
+      !(result?.conflictCandidateCount > 0) &&
+      copyProjectLocallyDialogState.pullReviewVisible !== true
+    ) {
       copyProjectLocallyDialogState.activeTab = "sync";
       copyProjectLocallyDialogState.syncReviewVisible = true;
     } else if (!reviewingSyncChanges) {
@@ -30293,6 +30740,7 @@ function readForm() {
     path: normalizeProjectPath(val("f_path")),
     localProjectPath: normalizeWindowsPath(existingProject?.localProjectPath || ""),
     workLocally: existingProject?.workLocally === true,
+    lastLocalSyncAt: String(existingProject?.lastLocalSyncAt || "").trim(),
     workroomRootPath: normalizeWindowsPath(existingProject?.workroomRootPath || ""),
     refs: [],
     attachments: getModalProjectAttachments(),
@@ -41247,6 +41695,28 @@ function initEventListeners() {
       }
     };
   }
+  const localProjectManagerAutoEnableInput = document.getElementById(
+    "localProjectManagerAutoEnableInput"
+  );
+  if (localProjectManagerAutoEnableInput) {
+    localProjectManagerAutoEnableInput.onchange = () => {
+      copyProjectLocallyDialogState.autoEnableWorkLocally = Boolean(
+        localProjectManagerAutoEnableInput.checked
+      );
+    };
+  }
+  const localProjectManagerPullFromServerBtn = document.getElementById(
+    "localProjectManagerPullFromServerBtn"
+  );
+  if (localProjectManagerPullFromServerBtn) {
+    localProjectManagerPullFromServerBtn.onclick = async () => {
+      try {
+        await openLocalProjectManagerPullFromServerReview();
+      } catch (error) {
+        toast(error?.message || "Failed to review server updates.", 7000);
+      }
+    };
+  }
   const localProjectManagerCopyToServerBtn = document.getElementById(
     "localProjectManagerCopyToServerBtn"
   );
@@ -41254,6 +41724,11 @@ function initEventListeners() {
     localProjectManagerCopyToServerBtn.onclick = async () => {
       if (copyProjectLocallyDialogState.replacementReview?.visible === true) {
         resetLocalProjectManagerReplacementReview();
+        renderCopyProjectLocallyDialog();
+        return;
+      }
+      if (copyProjectLocallyDialogState.pullReviewVisible === true) {
+        copyProjectLocallyDialogState.pullReviewVisible = false;
         renderCopyProjectLocallyDialog();
         return;
       }
@@ -41278,7 +41753,10 @@ function initEventListeners() {
       if (!dialog) return;
 
       if (copyProjectLocallyDialogState.localProjectExists === true) {
-        if (copyProjectLocallyDialogState.syncReviewVisible !== true) {
+        if (
+          copyProjectLocallyDialogState.syncReviewVisible !== true &&
+          copyProjectLocallyDialogState.pullReviewVisible !== true
+        ) {
           const reviewState = copyProjectLocallyDialogState.replacementReview;
           if (reviewState?.visible === true) {
             const blockedEntries = Array.isArray(reviewState.blockedEntries)

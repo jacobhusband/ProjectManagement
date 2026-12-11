@@ -1483,9 +1483,17 @@
             </section>
         </div>
         <div class="modal-footer local-project-manager-footer">
-            <div id="localProjectManagerFooterSummary" class="muted tiny">No items selected.</div>
+            <div class="local-project-manager-footer-meta">
+                <div id="localProjectManagerFooterSummary" class="muted tiny">No items selected.</div>
+                <label id="localProjectManagerAutoEnableWrap" class="local-project-manager-auto-enable" hidden>
+                    <input type="checkbox" id="localProjectManagerAutoEnableInput" checked />
+                    <span>Switch project to Work locally after copying</span>
+                </label>
+            </div>
             <div class="local-project-manager-footer-actions">
                 <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+                <button class="btn ghost" id="localProjectManagerPullFromServerBtn" type="button"
+                    hidden>Pull Server Updates</button>
                 <button class="btn ghost" id="localProjectManagerCopyToServerBtn" type="button"
                     hidden>Copy Local Changes to Server</button>
                 <button class="btn-primary" id="localProjectManagerSyncBtn" type="button"

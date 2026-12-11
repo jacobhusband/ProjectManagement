@@ -29,6 +29,7 @@ import importlib
 import collections
 import itertools
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 import webbrowser
 from contextlib import closing, contextmanager, ExitStack
 from urllib.parse import urlparse, unquote
@@ -15481,7 +15482,7 @@ Return ONLY the JSON object.
             normalized_path = os.path.normpath(clean_path)
             if normalized_path in ('', '.', os.curdir):
                 continue
-            if os.path.isabs(normalized_path):
+            if os.path.isabs(normalized_path) or ':' in normalized_path:
                 continue
 
             path_parts = [
@@ -15686,25 +15687,94 @@ Return ONLY the JSON object.
             'error': str(error or '').strip(),
         }
 
-    def _copy_local_project_manager_file(self, local_file_path, server_file_path):
+    def _copy_local_project_manager_file(
+        self, local_file_path, server_file_path, *, replace_existing=True
+    ):
         local_display_path = os.path.normpath(str(local_file_path or '').strip())
         server_display_path = os.path.normpath(str(server_file_path or '').strip())
         server_parent_path = os.path.dirname(server_display_path)
         if server_parent_path:
             os.makedirs(self._to_windows_extended_path(server_parent_path), exist_ok=True)
 
-        shutil.copy2(
-            self._to_windows_extended_path(local_display_path),
-            self._to_windows_extended_path(server_display_path),
+        source_ext = self._to_windows_extended_path(local_display_path)
+        dest_ext = self._to_windows_extended_path(server_display_path)
+        temp_name = f".{uuid.uuid4().hex}.acies_tmp"
+        temp_display_path = (
+            os.path.join(server_parent_path, temp_name) if server_parent_path else temp_name
         )
+        temp_ext = self._to_windows_extended_path(temp_display_path)
+        try:
+            shutil.copy2(source_ext, temp_ext)
+            if replace_existing:
+                os.replace(temp_ext, dest_ext)
+            elif os.name == 'nt':
+                os.rename(temp_ext, dest_ext)
+            else:
+                os.link(temp_ext, dest_ext)
+        finally:
+            try:
+                os.unlink(temp_ext)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logging.warning("Could not remove sync staging file %s: %s", temp_display_path, exc)
+
+    def _detect_local_project_manager_file_lock(self, file_path):
+        """Return a human-readable lock reason if an AutoCAD or Office lock file exists."""
+        normalized_path = os.path.normpath(str(file_path or '').strip())
+        if not normalized_path:
+            return ''
+        parent_dir = os.path.dirname(normalized_path)
+        base_name = os.path.basename(normalized_path)
+        if not parent_dir or not base_name:
+            return ''
+        stem, ext = os.path.splitext(base_name)
+        ext_lower = ext.lower()
+
+        if ext_lower == '.dwg':
+            dwl_path = os.path.join(parent_dir, f'{stem}.dwl')
+            dwl2_path = os.path.join(parent_dir, f'{stem}.dwl2')
+            dwl_exists = self._is_copy_project_path_file(dwl_path)
+            dwl2_exists = self._is_copy_project_path_file(dwl2_path)
+            if dwl_exists or dwl2_exists:
+                lock_owner = ''
+                lock_machine = ''
+                if dwl_exists:
+                    try:
+                        with open(self._to_windows_extended_path(dwl_path), 'rb') as handle:
+                            raw_lines = handle.read(512).decode('utf-8', errors='replace').splitlines()
+                        cleaned = [line.strip() for line in raw_lines if line.strip()]
+                        if cleaned:
+                            lock_owner = cleaned[0]
+                        if len(cleaned) >= 2:
+                            lock_machine = cleaned[1]
+                    except OSError:
+                        pass
+                if lock_owner and lock_machine:
+                    return f'Drawing is currently open in AutoCAD by {lock_owner} ({lock_machine}).'
+                if lock_owner:
+                    return f'Drawing is currently open in AutoCAD by {lock_owner}.'
+                return 'Drawing is currently open in AutoCAD.'
+
+        office_extensions = {'.docx', '.doc', '.xlsx', '.xls', '.xlsm', '.xlsb', '.pptx', '.ppt'}
+        if ext_lower in office_extensions:
+            candidate_lock_names = [f'~${base_name}']
+            if len(stem) >= 6:
+                candidate_lock_names.append(f'~${base_name[2:]}')
+            for lock_name in candidate_lock_names:
+                if self._is_copy_project_path_file(os.path.join(parent_dir, lock_name)):
+                    return 'File appears to be open in Microsoft Office.'
+
+        return ''
 
     def _get_local_project_manager_excluded_root_names(self):
         return {'archive', '0 archive'}
 
     def _get_local_project_manager_excluded_file_extensions(self):
-        # AutoCAD lock files, drawing backups and autosave/temp files. They change
-        # whenever a drawing is opened or saved and are not project work.
-        return {'.dwl', '.dwl2', '.bak', '.ac$', '.sv$'}
+        # AutoCAD lock files, drawing backups, autosave/temp files, and our atomic
+        # copy staging files. They change whenever a drawing is opened or saved and
+        # are not project work.
+        return {'.dwl', '.dwl2', '.bak', '.ac$', '.sv$', '.acies_tmp'}
 
     def _get_local_project_manager_excluded_file_names(self):
         # By-products of plotting, this app's PDF size cache and Windows folder
@@ -15990,7 +16060,79 @@ Return ONLY the JSON object.
             'workroomProjectPath': workroom_project_path,
         }
 
-    def _compare_local_project_manager_files(self, local_project_path, server_project_path):
+    def _scan_local_project_manager_selected_files(
+        self,
+        root_path,
+        relative_paths,
+        excluded_root_names,
+        excluded_file_extensions,
+        excluded_file_names,
+        excluded_file_name_prefixes,
+    ):
+        """Read selected files without traversing unrelated folders or following links."""
+        files = []
+        errors = []
+        directory_stats = {}
+        excluded_file_name_prefixes = tuple(excluded_file_name_prefixes)
+        for relative_path in relative_paths:
+            parts = relative_path.split(os.sep)
+            name = parts[-1].lower()
+            if (
+                (len(parts) > 1 and parts[0].lower() in excluded_root_names)
+                or os.path.splitext(name)[1] in excluded_file_extensions
+                or name in excluded_file_names
+                or name.startswith(excluded_file_name_prefixes)
+            ):
+                continue
+
+            current_path = root_path
+            try:
+                # A missing root is a scan failure. A missing descendant can
+                # indicate a deletion, but only after checking its ancestors.
+                if root_path not in directory_stats:
+                    directory_stats[root_path] = os.lstat(self._to_windows_extended_path(root_path))
+                entry_stat = directory_stats[root_path]
+                for part in parts:
+                    if not stat_module.S_ISDIR(entry_stat.st_mode):
+                        raise NotADirectoryError(f"Expected a directory at {current_path}")
+                    if self._is_copy_project_reparse_point(entry_stat):
+                        raise OSError(f"Linked folder skipped: {current_path}")
+                    current_path = os.path.join(current_path, part)
+                    if current_path not in directory_stats:
+                        try:
+                            entry_stat = os.lstat(self._to_windows_extended_path(current_path))
+                        except FileNotFoundError:
+                            break
+                        if stat_module.S_ISDIR(entry_stat.st_mode):
+                            directory_stats[current_path] = entry_stat
+                    else:
+                        entry_stat = directory_stats[current_path]
+                else:
+                    if (
+                        not stat_module.S_ISREG(entry_stat.st_mode)
+                        or self._is_copy_project_reparse_point(entry_stat)
+                    ):
+                        raise OSError(f"Expected a regular file at {current_path}")
+                    files.append({
+                        'relativePath': relative_path,
+                        'path': current_path,
+                        'sizeBytes': entry_stat.st_size,
+                        'sizeLabel': self._format_copy_project_size_label(entry_stat.st_size),
+                        'modifiedAt': _format_modified_timestamp_iso(entry_stat.st_mtime),
+                        'modifiedTimestamp': entry_stat.st_mtime,
+                    })
+            except OSError as exc:
+                errors.append({
+                    'relativePath': relative_path,
+                    'path': current_path,
+                    'error': str(exc),
+                })
+
+        return {'files': files, 'scanErrors': errors}
+
+    def _compare_local_project_manager_files(
+        self, local_project_path, server_project_path, selected_relative_paths=None
+    ):
         normalized_local_project_path = os.path.normpath(str(local_project_path or '').strip())
         normalized_server_project_path = os.path.normpath(str(server_project_path or '').strip())
         if not normalized_local_project_path or not normalized_server_project_path:
@@ -16011,8 +16153,21 @@ Return ONLY the JSON object.
             'excluded_file_names': self._get_local_project_manager_excluded_file_names(),
             'excluded_file_name_prefixes': self._get_local_project_manager_excluded_file_name_prefixes(),
         }
-        local_scan = self._scan_copy_project_files(normalized_local_project_path, **scan_exclusions)
-        server_scan = self._scan_copy_project_files(normalized_server_project_path, **scan_exclusions)
+        full_scan = selected_relative_paths is None
+        scan_files = (
+            self._scan_copy_project_files if full_scan
+            else self._scan_local_project_manager_selected_files
+        )
+        scan_args = () if full_scan else (selected_relative_paths,)
+        with ThreadPoolExecutor(max_workers=2) as scan_pool:
+            local_future = scan_pool.submit(
+                scan_files, normalized_local_project_path, *scan_args, **scan_exclusions
+            )
+            server_future = scan_pool.submit(
+                scan_files, normalized_server_project_path, *scan_args, **scan_exclusions
+            )
+            local_scan = local_future.result()
+            server_scan = server_future.result()
 
         local_files_by_relative_path = {
             str(entry.get('relativePath') or '').strip().lower(): entry
@@ -16103,34 +16258,35 @@ Return ONLY the JSON object.
             seen_server_blocked.add(dedupe_key)
             server_to_local_blocked_entries.append(entry)
 
-        for scan_error in local_scan.get('scanErrors', []):
-            add_local_blocked_entry(
-                self._build_local_project_manager_blocked_entry(
+        unreadable_selected_paths = set()
+        for scan, path_argument, add_blocked_entry in (
+            (local_scan, 'local_path', add_local_blocked_entry),
+            (server_scan, 'server_path', add_server_blocked_entry),
+        ):
+            for scan_error in scan.get('scanErrors', []):
+                relative_path = scan_error.get('relativePath') or ''
+                entry = self._build_local_project_manager_blocked_entry(
                     normalized_local_project_path,
                     normalized_server_project_path,
-                    scan_error.get('relativePath') or '',
+                    relative_path,
                     'scan_error',
-                    local_path=scan_error.get('path') or '',
                     error=scan_error.get('error') or '',
+                    **{path_argument: scan_error.get('path') or ''},
                 )
-            )
-
-        for scan_error in server_scan.get('scanErrors', []):
-            add_server_blocked_entry(
-                self._build_local_project_manager_blocked_entry(
-                    normalized_local_project_path,
-                    normalized_server_project_path,
-                    scan_error.get('relativePath') or '',
-                    'scan_error',
-                    server_path=scan_error.get('path') or '',
-                    error=scan_error.get('error') or '',
-                )
-            )
+                if full_scan:
+                    add_blocked_entry(entry)
+                else:
+                    unreadable_selected_paths.add(relative_path.lower())
+                    # A failure on either side blocks both copy directions for this file.
+                    add_local_blocked_entry(entry)
+                    add_server_blocked_entry(entry)
 
         all_relative_path_keys = sorted(
             set(local_files_by_relative_path.keys()) | set(server_files_by_relative_path.keys())
         )
         for relative_path_key in all_relative_path_keys:
+            if relative_path_key in unreadable_selected_paths:
+                continue
             local_file = local_files_by_relative_path.get(relative_path_key)
             server_file = server_files_by_relative_path.get(relative_path_key)
             relative_path = str(
@@ -16296,13 +16452,31 @@ Return ONLY the JSON object.
                 continue
 
             if server_file:
+                conflict_path = find_target_conflict(
+                    relative_path,
+                    normalized_local_project_path,
+                    local_files_by_relative_path,
+                    local_directory_keys,
+                )
+                if conflict_path:
+                    add_server_blocked_entry(
+                        self._build_local_project_manager_blocked_entry(
+                            normalized_local_project_path,
+                            normalized_server_project_path,
+                            relative_path,
+                            'file_directory_conflict',
+                            local_path=conflict_path,
+                            server_path=server_file.get('path') or '',
+                        )
+                    )
+                    continue
                 # A baseline means the file was synced before and later deleted locally.
                 # Managed folders may pass that deletion on to the server; additive-only
                 # folders never delete. Deletions are never preselected, and none are
                 # offered after an incomplete scan, where a missing file proves nothing.
                 if (
                     baseline
-                    and scans_complete
+                    and (scans_complete or not full_scan)
                     and scope_type == 'managed'
                     and not _sync_side_changed_since_baseline(baseline, 'server', server_file)
                 ):
@@ -16322,24 +16496,6 @@ Return ONLY the JSON object.
                     deletion_entry['sizeBytes'] = server_file.get('sizeBytes')
                     deletion_entry['sizeLabel'] = str(server_file.get('sizeLabel') or deletion_entry['sizeLabel'])
                     local_to_server_candidates.append(deletion_entry)
-                conflict_path = find_target_conflict(
-                    relative_path,
-                    normalized_local_project_path,
-                    local_files_by_relative_path,
-                    local_directory_keys,
-                )
-                if conflict_path:
-                    add_server_blocked_entry(
-                        self._build_local_project_manager_blocked_entry(
-                            normalized_local_project_path,
-                            normalized_server_project_path,
-                            relative_path,
-                            'file_directory_conflict',
-                            local_path=conflict_path,
-                            server_path=server_file.get('path') or '',
-                        )
-                    )
-                    continue
                 server_to_local_candidates.append(
                     self._build_local_project_manager_candidate_entry(
                         normalized_local_project_path,
@@ -16374,7 +16530,7 @@ Return ONLY the JSON object.
         # Forget files that are gone from both sides, but only after complete scans,
         # since a folder that failed to scan would otherwise look deleted.
         stale_baseline_paths = []
-        if scans_complete:
+        if full_scan and scans_complete:
             present_keys = {
                 _normalize_sync_metadata_file_key(relative_path_key)
                 for relative_path_key in all_relative_path_keys
@@ -16384,7 +16540,7 @@ Return ONLY the JSON object.
                 for key, entry in baseline_files.items()
                 if key not in present_keys and isinstance(entry, dict)
             ]
-        if baseline_upserts or stale_baseline_paths:
+        if full_scan and (baseline_upserts or stale_baseline_paths):
             _update_sync_baseline_files(
                 normalized_local_project_path,
                 normalized_server_project_path,
@@ -16546,9 +16702,14 @@ Return ONLY the JSON object.
             if str(item.get('changeType') or '').strip().lower() == 'newer'
         )
 
+        conflict_candidates = comparison_result.get('conflictCandidates', []) or []
+
         summary = 'equal'
         recommendation = 'none'
-        if managed_local_newer_count and managed_server_newer_count:
+        if conflict_candidates:
+            summary = 'conflict'
+            recommendation = 'resolve-conflicts'
+        elif managed_local_newer_count and managed_server_newer_count:
             summary = 'mixed'
             recommendation = 'sync-to-server'
         elif managed_local_newer_count:
@@ -16575,7 +16736,7 @@ Return ONLY the JSON object.
             'managedLocalToServerNewerCount': managed_local_newer_count,
             'managedServerToLocalNewerCount': managed_server_newer_count,
             'equalFileCount': len(equal_files),
-            'conflictCandidateCount': len(comparison_result.get('conflictCandidates', []) or []),
+            'conflictCandidateCount': len(conflict_candidates),
         }
 
     def _preview_local_project_manager_direction(
@@ -16641,6 +16802,40 @@ Return ONLY the JSON object.
             'hasMixedUpdates': comparison_summary.get('summary') == 'mixed',
         }
 
+    def _make_work_locally_progress_reporter(
+        self, launch_context, verb, *, start_pct=28, end_pct=92
+    ):
+        context = launch_context or {}
+        activity_id = str(context.get('activityId') or '').strip()
+        last_emit = 0.0
+        if context.get('workLocallyProgressPhase') == 'first':
+            end_pct = 58
+        elif context.get('workLocallyProgressPhase') == 'second':
+            start_pct = 61
+
+        def report(completed, total, filename):
+            nonlocal last_emit
+            if not activity_id:
+                return
+            now = time.monotonic()
+            if completed > 1 and completed != total and now - last_emit < 0.12:
+                return
+            last_emit = now
+            if total:
+                progress = round(start_pct + (end_pct - start_pct) * min(completed / total, 1))
+                count = f'{completed}/{total}'
+            else:
+                progress = min(end_pct, start_pct + completed)
+                count = f"{completed} file{'' if completed == 1 else 's'}"
+            self._notify_tool_status(
+                'toolCopyProjectLocally',
+                f'{verb} ({count}): {os.path.basename(filename)}',
+                activity_id=activity_id,
+                progress=progress,
+            )
+
+        return report
+
     def _apply_local_project_manager_direction(
         self,
         local_project_path,
@@ -16648,6 +16843,7 @@ Return ONLY the JSON object.
         selected_relative_paths=None,
         launch_context=None,
         direction='to_server',
+        selected_deletion_relative_paths=None,
     ):
         pair_resolution = self._resolve_local_project_manager_pair(
             local_project_path,
@@ -16677,6 +16873,7 @@ Return ONLY the JSON object.
         comparison_result = self._compare_local_project_manager_files(
             normalized_local_project_path,
             normalized_server_project_path,
+            selected_relative_paths=normalized_relative_paths,
         )
         if comparison_result.get('status') != 'success':
             return comparison_result
@@ -16711,30 +16908,50 @@ Return ONLY the JSON object.
                 continue
             blocked_lookup.setdefault(relative_path.lower(), []).append(entry)
 
+        reviewed_deletions = None
+        if selected_deletion_relative_paths is not None:
+            reviewed_deletions = {
+                path.lower()
+                for path in self._normalize_local_project_manager_relative_paths(
+                    selected_deletion_relative_paths
+                )
+            }
+
         pending_candidates = []
         failed_files = []
         blocked_entries = []
-        seen_blocked_keys = set()
         for relative_path in normalized_relative_paths:
-            candidate_entry = candidate_lookup.get(relative_path.lower())
+            relative_key = relative_path.lower()
+            candidate_entry = candidate_lookup.get(relative_key)
             if candidate_entry:
+                is_deletion = candidate_entry.get('reason') == 'local_deleted'
+                if reviewed_deletions is not None and is_deletion != (relative_key in reviewed_deletions):
+                    blocked_entries.append(self._build_local_project_manager_blocked_entry(
+                        normalized_local_project_path,
+                        normalized_server_project_path,
+                        relative_path,
+                        'selection_changed',
+                        error='The file changed after review. Refresh the comparison and review it again.',
+                    ))
+                    continue
+                lock_message = self._detect_local_project_manager_file_lock(
+                    candidate_entry[destination_path_key]
+                )
+                if lock_message:
+                    blocked_entries.append(self._build_local_project_manager_blocked_entry(
+                        normalized_local_project_path,
+                        normalized_server_project_path,
+                        relative_path,
+                        'file_locked',
+                        error=lock_message,
+                    ))
+                    continue
                 pending_candidates.append(candidate_entry)
                 continue
 
-            matching_blocked_entries = blocked_lookup.get(relative_path.lower(), [])
+            matching_blocked_entries = blocked_lookup.get(relative_key, [])
             if matching_blocked_entries:
-                for blocked_entry in matching_blocked_entries:
-                    blocked_key_value = (
-                        f"{str(blocked_entry.get('relativePath') or '').strip().lower()}|"
-                        f"{str(blocked_entry.get('localPath') or '').strip().lower()}|"
-                        f"{str(blocked_entry.get('serverPath') or '').strip().lower()}|"
-                        f"{str(blocked_entry.get('reason') or '').strip().lower()}|"
-                        f"{str(blocked_entry.get('error') or '').strip().lower()}"
-                    )
-                    if blocked_key_value in seen_blocked_keys:
-                        continue
-                    seen_blocked_keys.add(blocked_key_value)
-                    blocked_entries.append(blocked_entry)
+                blocked_entries.extend(matching_blocked_entries)
                 continue
 
             source_fallback_path = os.path.normpath(
@@ -16786,10 +17003,27 @@ Return ONLY the JSON object.
         deleted_files = []
         skipped_files = []
         synced_baselines = []
-        for candidate_entry in pending_candidates:
-            relative_path = str(candidate_entry.get('relativePath') or '').strip()
-            if not relative_path:
-                continue
+        deletion_paths = [
+            entry['relativePath'] for entry in pending_candidates if entry['reason'] == 'local_deleted'
+        ]
+        confirmed_deletions = set()
+        if deletion_paths:
+            deletion_check = self._compare_local_project_manager_files(
+                normalized_local_project_path,
+                normalized_server_project_path,
+                selected_relative_paths=deletion_paths,
+            )
+            confirmed_deletions = {
+                entry['relativePath'].lower()
+                for entry in deletion_check.get('localToServerCandidates', [])
+                if entry['reason'] == 'local_deleted'
+            }
+        report_progress = self._make_work_locally_progress_reporter(
+            launch_context, 'Copying to local' if direction_key == 'to_local' else 'Copying to server'
+        )
+        for index, candidate_entry in enumerate(pending_candidates, start=1):
+            relative_path = candidate_entry['relativePath']
+            report_progress(index, len(pending_candidates), relative_path)
 
             source_path = os.path.normpath(
                 str(candidate_entry.get(source_path_key) or '').strip()
@@ -16798,10 +17032,30 @@ Return ONLY the JSON object.
                 str(candidate_entry.get(destination_path_key) or '').strip()
             )
 
+            lock_message = self._detect_local_project_manager_file_lock(destination_path)
+            if lock_message:
+                blocked_entries.append(self._build_local_project_manager_blocked_entry(
+                    normalized_local_project_path,
+                    normalized_server_project_path,
+                    relative_path,
+                    'file_locked',
+                    error=lock_message,
+                ))
+                continue
+
             if (
                 direction_key != 'to_local'
                 and str(candidate_entry.get('reason') or '').strip().lower() == 'local_deleted'
             ):
+                if relative_path.lower() not in confirmed_deletions:
+                    blocked_entries.append(self._build_local_project_manager_blocked_entry(
+                        normalized_local_project_path,
+                        normalized_server_project_path,
+                        relative_path,
+                        'selection_changed',
+                        error='The file changed during sync. Refresh the comparison and review it again.',
+                    ))
+                    continue
                 # The backup above already holds a copy of the server file.
                 try:
                     if self._is_copy_project_path_file(destination_path):
@@ -16826,11 +17080,10 @@ Return ONLY the JSON object.
                 continue
 
             if (
-                str(candidate_entry.get('scopeType') or '').strip().lower() != 'managed'
+                (candidate_entry['changeType'] == 'missing' or candidate_entry['scopeType'] != 'managed')
                 and os.path.lexists(self._to_windows_extended_path(destination_path))
             ):
-                # The comparison only offers files missing on the other side here. One
-                # that has appeared since is left as it is, never replaced.
+                # A file that appeared after an addition was reviewed is left in place.
                 skipped_files.append({
                     'relativePath': relative_path,
                     'source': source_path,
@@ -16852,16 +17105,7 @@ Return ONLY the JSON object.
                     local_path=destination_path if direction_key == 'to_local' else source_path,
                     server_path=destination_path if direction_key != 'to_local' else source_path,
                 )
-                blocked_key_value = (
-                    f"{str(blocked_entry.get('relativePath') or '').strip().lower()}|"
-                    f"{str(blocked_entry.get('localPath') or '').strip().lower()}|"
-                    f"{str(blocked_entry.get('serverPath') or '').strip().lower()}|"
-                    f"{str(blocked_entry.get('reason') or '').strip().lower()}|"
-                    f"{str(blocked_entry.get('error') or '').strip().lower()}"
-                )
-                if blocked_key_value not in seen_blocked_keys:
-                    seen_blocked_keys.add(blocked_key_value)
-                    blocked_entries.append(blocked_entry)
+                blocked_entries.append(blocked_entry)
                 continue
 
             try:
@@ -16975,7 +17219,10 @@ Return ONLY the JSON object.
             logging.error(f"Error applying Local Project Manager copy-to-local: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    def apply_local_project_manager_sync(self, local_project_path, server_project_path, selected_relative_paths, launch_context=None):
+    def apply_local_project_manager_sync(
+        self, local_project_path, server_project_path, selected_relative_paths,
+        launch_context=None, selected_deletion_relative_paths=None,
+    ):
         """Copy selected local files back to the server project using relative paths."""
         try:
             return self._apply_local_project_manager_direction(
@@ -16984,74 +17231,246 @@ Return ONLY the JSON object.
                 selected_relative_paths,
                 launch_context,
                 direction='to_server',
+                selected_deletion_relative_paths=selected_deletion_relative_paths,
             )
         except Exception as e:
             logging.error(f"Error applying Local Project Manager sync: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    def resolve_local_project_manager_conflict(self, local_project_path, server_project_path, relative_path, strategy):
-        """Settle a file changed on both sides by copying the chosen side over the other.
+    def _reserve_local_project_manager_conflict_copy_relative_path(
+        self,
+        local_root,
+        server_root,
+        relative_path,
+    ):
+        parent_dir = os.path.dirname(relative_path)
+        base_name = os.path.basename(relative_path)
+        stem, ext = os.path.splitext(base_name)
+        stamp = datetime.datetime.now().strftime('%Y-%m-%d %H%M')
+        for attempt in range(1, 100):
+            suffix = f' (Local Copy {stamp})' if attempt == 1 else f' (Local Copy {stamp} {attempt})'
+            candidate_name = f'{stem}{suffix}{ext}'
+            candidate_rel = (
+                os.path.normpath(os.path.join(parent_dir, candidate_name))
+                if parent_dir
+                else candidate_name
+            )
+            local_candidate = os.path.normpath(os.path.join(local_root, candidate_rel))
+            server_candidate = os.path.normpath(os.path.join(server_root, candidate_rel))
+            if (
+                not os.path.lexists(self._to_windows_extended_path(local_candidate))
+                and not os.path.lexists(self._to_windows_extended_path(server_candidate))
+            ):
+                return candidate_rel
+        return os.path.normpath(
+            os.path.join(parent_dir, f'{stem} (Local Copy {uuid.uuid4().hex[:6]}){ext}')
+            if parent_dir
+            else f'{stem} (Local Copy {uuid.uuid4().hex[:6]}){ext}'
+        )
 
-        The copy being replaced is backed up first, and the result becomes the new sync
-        baseline, so the file is no longer reported as a conflict.
-        """
+    def _save_local_project_manager_conflict_copies(
+        self, local_root, server_root, conflict, backup_path
+    ):
+        relative_path = conflict['relativePath']
+        copy_relative_path = self._reserve_local_project_manager_conflict_copy_relative_path(
+            local_root, server_root, relative_path
+        )
+        local_copy_path = os.path.join(local_root, copy_relative_path)
+        server_copy_path = os.path.join(server_root, copy_relative_path)
+        original_local_snapshot = os.path.join(backup_path, relative_path)
+        published_files = []
+        try:
+            for copy_path in (local_copy_path, server_copy_path):
+                self._copy_local_project_manager_file(
+                    original_local_snapshot, copy_path, replace_existing=False
+                )
+                extended_path = self._to_windows_extended_path(copy_path)
+                published_files.append((extended_path, os.lstat(extended_path)))
+            current = self._build_sync_baseline_for_paths(
+                relative_path, conflict['localPath'], conflict['serverPath']
+            )
+            if any(current[key] != conflict[key] for key in current):
+                raise OSError('A copy changed during conflict resolution. Review the current copies.')
+            lock_message = self._detect_local_project_manager_file_lock(conflict['localPath'])
+            if lock_message:
+                raise OSError(lock_message)
+            self._copy_local_project_manager_file(conflict['serverPath'], conflict['localPath'])
+        except OSError:
+            for copy_path, published in published_files:
+                try:
+                    current = os.lstat(copy_path)
+                    if (
+                        os.path.samestat(current, published)
+                        and current.st_size == published.st_size
+                        and current.st_mtime_ns == published.st_mtime_ns
+                    ):
+                        os.unlink(copy_path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    logging.warning("Could not remove incomplete conflict copy %s: %s", copy_path, exc)
+            raise
+        return copy_relative_path
+
+    def resolve_local_project_manager_conflict(
+        self, local_project_path, server_project_path, relative_path, strategy
+    ):
+        """Resolve one reviewed file conflict."""
+        result = self.resolve_local_project_manager_conflicts(
+            local_project_path, server_project_path, [relative_path], strategy
+        )
+        if result.get('status') != 'success':
+            return result
+        return result['resolvedFiles'][0] if result['resolvedFiles'] else result['failedFiles'][0]
+
+    def resolve_local_project_manager_conflicts(
+        self, local_project_path, server_project_path, relative_paths, strategy
+    ):
+        """Resolve selected conflicts and preserve every replaced file in one backup."""
         try:
             strategy_key = str(strategy or '').strip().lower()
-            if strategy_key not in {'keep_local', 'keep_server'}:
-                return {'status': 'error', 'message': 'Choose whether to keep the local or the server copy.'}
-            relative_paths = self._normalize_local_project_manager_relative_paths(relative_path)
-            if not relative_paths:
-                return {'status': 'error', 'message': 'A file path inside the project is required.'}
-            pair_resolution = self._resolve_local_project_manager_pair(local_project_path, server_project_path)
-            if pair_resolution.get('status') != 'success':
-                return pair_resolution
-
-            local_root = pair_resolution.get('localProjectPath') or ''
-            server_root = pair_resolution.get('serverProjectPath') or ''
-            normalized_relative_path = relative_paths[0]
-            local_path = os.path.normpath(os.path.join(local_root, normalized_relative_path))
-            server_path = os.path.normpath(os.path.join(server_root, normalized_relative_path))
-            if strategy_key == 'keep_local':
-                source_path, destination_path = local_path, server_path
-                destination_root, direction = server_root, 'to_server'
-            else:
-                source_path, destination_path = server_path, local_path
-                destination_root, direction = local_root, 'to_local'
-            if not self._is_copy_project_path_file(source_path):
-                return {'status': 'error', 'message': f'The copy to keep was not found: {source_path}'}
-
-            backup_result = self._create_local_project_manager_backup(
-                destination_root,
-                [normalized_relative_path],
-                direction=direction,
-            )
-            if backup_result.get('status') != 'success' or backup_result.get('failedFiles'):
+            if strategy_key not in {'keep_local', 'keep_server', 'keep_both'}:
                 return {
                     'status': 'error',
-                    'code': 'backup_failed',
-                    'message': 'Failed to back up the copy being replaced, so nothing was changed.',
-                    'backupResult': backup_result,
+                    'message': 'Choose whether to keep the local copy, the server copy, or both.',
                 }
+            selected_paths = self._normalize_local_project_manager_relative_paths(relative_paths)
+            if not selected_paths:
+                return {'status': 'error', 'message': 'A file path inside the project is required.'}
 
-            self._copy_local_project_manager_file(source_path, destination_path)
-            _update_sync_baseline_files(
-                local_root,
-                server_root,
-                upsert_entries=[
-                    self._build_sync_baseline_for_paths(normalized_relative_path, local_path, server_path)
-                ],
+            pair = self._resolve_local_project_manager_pair(local_project_path, server_project_path)
+            if pair.get('status') != 'success':
+                return pair
+            local_root = pair['localProjectPath']
+            server_root = pair['serverProjectPath']
+            comparison = self._compare_local_project_manager_files(
+                local_root, server_root, selected_relative_paths=selected_paths
             )
+            conflicts = {
+                conflict['relativePath'].lower(): conflict
+                for conflict in comparison.get('conflictCandidates', [])
+            }
+
+            keep_local = strategy_key == 'keep_local'
+            destination_root = server_root if keep_local else local_root
+            direction = 'to_server' if keep_local else 'to_local'
+            destination_key, source_key = (
+                ('serverPath', 'localPath') if keep_local else ('localPath', 'serverPath')
+            )
+            failed_files = []
+            pending_conflicts = []
+            for path in selected_paths:
+                conflict = conflicts.get(path.lower())
+                if not conflict:
+                    failed_files.append({
+                        'status': 'error',
+                        'code': 'selection_changed',
+                        'relativePath': path,
+                        'message': 'This conflict has changed. Review the current copies before resolving it.',
+                    })
+                    continue
+                lock_message = self._detect_local_project_manager_file_lock(conflict[destination_key])
+                if lock_message:
+                    failed_files.append({
+                        'status': 'error',
+                        'code': 'file_locked',
+                        'relativePath': path,
+                        'message': lock_message,
+                    })
+                    continue
+                pending_conflicts.append(conflict)
+
+            backup_path = ''
+            if pending_conflicts:
+                backup = self._create_local_project_manager_backup(
+                    destination_root,
+                    [conflict['relativePath'] for conflict in pending_conflicts],
+                    direction=direction,
+                )
+                if (
+                    backup.get('status') != 'success'
+                    or backup.get('failedFiles')
+                    or backup.get('copiedFileCount') != len(pending_conflicts)
+                ):
+                    return {
+                        'status': 'error',
+                        'code': 'backup_failed',
+                        'message': 'Failed to back up the copies being replaced.',
+                        'backupResult': backup,
+                    }
+                backup_path = backup['backupPath']
+
+            resolved_files = []
+            baseline_entries = []
+            for conflict in pending_conflicts:
+                path = conflict['relativePath']
+                local_path = conflict['localPath']
+                server_path = conflict['serverPath']
+                try:
+                    current = self._build_sync_baseline_for_paths(path, local_path, server_path)
+                    if any(current[key] != conflict[key] for key in current):
+                        failed_files.append({
+                            'status': 'error',
+                            'code': 'selection_changed',
+                            'relativePath': path,
+                            'message': 'The file changed while creating the backup. Review the current copies.',
+                        })
+                        continue
+                    lock_message = self._detect_local_project_manager_file_lock(conflict[destination_key])
+                    if lock_message:
+                        failed_files.append({
+                            'status': 'error',
+                            'code': 'file_locked',
+                            'relativePath': path,
+                            'message': lock_message,
+                        })
+                        continue
+
+                    result = {
+                        'status': 'success',
+                        'relativePath': path,
+                        'strategy': strategy_key,
+                        'backupPath': backup_path,
+                    }
+                    if strategy_key == 'keep_both':
+                        copy_path = self._save_local_project_manager_conflict_copies(
+                            local_root, server_root, conflict, backup_path
+                        )
+                        result['conflictCopyRelativePath'] = copy_path
+                    else:
+                        self._copy_local_project_manager_file(
+                            conflict[source_key], conflict[destination_key]
+                        )
+                    resolved_files.append(result)
+                except OSError as exc:
+                    failed_files.append({'status': 'error', 'relativePath': path, 'message': str(exc)})
+                    continue
+
+                try:
+                    baseline_entries.append(self._build_sync_baseline_for_paths(path, local_path, server_path))
+                    if strategy_key == 'keep_both':
+                        baseline_entries.append(self._build_sync_baseline_for_paths(
+                            copy_path, os.path.join(local_root, copy_path), os.path.join(server_root, copy_path)
+                        ))
+                except OSError as exc:
+                    logging.warning("Could not record the resolved conflict baseline for %s: %s", path, exc)
+
+            if baseline_entries:
+                _update_sync_baseline_files(local_root, server_root, upsert_entries=baseline_entries)
             return {
                 'status': 'success',
-                'relativePath': normalized_relative_path,
-                'strategy': strategy_key,
-                'backupPath': str(backup_result.get('backupPath') or ''),
+                'resolvedFiles': resolved_files,
+                'failedFiles': failed_files,
+                'backupPath': backup_path,
             }
-        except Exception as e:
-            logging.error(f"Error resolving Local Project Manager conflict: {e}")
-            return {'status': 'error', 'message': str(e)}
+        except Exception as exc:
+            logging.error("Error resolving Local Project Manager conflicts: %s", exc)
+            return {'status': 'error', 'message': str(exc)}
 
-    def _copy_folder_contents(self, source_folder, destination_folder, cancel_check=None, skip_existing=False):
+    def _copy_folder_contents(
+        self, source_folder, destination_folder, cancel_check=None,
+        skip_existing=False, progress_callback=None,
+    ):
         """Recursively copy a folder with per-file failure tracking.
 
         With skip_existing, a file that already exists at the destination is left exactly
@@ -17140,6 +17559,9 @@ Return ONLY the JSON object.
                         'destination': destination_display_path,
                         'error': str(e),
                     })
+                else:
+                    if progress_callback is not None:
+                        progress_callback(child_file)
 
         return {
             'copiedFileCount': copied_file_count,
@@ -17147,7 +17569,9 @@ Return ONLY the JSON object.
             'failedFiles': failed_files,
         }
 
-    def _copy_folder_direct_files(self, source_folder, destination_folder, skip_existing=False):
+    def _copy_folder_direct_files(
+        self, source_folder, destination_folder, skip_existing=False, progress_callback=None
+    ):
         source_display_root = os.path.normpath(source_folder)
         destination_display_root = os.path.normpath(destination_folder)
         source_copy_root = self._to_windows_extended_path(source_display_root)
@@ -17194,6 +17618,9 @@ Return ONLY the JSON object.
                             'destination': destination_display_path,
                             'error': str(e),
                         })
+                    else:
+                        if progress_callback is not None:
+                            progress_callback(entry.name)
         except Exception as e:
             failed_files.append({
                 'source': source_display_root,
@@ -17215,6 +17642,7 @@ Return ONLY the JSON object.
         selected_child_names,
         include_parent_root_files,
         skip_existing=False,
+        progress_callback=None,
     ):
         copied_file_count = 0
         skipped_existing_count = 0
@@ -17227,6 +17655,7 @@ Return ONLY the JSON object.
                 source_folder,
                 destination_folder,
                 skip_existing=skip_existing,
+                progress_callback=progress_callback,
             )
             copied_file_count += int(direct_files_result.get('copiedFileCount', 0) or 0)
             skipped_existing_count += int(direct_files_result.get('skippedExistingCount', 0) or 0)
@@ -17241,6 +17670,7 @@ Return ONLY the JSON object.
                     source_child_folder,
                     destination_child_folder,
                     skip_existing=skip_existing,
+                    progress_callback=progress_callback,
                 )
                 copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                 skipped_existing_count += int(copy_result.get('skippedExistingCount', 0) or 0)
@@ -18336,6 +18766,16 @@ Return ONLY the JSON object.
             copied_file_count = 0
             skipped_existing_file_count = 0
             failed_files = []
+            report_progress = self._make_work_locally_progress_reporter(
+                launch_context, 'Copying locally'
+            )
+            completed_files = 0
+
+            def on_copied_file(file_name):
+                nonlocal completed_files
+                completed_files += 1
+                report_progress(completed_files, None, file_name)
+
             for folder_request in folder_requests:
                 folder_name = folder_request.get('name') or ''
                 if not folder_name:
@@ -18354,6 +18794,7 @@ Return ONLY the JSON object.
                             folder_request.get('selectedChildNames'),
                             bool(folder_request.get('includeParentRootFiles')),
                             skip_existing=skip_existing,
+                            progress_callback=on_copied_file,
                         )
                         if copy_result.get('copiedAnySourceContent'):
                             copied_folders.append(folder_name)
@@ -18366,6 +18807,7 @@ Return ONLY the JSON object.
                             source_folder,
                             destination_folder,
                             skip_existing=skip_existing,
+                            progress_callback=on_copied_file,
                         )
                         copied_folders.append(folder_name)
                         copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)

@@ -194,3 +194,205 @@ test('failed comparisons do not offer a replacement', async () => {
   assert.equal(c.copyProjectLocallyDialogState.comparisonBannerMessage, 'Server unavailable');
   assert.equal(c.copyProjectLocallyDialogState.comparisonLoading, false);
 });
+
+
+function reviewUiContext(candidateFiles) {
+  function makeEl(tag, props = {}, children = []) {
+    const node = {
+      tagName: tag.toUpperCase(),
+      props: { ...props },
+      className: props.className || '',
+      textContent: props.textContent || '',
+      checked: props.checked,
+      children: [],
+      appendChild(child) {
+        if (child) this.children.push(child);
+        return child;
+      },
+      append(...items) {
+        items.forEach((child) => this.appendChild(child));
+      },
+      replaceChildren(...items) {
+        this.children = items.filter(Boolean);
+      },
+    };
+    (Array.isArray(children) ? children : [children]).forEach((child) => node.appendChild(child));
+    return node;
+  }
+
+  let renderCount = 0;
+  const scope = vm.createContext({
+    el: makeEl,
+    copyProjectLocallyDialogState: {
+      syncReviewVisible: true,
+      localProjectPath: 'C:\\Local Projects\\260243',
+      launchContext: null,
+      sync: { previewLoaded: true, resolvedServerProjectPath: 'S:\\260243', candidateFiles },
+    },
+    getLocalProjectManagerServerPathInfo: () => ({ path: 'S:\\260243' }),
+    deepCloneJson: (value, fallback) => value ?? fallback,
+    splitLocalProjectManagerRelativePath: (p) => String(p || '').split(/[\\/]+/).filter(Boolean),
+    formatLocalProjectManagerTimestampLabel: (v) => String(v || ''),
+    renderLocalProjectManagerEmptyState: (container, msg) => container.appendChild(makeEl('div', { textContent: msg })),
+    renderCopyProjectLocallyDialog: () => {
+      renderCount++;
+    },
+    getRenderCount: () => renderCount,
+  });
+
+  for (const name of [
+    'getLocalProjectManagerCopyToServerReviewGroups',
+    'buildLocalProjectManagerCopyToServerReviewPayload',
+    'createLocalProjectManagerReviewFileRow',
+    'createLocalProjectManagerReviewSection',
+    'describeSkippedLocalProjectManagerReviewFile',
+    'toggleLocalProjectManagerReviewCandidate',
+    'setLocalProjectManagerReviewCandidatesSelected',
+    'renderLocalProjectManagerCopyToServerReview',
+  ]) {
+    vm.runInContext(extract(name), scope);
+  }
+  return { scope, makeEl };
+}
+
+function findNodes(root, predicate, out = []) {
+  if (!root) return out;
+  if (predicate(root)) out.push(root);
+  (root.children || []).forEach((child) => findNodes(child, predicate, out));
+  return out;
+}
+
+test('review rows render checkboxes that exclude unchecked files and allow opting in deletions', () => {
+  const candidates = rows();
+  const { scope, makeEl } = reviewUiContext(candidates);
+  const container = makeEl('div');
+
+  scope.renderLocalProjectManagerCopyToServerReview(container, scope.copyProjectLocallyDialogState.sync);
+  const checkboxes = findNodes(container, (n) => n.tagName === 'INPUT' && n.props.type === 'checkbox');
+  assert.equal(checkboxes.length, 4);
+
+  // Uncheck Electrical\E01.dwg
+  const e01Box = checkboxes.find((box) => box.props['aria-label'] === 'Include E01.dwg');
+  assert.equal(e01Box.checked, true);
+  e01Box.props.onchange({ target: { checked: false } });
+  assert.equal(candidates[0].selected, false);
+  assert.equal(scope.getRenderCount(), 1);
+
+  // Opt in Electrical\gone.dwg (deleted locally) from "Not copied"
+  const goneBox = checkboxes.find((box) => box.props['aria-label'] === 'Include gone.dwg');
+  assert.equal(goneBox.checked, false);
+  goneBox.props.onchange({ target: { checked: true } });
+  assert.equal(candidates[3].selected, true);
+
+  const payload = scope.buildLocalProjectManagerCopyToServerReviewPayload();
+  assert.deepEqual(
+    Array.from(payload.localSelectedRelativePaths),
+    ['Electrical\\E02.dwg', 'Electrical\\gone.dwg']
+  );
+  assert.deepEqual(Array.from(payload.localSelectedDeletionRelativePaths), ['Electrical\\gone.dwg']);
+
+  // Re-render and verify "Delete from server" section now appears
+  scope.renderLocalProjectManagerCopyToServerReview(container, scope.copyProjectLocallyDialogState.sync);
+  const sectionTitles = findNodes(container, (n) => n.className === 'local-project-manager-review-title').map(
+    (n) => n.textContent
+  );
+  assert.ok(sectionTitles.includes('Delete from server (1)'));
+  assert.ok(sectionTitles.includes('Not copied (2)'));
+});
+
+
+test('pull from server review renders checkboxes and builds incremental server-to-local payload', () => {
+  const pullCandidates = [
+    { relativePath: 'Xrefs\\A-FP01.dwg', changeType: 'newer', selected: true, directionLabel: 'Newer than local' },
+    { relativePath: 'Xrefs\\A-FP02.dwg', changeType: 'missing', selected: true, directionLabel: 'Missing locally' },
+    { relativePath: 'Electrical\\gone.dwg', changeType: 'missing', selected: false, directionLabel: 'Deleted locally' },
+  ];
+  const { scope, makeEl } = reviewUiContext([]);
+  scope.copyProjectLocallyDialogState.localProjectExists = true;
+  scope.copyProjectLocallyDialogState.syncReviewVisible = false;
+  scope.copyProjectLocallyDialogState.pullReviewVisible = true;
+  scope.copyProjectLocallyDialogState.copyToLocal = {
+    previewLoaded: true,
+    resolvedServerProjectPath: 'S:\\260243',
+    candidateFiles: pullCandidates,
+  };
+  for (const name of [
+    'getLocalProjectManagerDirectionState',
+    'buildLocalProjectManagerDirectionSelectionPayload',
+    'buildLocalProjectManagerCopyToLocalConfirmPayload',
+    'buildLocalProjectManagerCombinedConfirmPayload',
+    'getLocalProjectManagerPullFromServerReviewGroups',
+    'describeSkippedLocalProjectManagerPullFile',
+    'renderLocalProjectManagerPullFromServerReview',
+  ]) {
+    vm.runInContext(extract(name), scope);
+  }
+
+  const container = makeEl('div');
+  scope.renderLocalProjectManagerPullFromServerReview(container, scope.copyProjectLocallyDialogState.copyToLocal);
+  const checkboxes = findNodes(container, (n) => n.tagName === 'INPUT' && n.props.type === 'checkbox');
+  assert.equal(checkboxes.length, 3);
+
+  // Uncheck A-FP01.dwg so only A-FP02.dwg is pulled
+  const fp01Box = checkboxes.find((b) => b.props['aria-label'] === 'Include A-FP01.dwg');
+  fp01Box.props.onchange({ target: { checked: false } });
+
+  const payload = scope.buildLocalProjectManagerCombinedConfirmPayload();
+  assert.equal(payload.action, 'sync');
+  assert.deepEqual(Array.from(payload.serverSelectedRelativePaths), ['Xrefs\\A-FP02.dwg']);
+  assert.deepEqual(Array.from(payload.localSelectedRelativePaths), []);
+});
+
+test('conflict resolution view renders Open buttons, Keep Both, and batch controls for multiple conflicts', () => {
+  const { scope, makeEl } = reviewUiContext([]);
+  scope.formatCopyProjectLocallySizeLabel = (n) => `${n} B`;
+  scope.copyProjectLocallyDialogState.comparisonSummary = {
+    conflictCandidateCount: 2,
+    conflictCandidates: [
+      { relativePath: 'Electrical\\E01.dwg', localPath: 'C:\\L\\E01.dwg', serverPath: 'S:\\E01.dwg', localMtime: 1700000100, serverMtime: 1700000200, localSize: 100, serverSize: 120 },
+      { relativePath: 'Electrical\\E02.dwg', localPath: 'C:\\L\\E02.dwg', serverPath: 'S:\\E02.dwg', localMtime: 1700000300, serverMtime: 1700000400, localSize: 200, serverSize: 220 },
+    ],
+  };
+  for (const name of ['renderLocalProjectManagerConflictResolutionView']) {
+    vm.runInContext(extract(name), scope);
+  }
+  const container = makeEl('div');
+  scope.renderLocalProjectManagerConflictResolutionView(container);
+  const buttonTexts = findNodes(container, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.ok(buttonTexts.includes('Keep All Local'));
+  assert.ok(buttonTexts.includes('Keep All Server'));
+  assert.equal(buttonTexts.filter((t) => t === 'Open').length, 4);
+  assert.equal(buttonTexts.filter((t) => t === 'Keep Both').length, 2);
+});
+
+test('batch conflict resolution submits one confirmed request for the reviewed files', async () => {
+  const { scope } = reviewUiContext([]);
+  const conflicts = [{ relativePath: 'Electrical\\E01.dwg' }, { relativePath: 'Electrical\\E02.dwg' }];
+  let confirmed = false;
+  let refreshes = 0;
+  const requests = [];
+  Object.assign(scope, {
+    confirmAction: async () => confirmed,
+    toast: () => {},
+    autoCompareTimestampsAndSelectTab: async () => { refreshes++; },
+    window: { pywebview: { api: {
+      resolve_local_project_manager_conflicts: async (...request) => {
+        requests.push(request);
+        return { status: 'success', resolvedFiles: conflicts, failedFiles: [] };
+      },
+    } } },
+  });
+  vm.runInContext(extract('resolveLocalProjectManagerConflicts'), scope);
+
+  await scope.resolveLocalProjectManagerConflicts(conflicts, 'keep_server');
+  assert.equal(requests.length, 0);
+  assert.equal(scope.copyProjectLocallyDialogState.conflictResolving, false);
+
+  confirmed = true;
+  await scope.resolveLocalProjectManagerConflicts(conflicts, 'keep_server');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(Array.from(requests[0][2]), conflicts.map((file) => file.relativePath));
+  assert.equal(requests[0][3], 'keep_server');
+  assert.equal(refreshes, 1);
+  assert.equal(scope.copyProjectLocallyDialogState.conflictResolving, false);
+});

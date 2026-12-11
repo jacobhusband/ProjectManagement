@@ -328,3 +328,94 @@ test('the checkbox is part of the dock bar and styled for both themes of the doc
   assert.match(css, /\.cmd-work-locally\.is-disabled \{/);
   assert.match(modern, /\.cmd-work-locally/);
 });
+
+
+test('dock checkbox opens Work Locally automatically when toggled on without a local copy', async () => {
+  const dock = makeDock({ project: project({ localProjectPath: '' }) });
+  const launched = [];
+  const context = loadDockContext(dock, {
+    renderCommandDockItems: () => {},
+    runLocalProjectManager: (ctx) => launched.push(ctx),
+  });
+
+  dock.workLocallyInput.checked = true;
+  await context.toggleCommandDockWorkLocally(true);
+
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0].projectId, '260243');
+});
+
+
+test('command dock shows last synced age when Work locally is on and lastLocalSyncAt is recorded', () => {
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const dock = makeDock({
+    project: project({ workLocally: true, lastLocalSyncAt: twoHoursAgo }),
+  });
+  const context = loadDockContext(dock, {
+    formatLocalSyncAgeLabel: vm.runInNewContext(
+      `(${extract('formatLocalSyncAgeLabel')})`
+    ),
+  });
+
+  context.updateCommandDockContext();
+  assert.match(dock.scope.textContent, /working on the local copy · synced 2h ago/);
+  assert.match(dock.workLocally.title, /last synced 2h ago/);
+});
+
+test('a successful first copy records the path and sync time and honors the mode switch', async () => {
+  const target = project({ localProjectPath: '' });
+  const activityIds = [];
+  let result;
+  let autoEnableWorkLocally = false;
+  const context = loadContext({
+    db: [target],
+    beginActivity: () => 'copy-activity',
+    updateActivity: () => {},
+    completeActivity: () => {},
+    failActivity: (_, details) => assert.fail(details.message),
+    waitForToolTurn: async () => true,
+    renderProjectsPreservingExpandedDeliverables: () => {},
+    ACTIVITY_STATUS: { SUCCESS: 'success', WARNING: 'warning' },
+    openCopyProjectLocallyDialog: async () => ({
+      action: 'copy', serverProjectPath: SERVER, autoEnableWorkLocally,
+      selectionPayload: { hasSelection: true, selectedFolderNames: ['Electrical'] },
+    }),
+    window: { pywebview: { api: {
+      preview_copy_project_locally: async () => ({ status: 'success' }),
+      copy_project_locally: async (_, copyContext) => {
+        activityIds.push(copyContext.activityId);
+        return result;
+      },
+    } } },
+  });
+  vm.runInContext([
+    'let localProjectManagerChoosing = false;',
+    ...[
+      'findProjectByNormalizedPath', 'getLocalProjectManagerLinkedProject',
+      'syncLocalProjectManagerProjectPath', 'runLocalProjectManager',
+    ].map((name) => extract(name)),
+  ].join('\n'), context);
+  context.updateCommandDockContext = () => {};
+
+  const launchContext = context.buildProjectsTabToolLaunchContext(target);
+  result = { status: 'success', localProjectPath: LOCAL, copiedFileCount: 1, failedFileCount: 0 };
+  await context.runLocalProjectManager(launchContext);
+  assert.equal(target.localProjectPath, LOCAL);
+  assert.ok(Number.isFinite(Date.parse(target.lastLocalSyncAt)));
+  assert.ok(!target.workLocally);
+  assert.equal(context.saveCount, 1);
+
+  const previousSync = target.lastLocalSyncAt;
+  autoEnableWorkLocally = true;
+  result = { ...result, failedFileCount: 1 };
+  await context.runLocalProjectManager(launchContext);
+  assert.equal(target.lastLocalSyncAt, previousSync);
+  assert.ok(!target.workLocally);
+  assert.equal(context.saveCount, 1);
+
+  result = { ...result, failedFileCount: 0 };
+  await context.runLocalProjectManager(launchContext);
+  assert.equal(target.workLocally, true);
+  assert.equal(context.saveCount, 2);
+  assert.deepEqual(activityIds, ['copy-activity', 'copy-activity', 'copy-activity']);
+});

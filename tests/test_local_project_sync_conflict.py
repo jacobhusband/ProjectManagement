@@ -322,6 +322,246 @@ class LocalProjectSyncConflictTests(unittest.TestCase):
         )
         self.assertEqual("error", result["status"])
 
+    def test_conflict_only_comparison_reports_conflict_summary(self):
+        rel_path = os.path.join("Electrical", "E06.00.dwg")
+        self._write(self.server_dir, rel_path, "base", mtime=2_000_000_000)
+        self._copy_to_local(rel_path)
+        self._write(self.local_dir, rel_path, "local edit", mtime=2_000_000_600)
+        self._write(self.server_dir, rel_path, "server edit!", mtime=2_000_000_300)
+
+        result = self.api.compare_project_timestamps(self.local_dir, self.server_dir)
+
+        self.assertEqual("success", result["status"])
+        self.assertEqual("conflict", result["summary"])
+        self.assertEqual("resolve-conflicts", result["recommendation"])
+        self.assertEqual(1, result["conflictCandidateCount"])
+
+    def test_atomic_copy_preserves_destination_and_cleans_temp_on_failure(self):
+        rel_path = os.path.join("Electrical", "E07.00.dwg")
+        server_file = self._write(self.server_dir, rel_path, "original server content")
+        local_file = self._write(self.local_dir, rel_path, "new local content")
+
+        def fail_mid_copy(src, dst):
+            with open(dst, "w") as handle:
+                handle.write("partial")
+            raise OSError("simulated network drop")
+
+        with patch("main.shutil.copy2", side_effect=fail_mid_copy):
+            with self.assertRaises(OSError):
+                self.api._copy_local_project_manager_file(local_file, server_file)
+
+        with open(server_file) as handle:
+            self.assertEqual("original server content", handle.read())
+        leftover_tmps = [
+            name for name in os.listdir(os.path.dirname(server_file))
+            if name.endswith(".acies_tmp")
+        ]
+        self.assertEqual([], leftover_tmps)
+
+    def test_autocad_dwl_lock_blocks_overwrite_and_reports_owner(self):
+        locked_rel = os.path.join("Electrical", "E08.00.dwg")
+        unlocked_rel = os.path.join("Electrical", "E09.00.dwg")
+        self._write(self.server_dir, locked_rel, "server v1", mtime=2_000_000_000)
+        self._write(self.server_dir, unlocked_rel, "server v1", mtime=2_000_000_000)
+        self._copy_to_local(locked_rel)
+        self._copy_to_local(unlocked_rel)
+
+        self._write(self.local_dir, locked_rel, "local v2", mtime=2_000_000_600)
+        self._write(self.local_dir, unlocked_rel, "local v2", mtime=2_000_000_600)
+        self._write(self.server_dir, os.path.join("Electrical", "E08.00.dwl"), "jsmith\nCAD-WS01\n")
+
+        result = self.api._apply_local_project_manager_direction(
+            self.local_dir, self.server_dir, [locked_rel, unlocked_rel], direction="to_server"
+        )
+
+        self.assertEqual("success", result["status"])
+        self.assertEqual(1, result["copiedFileCount"])
+        self.assertEqual(1, result["blockedEntryCount"])
+        blocked = result["blockedEntries"][0]
+        self.assertEqual("file_locked", blocked["reason"])
+        self.assertIn("jsmith", blocked["error"])
+        self.assertIn("CAD-WS01", blocked["error"])
+        with open(os.path.join(self.server_dir, locked_rel)) as handle:
+            self.assertEqual("server v1", handle.read())
+        with open(os.path.join(self.server_dir, unlocked_rel)) as handle:
+            self.assertEqual("local v2", handle.read())
+
+    def test_office_lock_blocks_overwrite_and_conflict_resolution(self):
+        rel_path = os.path.join("Electrical", "PanelSchedule.xlsx")
+        self._write(self.server_dir, rel_path, "v1", mtime=2_000_000_000)
+        self._copy_to_local(rel_path)
+        self._write(self.local_dir, rel_path, "local edit", mtime=2_000_000_600)
+        self._write(self.server_dir, rel_path, "server edit!", mtime=2_000_000_300)
+        self._write(self.server_dir, os.path.join("Electrical", "~$PanelSchedule.xlsx"), "lock")
+
+        res = self.api.resolve_local_project_manager_conflict(
+            self.local_dir, self.server_dir, rel_path, "keep_local"
+        )
+        self.assertEqual("error", res["status"])
+        self.assertEqual("file_locked", res["code"])
+        self.assertIn("Microsoft Office", res["message"])
+
+    def test_apply_evaluates_selected_paths_without_full_tree_scan(self):
+        rel_path = os.path.join("Electrical", "E10.00.dwg")
+        self._write(self.server_dir, rel_path, "v1", mtime=2_000_000_000)
+        self._copy_to_local(rel_path)
+        self._write(self.local_dir, rel_path, "v2", mtime=2_000_000_600)
+
+        with patch.object(self.api, "_scan_copy_project_files", side_effect=AssertionError("should not full-scan")):
+            result = self.api._apply_local_project_manager_direction(
+                self.local_dir, self.server_dir, [rel_path], direction="to_server"
+            )
+
+        self.assertEqual("success", result["status"])
+        self.assertEqual(1, result["copiedFileCount"])
+
+    def test_apply_does_not_treat_an_unreadable_local_file_as_deleted(self):
+        rel_path = os.path.join("Electrical", "unreadable.dwg")
+        server_file = self._write(self.server_dir, rel_path, "server copy")
+        self._copy_to_local(rel_path)
+        local_file = self.api._to_windows_extended_path(os.path.join(self.local_dir, rel_path))
+        original_lstat = os.lstat
+
+        def deny_local_read(path, *args, **kwargs):
+            if path == local_file:
+                raise PermissionError("simulated access denied")
+            return original_lstat(path, *args, **kwargs)
+
+        with patch("main.os.lstat", side_effect=deny_local_read):
+            result = self.api.apply_local_project_manager_sync(
+                self.local_dir, self.server_dir, [rel_path], selected_deletion_relative_paths=[rel_path]
+            )
+
+        self.assertEqual(0, result["deletedFileCount"])
+        self.assertEqual("scan_error", result["blockedEntries"][0]["reason"])
+        self.assertTrue(os.path.isfile(server_file))
+
+    def test_public_apply_requires_a_reviewed_deletion_when_the_selection_changes(self):
+        rel_path = os.path.join("Electrical", "disappeared.dwg")
+        server_file = self._write(self.server_dir, rel_path, "server copy")
+        self._copy_to_local(rel_path)
+        os.unlink(os.path.join(self.local_dir, rel_path))
+
+        result = self.api.apply_local_project_manager_sync(
+            self.local_dir, self.server_dir, [rel_path], selected_deletion_relative_paths=[]
+        )
+
+        self.assertEqual(0, result["deletedFileCount"])
+        self.assertEqual("selection_changed", result["blockedEntries"][0]["reason"])
+        self.assertTrue(os.path.isfile(server_file))
+
+        result = self.api.apply_local_project_manager_sync(
+            self.local_dir, self.server_dir, [rel_path], selected_deletion_relative_paths=[rel_path]
+        )
+
+        self.assertEqual(1, result["deletedFileCount"])
+        self.assertTrue(result["backupCreated"])
+        self.assertFalse(os.path.exists(server_file))
+    def test_keep_both_conflict_resolution_preserves_both_versions_and_clears_conflict(self):
+        rel_path = os.path.join("Electrical", "E11.00.dwg")
+        self._write(self.server_dir, rel_path, "base", mtime=2_000_000_000)
+        self._copy_to_local(rel_path)
+        self._write(self.local_dir, rel_path, "local edit", mtime=2_000_000_600)
+        self._write(self.server_dir, rel_path, "server edit!", mtime=2_000_000_300)
+        documents_root = os.path.join(self.temp_dir, "Documents")
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=documents_root):
+            res = self.api.resolve_local_project_manager_conflict(
+                self.local_dir, self.server_dir, rel_path, "keep_both"
+            )
+
+        self.assertEqual("success", res["status"])
+        self.assertEqual("keep_both", res["strategy"])
+        copy_rel = res["conflictCopyRelativePath"]
+        self.assertIn("Local Copy", copy_rel)
+        with open(os.path.join(self.local_dir, rel_path)) as f:
+            self.assertEqual("server edit!", f.read())
+        with open(os.path.join(self.local_dir, copy_rel)) as f:
+            self.assertEqual("local edit", f.read())
+        with open(os.path.join(self.server_dir, copy_rel)) as f:
+            self.assertEqual("local edit", f.read())
+
+        after = self.api._compare_local_project_manager_files(self.local_dir, self.server_dir)
+        self.assertEqual(0, after["conflictCandidateCount"])
+        self.assertEqual([], after["localToServerCandidates"])
+        self.assertEqual([], after["serverToLocalCandidates"])
+
+    def test_batch_resolution_preserves_every_replaced_copy_in_one_backup(self):
+        paths = [os.path.join("Electrical", f"batch-{i}.dwg") for i in range(7)]
+        for path in paths:
+            self._write(self.local_dir, path, "local revision", mtime=2_000_000_000)
+            self._write(self.server_dir, path, "server copy", mtime=2_000_000_000)
+        self._write(self.server_dir, os.path.splitext(paths[-1])[0] + ".dwl", "designer")
+
+        result = self.api.resolve_local_project_manager_conflicts(
+            self.local_dir, self.server_dir, paths, "keep_local"
+        )
+
+        self.assertEqual("success", result["status"])
+        self.assertEqual(6, len(result["resolvedFiles"]))
+        self.assertEqual("file_locked", result["failedFiles"][0]["code"])
+        backup = Path(result["backupPath"])
+        self.assertEqual(1, len(list(backup.parent.iterdir())))
+        for path in paths[:-1]:
+            self.assertEqual("server copy", (backup / path).read_text())
+            self.assertEqual("local revision", (Path(self.server_dir) / path).read_text())
+        self.assertEqual("server copy", (Path(self.server_dir) / paths[-1]).read_text())
+
+    def test_keep_both_preserves_originals_if_the_server_copy_name_is_claimed(self):
+        path = os.path.join("Electrical", "collision.dwg")
+        copy_path = os.path.join("Electrical", "collision (Local Copy).dwg")
+        local = self._write(self.local_dir, path, "local revision", mtime=2_000_000_000)
+        server = self._write(self.server_dir, path, "server copy", mtime=2_000_000_000)
+
+        def claim_server_copy_name(*args):
+            self._write(self.server_dir, copy_path, "another user's file")
+            return copy_path
+
+        with (
+            patch.object(main, "_get_windows_documents_dir", return_value=self.temp_dir),
+            patch.object(
+                self.api, "_reserve_local_project_manager_conflict_copy_relative_path",
+                side_effect=claim_server_copy_name,
+            ),
+        ):
+            result = self.api.resolve_local_project_manager_conflict(
+                self.local_dir, self.server_dir, path, "keep_both"
+            )
+
+        self.assertEqual("error", result["status"])
+        self.assertEqual("local revision", Path(local).read_text())
+        self.assertEqual("server copy", Path(server).read_text())
+        self.assertEqual("another user's file", (Path(self.server_dir) / copy_path).read_text())
+        self.assertFalse((Path(self.local_dir) / copy_path).exists())
+
+    def test_apply_emits_live_per_file_progress_when_activity_id_is_provided(self):
+        rel_a = os.path.join("Electrical", "E12.00.dwg")
+        rel_b = os.path.join("Electrical", "E13.00.dwg")
+        self._write(self.local_dir, rel_a, "local a")
+        self._write(self.local_dir, rel_b, "local b")
+        events = []
+
+        def fake_notify(tool_id, message, activity_id=None, **payload):
+            events.append((tool_id, message, activity_id, payload.get("progress")))
+
+        with patch.object(self.api, "_notify_tool_status", side_effect=fake_notify):
+            res = self.api._apply_local_project_manager_direction(
+                self.local_dir,
+                self.server_dir,
+                [rel_a, rel_b],
+                launch_context={"activityId": "act_test_1"},
+                direction="to_server",
+            )
+
+        self.assertEqual("success", res["status"])
+        self.assertEqual(2, len(events))
+        self.assertEqual("toolCopyProjectLocally", events[0][0])
+        self.assertEqual("act_test_1", events[0][2])
+        self.assertIn("(1/2): E12.00.dwg", events[0][1])
+        self.assertIn("(2/2): E13.00.dwg", events[1][1])
+        self.assertLess(events[0][3], events[1][3])
+
+
 
 class LocalProjectManagerComparisonScopeTests(unittest.TestCase):
     def setUp(self):

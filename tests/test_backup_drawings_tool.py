@@ -1479,7 +1479,9 @@ class BackupDrawingsUiTests(unittest.TestCase):
 
 class LocalProjectManagerUiTests(unittest.TestCase):
     def test_local_project_manager_dialog_markup_exists(self):
-        html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        index_html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        dialog_start = index_html.index('id="copyProjectLocallyDlg"')
+        html = index_html[dialog_start:index_html.index('</dialog>', dialog_start)]
         normalized_html = " ".join(html.split())
 
         self.assertIn('id="copyProjectLocallyDlg"', html)
@@ -1491,8 +1493,11 @@ class LocalProjectManagerUiTests(unittest.TestCase):
         self.assertIn('id="localProjectManagerBlockedList"', html)
         self.assertIn('id="localProjectManagerSyncBtn"', html)
         self.assertIn('id="localProjectManagerCopyToServerBtn"', html)
+        self.assertIn('id="localProjectManagerPullFromServerBtn"', html)
+        self.assertIn('id="localProjectManagerAutoEnableInput"', html)
         self.assertIn("Work Locally", normalized_html)
         self.assertIn("Copy Local Changes to Server", normalized_html)
+        self.assertIn("Pull Server Updates", normalized_html)
         self.assertNotIn('id="localProjectManagerCopyTabBtn"', html)
         self.assertNotIn('id="localProjectManagerSyncTabBtn"', html)
         self.assertIn("Select Project Folder", normalized_html)
@@ -1508,8 +1513,8 @@ class LocalProjectManagerUiTests(unittest.TestCase):
         self.assertNotIn('id="copyProjectLocallySyncPanel"', html)
         self.assertNotIn('id="localProjectManagerCopyToLocalRecommendationList"', html)
         self.assertNotIn('id="localProjectManagerSyncRecommendationList"', html)
-        self.assertEqual(0, html.count('id="toolCopyProjectLocally"'))
-        self.assertEqual(1, html.count('id="toolBackupDrawings"'))
+        self.assertEqual(0, index_html.count('id="toolCopyProjectLocally"'))
+        self.assertEqual(1, index_html.count('id="toolBackupDrawings"'))
 
     def test_local_project_manager_script_uses_copy_and_sync_flows(self):
         text = SCRIPT_JS_PATH.read_text(encoding="utf-8")
