@@ -248,6 +248,22 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(["E7.0 SLD Panel Schedules.dwg"], [os.path.basename(p) for p in again["copied"]])
             self.assertEqual(7, len(again["skipped"]))
 
+    def test_preview_without_activity_opens_no_tray_entry(self):
+        # A status with no activity id makes the tray open an entry nothing ever completes.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tpl, panels = _make_templates(root)
+            project = root / "261952 Somewhere, CA"
+            project.mkdir()
+            api = self._api([])
+            calls = []
+            api._notify_tool_status = lambda *args, **kwargs: calls.append((args, kwargs))
+            preview = api.preview_project_setup(
+                str(project), None, {"templateFolder": str(tpl), "panelsWorkbook": str(panels)}
+            )
+            self.assertEqual("success", preview["status"], preview)
+            self.assertEqual([], calls)
+
     def test_preview_reports_missing_template_folder(self):
         with tempfile.TemporaryDirectory() as temp:
             project = Path(temp) / "261951 Somewhere, CA"

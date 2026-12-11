@@ -140,6 +140,13 @@
     setBody(wrap);
   }
 
+  // Progress from preview_project_setup while the spinner is up.
+  function updateLoading(message) {
+    if (!state.loading || !message) return;
+    const text = byId("startProjectDlg")?.querySelector(".spx-loading-text");
+    if (text) text.textContent = message;
+  }
+
   function showError(message, { allowFolderPick = false, allowTemplatePick = false } = {}) {
     state.loading = false;
     byId("startProjectRunBtn").disabled = true;
@@ -726,6 +733,7 @@
   function initialize() {
     bindCard();
     window.openStartProject = openStartProject;
+    window.updateStartProjectLoading = updateLoading;
   }
 
   if (document.readyState === "loading") {

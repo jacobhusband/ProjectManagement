@@ -23728,7 +23728,19 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         import project_setup
 
         def notify(message):
-            self._notify_tool_status('toolStartProject', message, activity_id=activity_id)
+            if activity_id:
+                self._notify_tool_status('toolStartProject', message, activity_id=activity_id)
+                return
+            # No activity: the dialog shows its own spinner. A tool status without an
+            # activity id would open a tray entry that nothing ever completes.
+            try:
+                if webview.windows:
+                    webview.windows[0].evaluate_js(
+                        'window.updateStartProjectLoading && '
+                        f'window.updateStartProjectLoading({json.dumps(str(message or ""))})'
+                    )
+            except Exception as exc:
+                logging.debug("Start Project preview status failed: %s", exc)
 
         try:
             options = dict(options or {})
