@@ -717,21 +717,23 @@ function Invoke-AcadCoreBatch {
     [int]$TimeoutSeconds = 180
   )
 
-  $p = Start-Process -FilePath $acadCore `
-    -ArgumentList "/s `"$ScriptPath`"" `
-    -PassThru -NoNewWindow `
-    -RedirectStandardOutput $OutLog `
-    -RedirectStandardError  $ErrLog
+  Invoke-WithAcadIsolation { param($profileName, $profileDir)
+    $p = Start-Process -FilePath $acadCore `
+      -ArgumentList "/s `"$ScriptPath`" /isolate $profileName `"$profileDir`"" `
+      -PassThru -NoNewWindow `
+      -RedirectStandardOutput $OutLog `
+      -RedirectStandardError  $ErrLog
 
-  if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
-    Stop-ProcessTree -Pid $p.Id
-    return @{ TimedOut = $true; ExitCode = $null; Pid = $p.Id }
+    if (-not $p.WaitForExit($TimeoutSeconds * 1000)) {
+      Stop-ProcessTree -Pid $p.Id
+      return @{ TimedOut = $true; ExitCode = $null; Pid = $p.Id }
+    }
+    $null = $p.WaitForExit()
+    try { $p.Refresh() } catch {}
+    $exitCode = $null
+    try { if ($p.HasExited) { $exitCode = $p.ExitCode } } catch {}
+    return @{ TimedOut = $false; ExitCode = $exitCode; Pid = $p.Id }
   }
-  $null = $p.WaitForExit()
-  try { $p.Refresh() } catch {}
-  $exitCode = $null
-  try { if ($p.HasExited) { $exitCode = $p.ExitCode } } catch {}
-  return @{ TimedOut = $false; ExitCode = $exitCode; Pid = $p.Id }
 }
 
 $fastWorkerDllSource = Resolve-FastLayersWorkerDll -AcadCorePath $acadCore

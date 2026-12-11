@@ -665,62 +665,75 @@ function Invoke-AcadCoreScriptBatch {
   $active = New-Object 'System.Collections.Generic.List[object]'
   $nextIndex = 0
 
-  while ($nextIndex -lt $jobList.Count -or $active.Count -gt 0) {
-    while ($nextIndex -lt $jobList.Count -and $active.Count -lt $MaxConcurrency) {
-      $job = $jobList[$nextIndex]
-      $nextIndex++
-      $psi = New-Object System.Diagnostics.ProcessStartInfo
-      $psi.FileName = $AcadCorePath
-      $psi.Arguments = ('/i "{0}" /s "{1}"' -f $job.DwgPath, $job.ScriptPath)
-      $psi.UseShellExecute = $false
-      $psi.RedirectStandardOutput = $true
-      $psi.RedirectStandardError = $true
-      $psi.CreateNoWindow = $true
-      if ($job.PSObject.Properties['Environment'] -and $null -ne $job.Environment) {
-        foreach ($key in $job.Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$job.Environment[$key] }
+  try {
+    while ($nextIndex -lt $jobList.Count -or $active.Count -gt 0) {
+      while ($nextIndex -lt $jobList.Count -and $active.Count -lt $MaxConcurrency) {
+        $job = $jobList[$nextIndex]
+        $nextIndex++
+        $isolation = New-AcadIsolationProfile
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $AcadCorePath
+        $psi.Arguments = ('/i "{0}" /s "{1}" /isolate {2} "{3}"' -f $job.DwgPath, $job.ScriptPath, $isolation.Name, $isolation.Folder)
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        if ($job.PSObject.Properties['Environment'] -and $null -ne $job.Environment) {
+          foreach ($key in $job.Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$job.Environment[$key] }
+        }
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $active.Add([pscustomobject]@{
+          Job        = $job
+          Proc       = $proc
+          StdoutTask = $proc.StandardOutput.ReadToEndAsync()
+          StderrTask = $proc.StandardError.ReadToEndAsync()
+          StartedAt  = [DateTime]::UtcNow
+          Isolation  = $isolation.Folder
+        })
       }
-      $proc = [System.Diagnostics.Process]::Start($psi)
-      $active.Add([pscustomobject]@{
-        Job        = $job
-        Proc       = $proc
-        StdoutTask = $proc.StandardOutput.ReadToEndAsync()
-        StderrTask = $proc.StandardError.ReadToEndAsync()
-        StartedAt  = [DateTime]::UtcNow
-      })
-    }
 
-    Start-Sleep -Milliseconds 120
-    for ($idx = $active.Count - 1; $idx -ge 0; $idx--) {
-      $slot = $active[$idx]
-      $elapsed = ([DateTime]::UtcNow - $slot.StartedAt).TotalSeconds
-      $timedOut = $false
-      if (-not $slot.Proc.HasExited) {
-        if ($elapsed -ge $TimeoutSeconds) {
-          $timedOut = $true
-          try { $slot.Proc.Kill() } catch {}
-          try { $slot.Proc.WaitForExit() } catch {}
+      Start-Sleep -Milliseconds 120
+      for ($idx = $active.Count - 1; $idx -ge 0; $idx--) {
+        $slot = $active[$idx]
+        $elapsed = ([DateTime]::UtcNow - $slot.StartedAt).TotalSeconds
+        $timedOut = $false
+        if (-not $slot.Proc.HasExited) {
+          if ($elapsed -ge $TimeoutSeconds) {
+            $timedOut = $true
+            try { $slot.Proc.Kill() } catch {}
+            try { $slot.Proc.WaitForExit() } catch {}
+          }
+          else {
+            continue
+          }
         }
         else {
-          continue
+          try { $slot.Proc.WaitForExit() } catch {}
         }
-      }
-      else {
-        try { $slot.Proc.WaitForExit() } catch {}
-      }
 
-      $raw = ($slot.StdoutTask.Result + "`n" + $slot.StderrTask.Result) -replace "`0", ''
-      $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
-      if ($timedOut) {
-        $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($slot.Job.DwgPath)) and was terminated."
+        $raw = ($slot.StdoutTask.Result + "`n" + $slot.StderrTask.Result) -replace "`0", ''
+        $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
+        if ($timedOut) {
+          $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($slot.Job.DwgPath)) and was terminated."
+        }
+        $exitCode = if ($timedOut) { -1 } else { $slot.Proc.ExitCode }
+        foreach ($line in $output) { Write-Host $line }
+        $results[$slot.Job.Key] = [pscustomobject]@{
+          ExitCode = $exitCode
+          Output   = $output
+        }
+        try { $slot.Proc.Dispose() } catch {}
+        Remove-AcadIsolationProfile -Folder $slot.Isolation
+        $active.RemoveAt($idx)
       }
-      $exitCode = if ($timedOut) { -1 } else { $slot.Proc.ExitCode }
-      foreach ($line in $output) { Write-Host $line }
-      $results[$slot.Job.Key] = [pscustomobject]@{
-        ExitCode = $exitCode
-        Output   = $output
-      }
+    }
+  }
+  finally {
+    # Stopped early: end the AutoCAD processes still running and drop their profiles.
+    foreach ($slot in @($active | ForEach-Object { $_ })) {
+      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill(); $slot.Proc.WaitForExit() } } catch {}
       try { $slot.Proc.Dispose() } catch {}
-      $active.RemoveAt($idx)
+      Remove-AcadIsolationProfile -Folder $slot.Isolation
     }
   }
 

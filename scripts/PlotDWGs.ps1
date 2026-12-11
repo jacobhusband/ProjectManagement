@@ -1476,9 +1476,10 @@ function Invoke-CorePlotBatchParallel {
       while ($nextIndex -lt $jobs.Count -and $active.Count -lt $MaxConcurrency) {
         $job = $jobs[$nextIndex]
         $nextIndex++
+        $isolation = New-AcadIsolationProfile
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $acadCore
-        $psi.Arguments = ('/i "{0}" /s "{1}"' -f $job.DwgPath, $job.ScriptFile)
+        $psi.Arguments = ('/i "{0}" /s "{1}" /isolate {2} "{3}"' -f $job.DwgPath, $job.ScriptFile, $isolation.Name, $isolation.Folder)
         $psi.WorkingDirectory = $env:TEMP
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
@@ -1491,6 +1492,7 @@ function Invoke-CorePlotBatchParallel {
           StdoutTask = $proc.StandardOutput.ReadToEndAsync()
           StderrTask = $proc.StandardError.ReadToEndAsync()
           StartedAt  = [DateTime]::UtcNow
+          Isolation  = $isolation.Folder
         })
       }
 
@@ -1528,14 +1530,16 @@ function Invoke-CorePlotBatchParallel {
           }
         }
         try { $slot.Proc.Dispose() } catch {}
+        Remove-AcadIsolationProfile -Folder $slot.Isolation
         $active.RemoveAt($idx)
       }
     }
   }
   finally {
     foreach ($slot in @($active | ForEach-Object { $_ })) {
-      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill() } } catch {}
+      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill(); $slot.Proc.WaitForExit() } } catch {}
       try { $slot.Proc.Dispose() } catch {}
+      Remove-AcadIsolationProfile -Folder $slot.Isolation
       foreach ($tp in @($slot.Job.LispFile, $slot.Job.ScriptFile)) {
         if ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf)) {
           Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue

@@ -12,18 +12,32 @@
 function Invoke-WithAcadIsolation {
   param([Parameter(Mandatory = $true)][scriptblock]$Action)
 
-  $name = 'AciesCore' + [guid]::NewGuid().ToString('N')
-  $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-  $folder = Join-Path $temp $name
+  $isolation = New-AcadIsolationProfile
   try {
-    & $Action $name $folder
+    & $Action $isolation.Name $isolation.Folder
   }
   finally {
-    if ((Test-Path -LiteralPath $folder) -and
-        ([IO.Path]::GetDirectoryName($folder) -eq $temp.TrimEnd('\')) -and
-        ([IO.Path]::GetFileName($folder) -match '^AciesCore[0-9a-f]{32}$')) {
-      Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
-    }
+    Remove-AcadIsolationProfile -Folder $isolation.Folder
+  }
+}
+
+# For launches that outlive one call (the parallel plot pool): pass Name and Folder to
+# /isolate, then Remove-AcadIsolationProfile once that process has exited.
+function New-AcadIsolationProfile {
+  $name = 'AciesCore' + [guid]::NewGuid().ToString('N')
+  $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+  return [pscustomobject]@{ Name = $name; Folder = (Join-Path $temp $name) }
+}
+
+function Remove-AcadIsolationProfile {
+  param([string]$Folder)
+
+  if (-not $Folder) { return }
+  $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+  if ((Test-Path -LiteralPath $Folder) -and
+      ([IO.Path]::GetDirectoryName($Folder) -eq $temp.TrimEnd('\')) -and
+      ([IO.Path]::GetFileName($Folder) -match '^AciesCore[0-9a-f]{32}$')) {
+    Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 

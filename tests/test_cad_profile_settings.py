@@ -24,10 +24,11 @@ UNRESTORED_DIALOG_SETTINGS = ("CMDDIA", "FILEDIA", "PROXYNOTICE", "DYNMODE")
 
 class CadProfileSettingsTests(unittest.TestCase):
     def test_core_launches_use_isolated_profiles(self):
-        for name in CAD_SCRIPTS:
+        for name in CAD_SCRIPTS + ("RunSheetSetup.ps1",):
             text = (SCRIPTS / name).read_text(encoding="utf-8")
+            # Drawing launches (/i ... /s) and the batch workers that take only /s.
             launches = [line for line in text.splitlines()
-                        if re.search(r'/i\s+.*?/s\s+', line, re.IGNORECASE)]
+                        if re.search(r'(?<![\w/])/s\s+["`$\'{]', line, re.IGNORECASE)]
             self.assertTrue(launches, name)
             for line in launches:
                 self.assertIn("/isolate", line, name)

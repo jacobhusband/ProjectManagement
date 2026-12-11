@@ -426,21 +426,23 @@ function Invoke-AcadCoreBatch {
     [int]$TimeoutSeconds = 180
   )
 
-  $process = Start-Process -FilePath $acadCore `
-    -ArgumentList "/s `"$ScriptPath`"" `
-    -PassThru -NoNewWindow `
-    -RedirectStandardOutput $OutLog `
-    -RedirectStandardError $ErrLog
+  Invoke-WithAcadIsolation { param($profileName, $profileDir)
+    $process = Start-Process -FilePath $acadCore `
+      -ArgumentList "/s `"$ScriptPath`" /isolate $profileName `"$profileDir`"" `
+      -PassThru -NoNewWindow `
+      -RedirectStandardOutput $OutLog `
+      -RedirectStandardError $ErrLog
 
-  if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-    Stop-ProcessTree -ProcessId $process.Id
-    return @{ TimedOut = $true; ExitCode = $null }
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+      Stop-ProcessTree -ProcessId $process.Id
+      return @{ TimedOut = $true; ExitCode = $null }
+    }
+    $null = $process.WaitForExit()
+    try { $process.Refresh() } catch {}
+    $exitCode = $null
+    try { if ($process.HasExited) { $exitCode = $process.ExitCode } } catch {}
+    return @{ TimedOut = $false; ExitCode = $exitCode }
   }
-  $null = $process.WaitForExit()
-  try { $process.Refresh() } catch {}
-  $exitCode = $null
-  try { if ($process.HasExited) { $exitCode = $process.ExitCode } } catch {}
-  return @{ TimedOut = $false; ExitCode = $exitCode }
 }
 
 $toolBase = Join-Path $env:LOCALAPPDATA "AcadHeadlessTools"

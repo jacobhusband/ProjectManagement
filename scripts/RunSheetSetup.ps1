@@ -80,7 +80,9 @@ try {
     $env:ACIES_SHEET_SETUP_BATCH_PLAN = $BatchPlanJsonPath
     $env:ACIES_SHEET_SETUP_BATCH_RESULT = $BatchResultJsonPath
     try {
-      $out = & $corePath /s $scrPath /l en-US 2>&1
+      $out = Invoke-WithAcadIsolation { param($profileName, $profileDir)
+        & $corePath /s $scrPath /l en-US /isolate $profileName $profileDir 2>&1
+      }
     } finally {
       $env:ACIES_SHEET_SETUP_BATCH_PLAN = $prevBatchPlan
       $env:ACIES_SHEET_SETUP_BATCH_RESULT = $prevBatchRes
@@ -123,7 +125,9 @@ try {
   $env:ACIES_SHEET_SETUP_OUTPUT = $stagedOutputDwg
 
   try {
-    $out = & $corePath /i $targetDwg /s $scrPath /l en-US 2>&1
+    $out = Invoke-WithAcadIsolation { param($profileName, $profileDir)
+      & $corePath /i $targetDwg /s $scrPath /l en-US /isolate $profileName $profileDir 2>&1
+    }
   } finally {
     $env:ACIES_SHEET_SETUP_PLAN = $prevPlan
     $env:ACIES_SHEET_SETUP_RESULT = $prevRes

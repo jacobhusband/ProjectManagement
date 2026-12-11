@@ -75,7 +75,9 @@ try {
     Write-Host "PROGRESS: Fast-reading XREFs from $($dwgFiles.Count) drawing(s)..."
     $env:ACIES_XLS_LIST_FILES = $fastListFile
     $env:ACIES_XLS_LIST_OUT = $fastOutFile
-    & $AcadCore /s "$fastScrFile" 2>&1 | Out-Null
+    Invoke-WithAcadIsolation { param($profileName, $profileDir)
+      & $AcadCore /s "$fastScrFile" /isolate $profileName $profileDir 2>&1 | Out-Null
+    }
     Remove-Item Env:\ACIES_XLS_LIST_FILES -ErrorAction SilentlyContinue
     Remove-Item Env:\ACIES_XLS_LIST_OUT -ErrorAction SilentlyContinue
 
