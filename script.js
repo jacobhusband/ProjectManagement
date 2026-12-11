@@ -2687,6 +2687,7 @@ const WORKROOM_LAUNCH_CONTEXT_TOOL_IDS = new Set([
   ...WORKROOM_TEMPLATE_TOOL_IDS,
   "toolBackupDrawings",
   "toolPanelScheduleManager",
+  "toolStartProject",
 ]);
 const WORKROOM_HIDDEN_TOOL_IDS = new Set([]);
 const WORKROOM_PHASE_CHECKLIST_MAP = {
@@ -2706,7 +2707,7 @@ const WORKROOM_PHASE_CHECKLIST_MAP = {
   post_permit: null,
 };
 const WORKROOM_PHASE_TOOL_MAP = {
-  pre_design: ["toolManageLayers", "toolCleanXrefs"],
+  pre_design: ["toolStartProject", "toolManageLayers", "toolCleanXrefs"],
   design: ["toolLightingSchedule", "toolPanelScheduleManager", "toolPanelScheduleStudio", "toolCircuitBreaker"],
   preflight: ["toolManageLayers", "toolPublishDwgs"],
   post_permit: ["toolCreateNarrativeTemplate", "toolCreatePlanCheckTemplate"],
@@ -4089,6 +4090,16 @@ function buildWorkroomCadLaunchContext() {
 
 const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   {
+    id: "toolStartProject",
+    label: "Start Project",
+    menuLabel: "Start Project",
+    launchType: "modal",
+    category: "general",
+    iconSvg:
+      '<path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-7.9a1 1 0 0 1-.8-.4L10.2 5.4a1 1 0 0 0-.8-.4H4a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1Z"></path><path d="M12 10v6M9 13h6"></path>',
+    isReady: true,
+  },
+  {
     id: "toolOpenCadFiles",
     label: "Open CAD files",
     menuLabel: "Open CAD files",
@@ -4282,6 +4293,7 @@ function getReadySharedToolLaunchEntries() {
 function getDeliverableToolMenuEntries() {
   const deliverableMenuOrder = [
     "toolOpenCadFiles",
+    "toolStartProject",
     "toolCleanDrawings",
     "toolPublishDwgs",
     "toolManageLayers",
@@ -4458,6 +4470,10 @@ function launchSharedToolCard(toolId, launchContext = null) {
     void openProjectCadFiles(launchContext);
     return true;
   }
+  if (entry.id === "toolStartProject" && typeof window.openStartProject === "function") {
+    window.openStartProject(launchContext);
+    return true;
+  }
   if (entry.id === "toolPanelScheduleStudio" && typeof window.openPanelScheduleStudio === "function") {
     window.openPanelScheduleStudio(launchContext);
     return true;
@@ -4543,6 +4559,7 @@ const TOOL_CARD_CONTEXT_KINDS = Object.freeze({
   toolPublishDwgs: "drawings",
   toolCleanDrawings: "drawings",
   toolBackupDrawings: "folder",
+  toolStartProject: "folder",
   toolCreateNarrativeTemplate: "save",
   toolCreatePlanCheckTemplate: "save",
 });
@@ -39659,6 +39676,12 @@ const LAZY_FEATURE_BUNDLES = {
     ready: () => typeof window.openPanelScheduleExport === "function" && !window.openPanelScheduleExport.__lazyStub,
     label: "Panel Schedule Export",
   },
+  startProject: {
+    js: "project_setup_ui.js?v=20261211-layout",
+    css: "project_setup.css?v=20261211-layout",
+    ready: () => typeof window.openStartProject === "function" && !window.openStartProject.__lazyStub,
+    label: "Start Project",
+  },
   panelScheduleAi: {
     js: "panel_schedule_ai_ui.js?v=20261118-hydrogen-v10",
     css: "panel_schedule_ai.css?v=20261118-hydrogen-v10",
@@ -39741,6 +39764,12 @@ function installLazyToolBundleOpeners() {
       globalName: "openPanelScheduleExport",
       cardId: "toolPanelScheduleExport",
       guardName: "Panel Schedule Export",
+    },
+    {
+      bundleKey: "startProject",
+      globalName: "openStartProject",
+      cardId: "toolStartProject",
+      guardName: "",
     },
     {
       bundleKey: "panelScheduleAi",

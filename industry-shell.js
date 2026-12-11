@@ -162,6 +162,7 @@ const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
   toolCleanDrawings: "Makes clean CAD copies with a checked titleblock, ready to send out.",
   toolCreateNarrativeTemplate: "Starts a Narrative of Changes document from the template.",
   toolCreatePlanCheckTemplate: "Starts a Plan Check Comments document from the template.",
+  toolStartProject: "Copies the electrical CAD templates, Panels workbook and standard folders into a new project.",
   toolBackupDrawings: "Backs up the discipline folders and XREFs to a dated Archive folder before you change them.",
   toolWireSizer: "Sizes conductors and checks voltage drop and conduit fill.",
   toolLightingSchedule: "Preview",

@@ -23517,6 +23517,269 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         notify(f"{reason} Choose the drawings to prepare...")
         return []
 
+    # --- Start Project: CAD templates, Panels workbook and standard folders ---
+    def _project_setup_paths(self, project_root):
+        import project_setup
+
+        electrical = self._resolve_workroom_discipline_folder(project_root, 'Electrical')
+        electrical_folder = electrical.get('resolved_folder') or os.path.join(project_root, 'Electrical')
+        arch = self._resolve_workroom_discipline_folder(project_root, 'Arch')
+        return {
+            'electricalFolder': os.path.normpath(electrical_folder),
+            'electricalExists': bool(electrical.get('resolved_folder')),
+            'archFolder': arch.get('resolved_folder') or '',
+            'xrefsFolder': self._resolve_project_xrefs_folder(project_root),
+            'module': project_setup,
+        }
+
+    def _project_setup_options(self, options):
+        import project_setup
+
+        options = dict(options or {})
+        template_folder = str(options.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
+        if 'panelsWorkbook' in options:
+            panels_workbook = str(options.get('panelsWorkbook') or '').strip()
+        else:
+            panels_workbook = project_setup.DEFAULT_PANELS_WORKBOOK
+        folders = options.get('folders')
+        if not isinstance(folders, list):
+            folders = list(project_setup.DEFAULT_FOLDERS)
+        return {
+            'templateFolder': os.path.normpath(template_folder),
+            'panelsWorkbook': os.path.normpath(panels_workbook) if panels_workbook else '',
+            'folders': [str(name or '').strip() for name in folders if str(name or '').strip()],
+            'includeTitleblock': options.get('includeTitleblock', True) is not False,
+        }
+
+    def preview_project_setup(self, project_root_path=None, launch_context=None, options=None, activity_id=None):
+        """Looks at the project and templates and proposes a naming style and copy plan.
+
+        Writes nothing. The naming style comes from local evidence, refined by Google's
+        gemini-decision-1 when an API key is set and ``options.useAi`` is not false.
+        """
+        import project_setup
+
+        def notify(message):
+            self._notify_tool_status('toolStartProject', message, activity_id=activity_id)
+
+        try:
+            options = dict(options or {})
+            settings = self.get_user_settings()
+            source = self._resolve_copy_project_source_path(project_root_path, launch_context, settings)
+            if source.get('status') != 'success':
+                return source
+            project_root = os.path.normpath(
+                self._find_workroom_project_root_by_id(source.get('path')) or source.get('path')
+            )
+            if not os.path.isdir(self._to_windows_extended_path(project_root)):
+                return {
+                    'status': 'error',
+                    'code': 'manual_selection_required',
+                    'message': 'The project folder could not be found. Please select it manually.',
+                }
+
+            launch_payload = self._normalize_launch_context(launch_context) or {}
+            folder_name = os.path.basename(project_root.rstrip('\\/'))
+            project_id = (
+                str(launch_payload.get('projectId') or '').strip()
+                or project_setup.project_id_from(folder_name)
+            )
+            project_name = str(launch_payload.get('projectName') or '').strip()
+            if not project_name or project_name == project_id:
+                project_name = re.sub(r'^\d{5,7}(?:\.\d+)?\s+', '', folder_name).strip() or folder_name
+
+            prefs = self._project_setup_options(options)
+            if not os.path.isdir(prefs['templateFolder']):
+                return {
+                    'status': 'error',
+                    'code': 'template_folder_missing',
+                    'message': f"CAD Template folder not found: {prefs['templateFolder']}",
+                    'templateFolder': prefs['templateFolder'],
+                    'panelsWorkbook': prefs['panelsWorkbook'],
+                    'folders': prefs['folders'],
+                }
+
+            paths = self._project_setup_paths(project_root)
+            notify("Reading the CAD Template folder...")
+            template_sets = project_setup.discover_template_sets(prefs['templateFolder'])
+            if not template_sets:
+                return {
+                    'status': 'error',
+                    'code': 'no_template_sheets',
+                    'message': f"No E-sheet DWGs were found in {prefs['templateFolder']}.",
+                    'templateFolder': prefs['templateFolder'],
+                    'panelsWorkbook': prefs['panelsWorkbook'],
+                    'folders': prefs['folders'],
+                }
+            state = project_setup.project_state(project_name)
+
+            notify("Looking at this project's drawings and past projects for the same client...")
+            tasks = self.get_tasks()
+            projects = tasks if isinstance(tasks, list) else []
+
+            def electrical_folder_for(project):
+                path = str(project.get('path') or '').strip()
+                candidate = os.path.join(path, 'Electrical') if path else ''
+                return candidate if candidate and os.path.isdir(candidate) else ''
+
+            evidence = project_setup.gather_evidence(
+                project_root,
+                project_name,
+                paths['electricalFolder'] if paths['electricalExists'] else '',
+                paths['archFolder'],
+                paths['xrefsFolder'],
+                projects=projects,
+                electrical_folder_for=electrical_folder_for,
+                last_style=str(options.get('lastStyle') or ''),
+            )
+            recommended_set = project_setup.recommend_template_set(template_sets, state)
+            local = project_setup.decide_locally(evidence, recommended_set)
+            decision = {
+                'style': local['style'],
+                'confidence': local['confidence'],
+                'reasons': local['reasons'],
+                'engine': 'local',
+                'fallbackReason': '',
+                'localStyle': local['style'],
+            }
+
+            api_key = self._resolve_panel_schedule_api_key() if options.get('useAi', True) is not False else ''
+            if options.get('useAi', True) is False:
+                decision['fallbackReason'] = 'AI naming check is off — used local naming rules.'
+            elif self.test_mode:
+                decision['fallbackReason'] = 'Test mode — used local naming rules.'
+            else:
+                if api_key:
+                    notify("Checking the naming convention with Google gemini-decision-1...")
+                ai, reason = project_setup.decide_with_decision_1(evidence, template_sets, api_key)
+                if ai:
+                    decision.update({
+                        'style': ai['style'],
+                        'confidence': round(float(ai.get('confidence') or 0.0), 2),
+                        'probabilities': ai.get('probabilities') or {},
+                        'engine': project_setup.DECISION_MODEL,
+                    })
+                    # The state rule is reliable when the name ends in a state; the AI
+                    # only picks the template set when it does not.
+                    valid_set_ids = {item['id'] for item in template_sets}
+                    if not state and ai.get('templateSet') in valid_set_ids:
+                        recommended_set = ai['templateSet']
+                else:
+                    decision['fallbackReason'] = reason or ''
+
+            existing_dwgs = (
+                project_setup.electrical_dwg_names(paths['electricalFolder'])
+                if paths['electricalExists'] else []
+            )
+            titleblocks = project_setup.find_titleblock_sources(prefs['templateFolder'])
+            return {
+                'status': 'success',
+                'projectRoot': project_root,
+                'projectId': project_id,
+                'projectName': project_name,
+                'state': state,
+                'electricalFolder': paths['electricalFolder'],
+                'electricalExists': paths['electricalExists'],
+                'xrefsFolder': paths['xrefsFolder'],
+                'templateFolder': prefs['templateFolder'],
+                'panelsWorkbook': prefs['panelsWorkbook'],
+                'panelsWorkbookExists': bool(prefs['panelsWorkbook']) and os.path.isfile(prefs['panelsWorkbook']),
+                'folders': prefs['folders'],
+                'titleblocks': [os.path.basename(path) for path in titleblocks],
+                'templateSets': [
+                    {'id': item['id'], 'label': item['label'], 'sheets': item['sheets']}
+                    for item in template_sets
+                ],
+                'recommendedTemplateSet': recommended_set,
+                'styles': list(project_setup.STYLES),
+                'decision': decision,
+                'evidence': {
+                    'history': evidence['history'],
+                    'archSamples': evidence['arch']['samples'][:12],
+                    'existingSamples': evidence['existingElectrical']['samples'][:12],
+                },
+                'existingDwgs': existing_dwgs,
+                # Names already in Electrical\ and Xrefs\ so the dialog can mark what will be skipped.
+                'electricalEntries': (
+                    sorted(os.listdir(paths['electricalFolder']), key=str.lower)
+                    if paths['electricalExists'] else []
+                ),
+                'xrefsEntries': (
+                    sorted(os.listdir(paths['xrefsFolder']), key=str.lower)
+                    if paths['xrefsFolder'] and os.path.isdir(paths['xrefsFolder']) else []
+                ),
+            }
+        except Exception as exc:
+            logging.exception("preview_project_setup failed")
+            return {'status': 'error', 'message': str(exc)}
+
+    def run_project_setup(self, request=None, activity_id=None):
+        """Creates the folders and copies the templates the person confirmed. Never overwrites."""
+        import project_setup
+
+        try:
+            request = dict(request or {})
+            project_root = os.path.normpath(str(request.get('projectRoot') or '').strip())
+            if not project_root or not os.path.isdir(self._to_windows_extended_path(project_root)):
+                return {'status': 'error', 'message': 'Project folder not found.'}
+            style = str(request.get('style') or '').strip()
+            if style not in project_setup.STYLE_IDS:
+                return {'status': 'error', 'message': f'Unknown sheet naming style: {style or "(none)"}.'}
+
+            prefs = self._project_setup_options(request)
+            template_sets = project_setup.discover_template_sets(prefs['templateFolder'])
+            set_id = str(request.get('templateSetId') or '')
+            template_set = next((item for item in template_sets if item['id'] == set_id), None)
+            if template_set is None:
+                return {'status': 'error', 'message': 'The chosen template set is no longer in the CAD Template folder.'}
+
+            paths = self._project_setup_paths(project_root)
+            project_id = str(request.get('projectId') or '').strip() or project_setup.project_id_from(
+                os.path.basename(project_root))
+            items = project_setup.build_plan(
+                template_set=template_set,
+                style=style,
+                electrical_folder=paths['electricalFolder'],
+                xrefs_folder=paths['xrefsFolder'],
+                titleblock_sources=(
+                    project_setup.find_titleblock_sources(prefs['templateFolder'])
+                    if prefs['includeTitleblock'] else []
+                ),
+                panels_workbook=prefs['panelsWorkbook'],
+                project_id=project_id,
+                folders=prefs['folders'],
+            )
+            excluded = {
+                os.path.normcase(str(value or '').strip())
+                for value in (request.get('excludedSources') or [])
+                if str(value or '').strip()
+            }
+            if excluded:
+                items = [
+                    item for item in items
+                    if os.path.normcase(item.get('sourceName') or '') not in excluded
+                ]
+
+            self._notify_tool_status(
+                'toolStartProject', 'Creating folders and copying templates...', activity_id=activity_id)
+            summary = project_setup.execute_plan(items)
+            failed = summary['failed']
+            return {
+                'status': 'success' if not failed else 'partial',
+                'projectRoot': project_root,
+                'electricalFolder': paths['electricalFolder'],
+                **summary,
+                'message': (
+                    f"Created {len(summary['created'])} folder(s), copied {len(summary['copied'])} file(s)"
+                    + (f", skipped {len(summary['skipped'])} existing" if summary['skipped'] else '')
+                    + (f", {len(failed)} failed" if failed else '')
+                    + '.'
+                ),
+            }
+        except Exception as exc:
+            logging.exception("run_project_setup failed")
+            return {'status': 'error', 'message': str(exc)}
+
     def _resolve_project_xrefs_folder(self, project_root):
         """Returns the project's Xrefs (or Xref) folder path, preferring an existing directory."""
         root = str(project_root or '').strip()
