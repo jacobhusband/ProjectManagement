@@ -207,6 +207,9 @@ def discover_template_sets(template_folder):
     if not root or not os.path.isdir(root):
         return sets
     for current, dirs, files in os.walk(root):
+        if current == root:
+            # Account drawings are offered only through the matching CAD profile.
+            dirs[:] = [d for d in dirs if d.casefold() != "charles schwab"]
         dirs.sort(key=str.lower)
         depth = os.path.relpath(current, root).count(os.sep)
         if depth >= 3:
@@ -270,7 +273,31 @@ def recommend_template_set(sets, state):
 
 # ---------------------------------------------------------------- evidence
 
-def _scan_sheet_names(folder, max_depth=MAX_ARCH_DEPTH, max_entries=MAX_ARCH_ENTRIES):
+def landlord_reference(relative_path):
+    """Evaluate only project-relative components. Avoid matches inside words such as 'Mall' or suffixes like 'MESA-LL'."""
+    return bool(re.search(
+        r"(?i)(?:(?<![a-z0-9])land[\s_.-]*lord(?:['’]?s)?|(?<![a-z0-9-])l[.]?l[.]?(?:plans?|dwgs?|electrical|drawings?)?)(?![a-z0-9])",
+        os.fspath(relative_path),
+    ))
+
+
+def landlord_folder(folder, project_root):
+    if not folder or not project_root:
+        return False
+    try:
+        relative = os.path.relpath(folder, project_root)
+    except ValueError:
+        return False
+    return not relative.startswith(os.pardir) and landlord_reference(relative)
+
+
+def _consultant_pdf(relative_path):
+    return bool(re.search(r"(?i)(?<![a-z0-9])(?:electrical|mechanical|plumbing|structural|civil|sewer|mep|hvac)(?![a-z0-9])",
+                          relative_path))
+
+
+def _scan_sheet_names(folder, max_depth=MAX_ARCH_DEPTH, max_entries=MAX_ARCH_ENTRIES, pdf_paths=None,
+                      include_archive=False, allow_consultant_pdfs=False):
     """File names (DWG/PDF) under a folder that carry sheet codes, newest folders first."""
     names = []
     if not folder or not os.path.isdir(folder):
@@ -289,14 +316,83 @@ def _scan_sheet_names(folder, max_depth=MAX_ARCH_DEPTH, max_entries=MAX_ARCH_ENT
                 break
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if depth + 1 <= max_depth and entry.name.lower() not in {"archive", "0 archive"}:
+                    if depth + 1 <= max_depth and (include_archive or entry.name.lower() not in {"archive", "0 archive"}):
                         stack.append((entry.path, depth + 1))
                     continue
             except OSError:
                 continue
+            if entry.name.startswith("._") or "__MACOSX" in entry.path:
+                continue
+            relative = os.path.relpath(entry.path, folder)
+            if landlord_reference(relative):
+                continue
+            if not allow_consultant_pdfs and entry.name.lower().endswith(".pdf") and _consultant_pdf(relative):
+                continue
+            if pdf_paths is not None and entry.name.lower().endswith(".pdf"):
+                pdf_paths.append(entry.path)
             if entry.name.lower().endswith((".dwg", ".pdf")) and extract_sheet_codes(entry.name):
                 names.append(entry.name)
     return names
+
+
+def architectural_pdf_paths(arch_folder, project_root=""):
+    """Prioritize Arch. Only consider explicitly architectural sets elsewhere in this project."""
+    paths = []
+    if arch_folder and not landlord_folder(arch_folder, project_root):
+        _scan_sheet_names(arch_folder, pdf_paths=paths)
+        if not paths:
+            _scan_sheet_names(arch_folder, pdf_paths=paths, include_archive=True)
+        if not paths:
+            # Some Arch deliveries live under a subfolder like '2026-12-07 Electrical Markup & RSM latest CAD'
+            _scan_sheet_names(arch_folder, pdf_paths=paths, include_archive=True, allow_consultant_pdfs=True)
+    root = project_root or (os.path.dirname(os.path.normpath(arch_folder)) if arch_folder and
+                            os.path.basename(os.path.normpath(arch_folder)).lower() == "arch" else "")
+    issued = []
+    if root:
+        _scan_sheet_names(os.path.join(root, "PDF"), pdf_paths=issued)
+        issued += [os.path.join(root, name) for name in _list_dir(root) if name.lower().endswith(".pdf")]
+        paths += [path for path in issued
+                  if not landlord_reference(os.path.relpath(path, root))
+                  and not _consultant_pdf(os.path.relpath(path, root)) and re.search(
+            r"(?i)(?<![a-z])arch(?:itect(?:ural)?)?(?![a-z])", os.path.relpath(path, root))]
+    external = set(issued)
+    return sorted(set(paths), key=lambda path: (path not in external, path.lower()), reverse=True)
+
+
+def architectural_pdf_codes(paths):
+    """Local evidence only. Read the sheet-number corner in displayed page coordinates."""
+    import fitz
+    found = {}
+    inspected = 0
+    for path in list(paths)[:10]:
+        try:
+            with fitz.open(path) as doc:
+                if doc.needs_pass:
+                    continue
+                for page in range(min(len(doc), 16, 48 - inspected)):
+                    inspected += 1
+                    sheet = doc[page]
+                    w, h = sheet.rect.width, sheet.rect.height
+                    if w < 11*72 or h < 8*72:
+                        continue
+                    corner = fitz.Rect(.80*w, .78*h, w, h) * sheet.derotation_matrix
+                    codes = []
+                    for word in sheet.get_text("words", clip=corner):
+                        code = word[4].upper().strip()
+                        if not re.fullmatch(r"(?:A|AD|AI|ID)-?\d{1,4}(?:[.-]\d{1,3})?[A-Z]?",code):
+                            continue
+                        rect = fitz.Rect(word[:4]) * sheet.rotation_matrix
+                        if rect.height < .005*h:
+                            continue
+                        codes.append((rect.height, code, rect.x0/w, 1-rect.y0/h))
+                    if codes:
+                        _, code, x, y = max(codes)
+                        found.setdefault(code,dict(Code=code, X=x, Y=y, Width=w/72, Height=h/72))
+            if len(found) >= 3 or inspected >= 48:
+                break
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return list(found.values())
 
 
 def _style_counts_from_names(names, discipline_letters=None):
@@ -387,15 +483,24 @@ def gather_evidence(project_root, project_name, electrical_folder, arch_folder, 
                     projects=None, electrical_folder_for=None, last_style=""):
     existing = electrical_dwg_names(electrical_folder) if electrical_folder else []
     existing_counts, existing_samples = _style_counts_from_names(existing, {"E"})
-    arch_names = _scan_sheet_names(arch_folder) if arch_folder else []
-    arch_names += [name for name in _list_dir(xrefs_folder) if extract_sheet_codes(name)] if xrefs_folder else []
+    arch_names = [] if landlord_folder(arch_folder, project_root) else _scan_sheet_names(arch_folder)
+    if xrefs_folder and not landlord_folder(xrefs_folder, project_root):
+        arch_names += [name for name in _list_dir(xrefs_folder)
+                       if not landlord_reference(name) and extract_sheet_codes(name)]
     arch_counts, arch_samples = _style_counts_from_names(arch_names)
+    pdf_samples = []
+    if not sum(existing_counts.values()) and len(arch_samples) < 2:
+        pdf_paths = architectural_pdf_paths(arch_folder, project_root)
+        candidates = architectural_pdf_codes(pdf_paths) if pdf_paths else []
+        pdf_counts, pdf_samples = _style_counts_from_names([entry["Code"] + ".dwg" for entry in candidates])
+        for style in STYLE_IDS:
+            arch_counts[style] += pdf_counts[style]
     history = collect_history(projects, project_root, project_name, electrical_folder_for) if electrical_folder_for else []
     return {
         "projectName": project_name,
         "state": project_state(project_name),
         "existingElectrical": {"counts": existing_counts, "samples": existing_samples},
-        "arch": {"counts": arch_counts, "samples": arch_samples, "fileCount": len(arch_names)},
+        "arch": {"counts": arch_counts, "samples": arch_samples, "pdfSamples": pdf_samples, "fileCount": len(arch_names)},
         "history": history,
         "lastStyle": last_style if last_style in STYLE_IDS else "",
     }
@@ -441,6 +546,9 @@ def decide_locally(evidence, template_set_id=""):
         top = max(STYLE_IDS, key=lambda key: arch_counts.get(key, 0))
         for style in STYLE_IDS:
             scores[style] += 4.0 * arch_counts.get(style, 0) / arch_total
+        pdf_codes = evidence["arch"].get("pdfSamples", [])
+        if pdf_codes:
+            reasons.append("Architect PDF titleblocks show " + ", ".join(pdf_codes[:4]) + ".")
         samples = ", ".join(evidence["arch"].get("samples", [])[:4])
         reasons.append(f"The architect's sheets look like {top}" + (f" ({samples})." if samples else "."))
 
@@ -580,12 +688,28 @@ def decide_with_decision_1(evidence, template_sets, api_key, timeout=(5, 20)):
 
 # ---------------------------------------------------------------- plan + run
 
+_PLAN_SHEET_REST_RE = re.compile(r"(?i)\b(?:power|lighting|ltg\s+plan|hvac|mechanical)\b")
+
+
+def _is_zone_expandable_sheet(sheet):
+    rest = str(sheet.get("rest") or "")
+    if re.search(r"(?i)\b(?:detail|schedule|spec|cover|sld|single|compliance|energy|title)\b", rest):
+        return False
+    return bool(_PLAN_SHEET_REST_RE.search(rest))
+
+
 def build_plan(*, template_set, style, electrical_folder, xrefs_folder, titleblock_sources,
-               panels_workbook, project_id, folders):
+               panels_workbook, project_id, folders, zones=None):
     """Lists every folder to create and file to copy, marking ones that already exist."""
     if style not in STYLE_IDS:
         raise ValueError(f"Unknown sheet style: {style}")
     items = []
+    active_zones = [
+        z for z in (zones or [])
+        if isinstance(z, dict) and z.get("enabled", True) is not False and str(z.get("label") or "").strip() and (z.get("floorPlanId") or z.get("rcpId"))
+    ]
+    if len(active_zones) < 2:
+        active_zones = []
 
     for folder_name in folders:
         clean = _safe_folder_name(folder_name)
@@ -600,7 +724,25 @@ def build_plan(*, template_set, style, electrical_folder, xrefs_folder, titleblo
         })
 
     for sheet in (template_set or {}).get("sheets", []):
-        target_name = f"{format_sheet_prefix(sheet['major'], sheet['minor'], style)}{sheet['rest']}.dwg"
+        if active_zones and not template_set.get("preserve") and _is_zone_expandable_sheet(sheet):
+            for z_idx, zone in enumerate(active_zones, start=1):
+                z_label = _safe_folder_name(zone["label"])
+                prefix = format_sheet_prefix(sheet["major"], z_idx, style)
+                target_name = f"{prefix}{sheet['rest']} - {z_label}.dwg"
+                target = os.path.join(electrical_folder, target_name)
+                items.append({
+                    "kind": "sheet",
+                    "source": os.path.join(template_set["folder"], sheet["fileName"]),
+                    "target": target,
+                    "label": target_name,
+                    "sourceName": sheet["fileName"],
+                    "zoneId": str(zone.get("id") or ""),
+                    "zoneLabel": z_label,
+                    "exists": os.path.exists(target),
+                })
+            continue
+        target_name = (sheet["fileName"] if template_set.get("preserve") else
+                       f"{format_sheet_prefix(sheet['major'], sheet['minor'], style)}{sheet['rest']}.dwg")
         target = os.path.join(electrical_folder, target_name)
         items.append({
             "kind": "sheet",

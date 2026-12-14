@@ -192,6 +192,126 @@ class DecisionTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_branch_copy_preserves_layout_files_and_guards_against_generic_setup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tpl, _ = _make_templates(root)
+            branch = tpl / "Charles Schwab"
+            names = ["E2.1 POWER AND SYSTEM PLAN.dwg", "E5.5 AV.dwg", "E6.1 ENERGY.dwg",
+                     "E_MEP1.1 COORDINATION.dwg"]
+            for name in names + ["x-TB.dwg", "WLstamp.tiff", "old.bak"]:
+                _touch(branch / name, name)
+            project = root / "Charles Schwab" / "261234 Branch"
+            project.mkdir(parents=True)
+            api = self._api([])
+            options = dict(templateFolder=str(tpl), panelsWorkbook="")
+            preview = api.preview_project_setup(str(project), None, options)
+            profile = preview["accountSet"]
+            self.assertEqual(str(branch), profile["folder"])
+            self.assertEqual(names[2:], profile["optional"])
+            self.assertNotIn("Charles Schwab", [s["id"] for s in preview["templateSets"]])
+            req = dict(options, projectRoot=str(project), style="E0.0", templateSetId=profile["id"],
+                       accountSource=str(branch), accountFiles=names, excludedSources=names[2:],
+                       includeTitleblock=False)
+            for override in (dict(autoSetupBackgrounds=True), dict(includeTitleblock=True),
+                             dict(accountSource=temp), dict(accountFiles=[])):
+                self.assertEqual("error", api.run_project_setup({**req, **override})["status"])
+            result = api.run_project_setup(req)
+            self.assertEqual("success", result["status"], result)
+            self.assertEqual(names[:2], [Path(p).name for p in result["copied"]])
+            self.assertEqual(names[0], (project / "Electrical" / names[0]).read_text())
+            self.assertFalse(api.run_project_setup(req)["copied"])
+
+    def test_novi_cleanup_uses_one_matching_pair_and_never_overwrites(self):
+        import cad_accounts as accounts
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "novi"
+            _touch(source / accounts.POWER)
+            project = root / "260868 Charles Schwab Geneva"
+            x = project / "Xrefs"
+            _touch(x / "X-252-49_BS.dwg")
+            _touch(x / "X-252-51_TB.dwg")
+            with patch.object(accounts, "schwab_sources", return_value=[(source, "Novi 260944 (local)")]):
+                profile = accounts.account_set(str(project), "", temp)
+            self.assertIsNone(accounts.power_inputs(profile, x, "260868"))
+            _touch(x / "X-252-49_TB.dwg")
+            pair = accounts.power_inputs(profile, x, "260868")
+            self.assertEqual("X-252-49_TB.dwg", pair["titleblock"])
+            self.assertIsNone(accounts.power_inputs(profile, x, "260944"))
+            paths = dict(xrefsFolder=x, electricalFolder=project / "Electrical")
+            existing = _touch(paths["electricalFolder"] / accounts.POWER_FOLDER / accounts.POWER, "keep")
+            with self.assertRaises(FileExistsError):
+                accounts.clean_power(profile, paths, "260868", pair)
+            self.assertEqual("keep", existing.read_text())
+            _touch(x / "X-252-51_BS.dwg")
+            self.assertIsNone(accounts.power_inputs(profile, x, "260868"))
+            with self.assertRaises(ValueError):
+                accounts.clean_power(profile, paths, "260868", pair)
+
+    def test_schwab_scope_maps_layouts_and_plan_references(self):
+        import schwab_set
+        jobs = {}
+        def run(source, job):
+            if job["Operation"] == "setup-apply":
+                code = job["Setup"]["SheetNumber"]
+                jobs[code] = (source, job)
+                return {"layout": code}
+            self.assertEqual(["E2.1"] if source.name == "E2.1.dwg" else [source.stem], job["Layouts"])
+        sources = {name: name for name in schwab_set.CODES + ["E_MEP1.1"]}
+        schwab_set.generate(run, sources, Path("set"), schwab_set.CODES, (100, 200))
+        self.assertEqual(15, len(jobs))
+        self.assertNotIn("E2.1", jobs)
+        self.assertEqual("E2.5", jobs["E2.4"][1]["Setup"]["TargetLayoutName"])
+        self.assertEqual("E4.1", jobs["E4.2"][0])
+        self.assertEqual("Xrefs/Branch-Demo.dwg", jobs["E1.0"][1]["Files"][1])
+        for code in ("MEP1.1", "E1.1"):
+            self.assertEqual("Xrefs/Branch-RCP.dwg", jobs[code][1]["Files"][1])
+
+    def test_adaptive_scope_and_nested_branch_references(self):
+        import cad_accounts as accounts
+        import schwab_set
+        with tempfile.TemporaryDirectory() as temp:
+            x = Path(temp)
+            profile = dict(sourceLabel="Novi 260944", sheets=[dict(fileName=accounts.POWER)])
+            for name in ["X-111-20_BS (E).dwg","X-111-20_TB.dwg","111-20 A1.1 CL.dwg",
+                         "111-20 A1.1 CL (E).dwg","111-20 1 D1.0 DE (E).dwg","999-11 A1.1 CL.dwg"]:
+                _touch(x/name)
+            pair = accounts.power_inputs(profile,x,"267890")
+            for i in range(1,4):
+                _touch(x/f"dual greeter desk{i}.png")
+            refs = schwab_set.references(x,pair["base"])
+            self.assertEqual("111-20 A1.1 CL (E).dwg",refs["Branch-RCP.dwg"])
+            self.assertNotIn("E5.6",schwab_set.scope(refs))
+            _touch(x/"dual greeter desk4.png")
+            refs = schwab_set.references(x,pair["base"])
+            codes = schwab_set.scope(refs)
+            self.assertEqual(15,len(codes))
+            self.assertEqual(["E5.6","E6.1"],codes[-2:])
+            self.assertNotIn("E1.0",codes)
+            self.assertNotIn("E2.4",codes)
+            self.assertEqual(schwab_set.CODES,schwab_set.scope(refs,True,True,False))
+
+    def test_existing_scope_requires_matching_architect_sheet_and_notes(self):
+        import schwab_scope
+        label = "A1.1 REFLECTED CEILING PLAN 212.034 NEW 24"
+        existing = " THROUGHOUT EXISTING SUITE CEILING TILE AND GRID TO REMAIN"
+        no_work = " NO NEW WORK IN THIS ROOM EXISTING GRID CEILING"
+        self.assertEqual("remain", schwab_scope.classify(label+existing,"212-34"))
+        self.assertEqual("no-work", schwab_scope.classify(label+no_work,"212-34"))
+        self.assertIsNone(schwab_scope.classify(label+existing,"212-35"))
+        self.assertIsNone(schwab_scope.classify(label,"212-34"))
+        self.assertIsNone(schwab_scope.classify(label.replace("A1.1","A1.0")+existing,"212-34"))
+        self.assertEqual({},schwab_scope.setup({}, "base", "rcp"))
+        self.assertEqual({},schwab_scope.setup({"kind":"remain"}, "base", None))
+
+    def test_branch_matching(self):
+        import cad_accounts
+        with patch.object(cad_accounts, "schwab_sources", return_value=[]):
+            for name in ("Bank of America", "Tesla", "Schwab Street", "Charles Schwabish"):
+                self.assertIsNone(cad_accounts.account_set("Local Projects", name, "tpl"))
+            self.assertEqual([], cad_accounts.account_set("Local Projects", "Charles Schwab, Geneva", "tpl")["sheets"])
+
     def _api(self, projects):
         api = Api.__new__(Api)
         api.test_mode = True

@@ -22,6 +22,9 @@
     panelsWorkbook: "",
     templateFolder: "",
     includeTitleblock: true,
+    autoSetupBackgrounds: false,
+    cleanPower: false,
+    backgroundSelection: { titleblockId: "", floorPlanId: "", rcpId: "", sitePlanId: "" },
     excludedSources: new Set(),
     styleTouched: false,
     loading: false,
@@ -242,7 +245,11 @@
 
   function applyPreview(preview) {
     const previousStyle = state.preview && state.styleTouched ? state.style : "";
-    const previousSet = state.preview ? state.templateSetId : null;
+    const previousSet = state.preview?.projectRoot === preview.projectRoot ? state.templateSetId : null;
+    if (preview.accountSet) {
+      preview.templateSets = [preview.accountSet, ...preview.templateSets];
+      preview.recommendedTemplateSet = preview.accountSet.id;
+    }
     state.preview = preview;
     state.loading = false;
     state.templateFolder = preview.templateFolder || "";
@@ -252,12 +259,35 @@
     const setIds = (preview.templateSets || []).map((item) => item.id);
     state.templateSetId =
       previousSet !== null && setIds.includes(previousSet) ? previousSet : preview.recommendedTemplateSet || setIds[0] || "";
+    if (previousSet !== state.templateSetId || currentSet()?.preserve) resetSheetSelection();
+    const bg = preview.cadBackgrounds || {};
+    const rec = bg.recommended || {};
+    const discoveredZones = Array.isArray(bg.zones) && bg.zones.length >= 2
+      ? bg.zones.map((z) => ({ ...z, enabled: true }))
+      : [];
+    const hasAnyRec = Boolean(rec.titleblockId || rec.floorPlanId || rec.rcpId || rec.sitePlanId || discoveredZones.length);
+    state.autoSetupBackgrounds = Boolean(bg.available && hasAnyRec);
+    state.backgroundSelection = {
+      titleblockId: rec.titleblockId || "",
+      floorPlanId: rec.floorPlanId || "",
+      rcpId: rec.rcpId || "",
+      sitePlanId: rec.sitePlanId || "",
+      zones: discoveredZones,
+    };
     byId("startProjectSubtitle").textContent = [preview.projectId, preview.projectName].filter(Boolean).join("  ·  ");
     render();
   }
 
   function currentSet() {
     return (state.preview?.templateSets || []).find((item) => item.id === state.templateSetId) || null;
+  }
+
+  function resetSheetSelection() {
+    state.excludedSources = new Set((currentSet()?.optional || []).map(lower));
+    state.cleanPower = false;
+    state.fullBranch = false;
+    const refs = state.preview?.branchReferences || {};
+    state.branchOptions = {demo:false, roof:Boolean(refs["roof plan.png"]), desk:Boolean(refs["Greeter4.png"]), prototype:true};
   }
 
   function sheetTargetName(sheet, style) {
@@ -268,13 +298,18 @@
   function buildPlan() {
     const preview = state.preview;
     const electricalNames = new Set((preview.electricalEntries || []).map(lower));
+    if (state.cleanPower) {
+      const job = preview.branchPower;
+      const folder = state.fullBranch ? "Schwab working set" : job.folder;
+      return [{kind: "folder", label: folder, exists: electricalNames.has(lower(folder))}];
+    }
     const xrefNames = new Set((preview.xrefsEntries || []).map(lower));
     const items = [];
     state.folders.forEach((name) => {
       items.push({ kind: "folder", label: name, exists: electricalNames.has(lower(name)) });
     });
     (currentSet()?.sheets || []).forEach((sheet) => {
-      const label = sheetTargetName(sheet, state.style);
+      const label = currentSet()?.preserve ? sheet.fileName : sheetTargetName(sheet, state.style);
       items.push({
         kind: "sheet",
         label,
@@ -282,7 +317,7 @@
         exists: electricalNames.has(lower(label)),
       });
     });
-    if (state.includeTitleblock) {
+    if (!currentSet()?.preserve && state.includeTitleblock) {
       (preview.titleblocks || []).forEach((name) => {
         items.push({ kind: "titleblock", label: `Xrefs\\${name}`, sourceName: name, exists: xrefNames.has(lower(name)) });
       });
@@ -303,8 +338,69 @@
     const body = el("div", "spx-grid");
     const left = el("div", "spx-col");
     const right = el("div", "spx-col");
-    left.append(renderTarget(), renderNaming(), renderTemplateSet());
-    right.append(renderPlan(), renderSources());
+    left.append(renderTarget(), renderTemplateSet());
+    const account = currentSet();
+    if (account?.preserve) {
+      const guide = section(account.sourceLabel, "Copy editable DWGs intact. Generic CAD setup is off.");
+      if (account.folder) guide.append(el("div", "spx-path", account.folder));
+      else guide.append(el("p", "", "Add branch DWGs under CAD Template / Charles Schwab, reconnect to Novi, or select a generic set."));
+      const job = preview.branchPower;
+      if (job) {
+        const mode = el("select", "spx-select");
+        mode.setAttribute("aria-label", "Schwab setup workflow");
+        ["Copy source drawings intact", "Clean and plot E2.1 only", "Clean and plot a branch set"].forEach((name, index) => {
+          const option = el("option", "", name);
+          option.value = String(index);
+          mode.append(option);
+        });
+        mode.selectedIndex = state.fullBranch ? 2 : state.cleanPower ? 1 : 0;
+        mode.addEventListener("change", () => {
+          state.cleanPower = mode.selectedIndex > 0;
+          state.fullBranch = mode.selectedIndex === 2;
+          render();
+        });
+        guide.append(mode);
+      } else if (account.sourceLabel.startsWith("Novi")) {
+        guide.append(el("p", "", "For E2.1 cleanup, provide one matching X-…_BS.dwg and X-…_TB.dwg pair in the new project's Xrefs folder."));
+      }
+      if (state.cleanPower) {
+        guide.append(el("p", "", "Preserves Novi’s keyed notes, title bars and sample details. Review them against this branch’s scope. Existing-area shading is a draft on E-EXISTING-REVIEW when the architectural ceiling PDF and CAD layers agree. Verify scope before use."));
+      } else {
+        account.instructions.forEach((line) => guide.append(el("p", "", line)));
+        if (account.optional.length) guide.append(el("p", "", "Energy and coordination drawings are optional. Select them when in scope."));
+      }
+      left.append(guide);
+    } else {
+      left.append(renderNaming(), renderCadBackgrounds());
+    }
+    if (state.cleanPower) {
+      const job = preview.branchPower;
+      const count = 14 + ["demo", "roof", "desk"].filter(k => state.branchOptions[k]).length;
+      const summary = section(state.fullBranch ? count + "-sheet branch set" : "Standalone E2.1", "Existing project drawings stay untouched.");
+      if (state.fullBranch) {
+        const refs = preview.branchReferences || {};
+        summary.append(el("p", "", refs["Branch-RCP.dwg"] || "Missing coordinated ceiling plan"));
+        for (const [key, label, file] of [
+          ["demo", "E1.0 Demolition", "Branch-Demo.dwg"],
+          ["roof", "E2.4 Roof", "roof plan.png"],
+          ["desk", "E5.6 Dual greeter desk", "Greeter4.png"],
+          ["prototype", "Keep prototype elevation details on E2.3", null]
+        ]) {
+          const row = el("label", "spx-check");
+          const input = el("input");
+          input.type = "checkbox";
+          input.checked = state.branchOptions[key];
+          input.disabled = Boolean(file && !refs[file]);
+          input.addEventListener("change", () => {state.branchOptions[key] = input.checked; render();});
+          row.append(input, el("span", "", label + (input.disabled ? " · reference unavailable" : "")));
+          summary.append(row);
+        }
+      }
+      summary.append(el("p", "", job.base), el("p", "", job.titleblock),
+        el("p", "", state.fullBranch ? "Creates separate DWGs, Xrefs and a review PDF in Electrical / Schwab working set. One-line, schedules and energy reports remain pending." : "Creates a DWG, review PDF and local Xrefs in Electrical / " + job.folder + "."));
+      if (buildPlan()[0].exists) summary.append(el("p", "spx-warning", "This output folder already exists."));
+      right.append(summary);
+    } else right.append(renderPlan(), renderSources());
     body.append(left, right);
     setBody(body);
     updateFooter();
@@ -443,10 +539,282 @@
     });
     select.addEventListener("change", () => {
       state.templateSetId = select.value;
-      state.excludedSources.clear();
+      resetSheetSelection();
       render();
     });
     wrap.append(select);
+    return wrap;
+  }
+
+  async function openFloorPicker() {
+    const selection = state.backgroundSelection;
+    const id = selection.floorPlanId;
+    if (!id) return;
+    const dialog = el("dialog", "spx-dialog spx-picker");
+    dialog.setAttribute("aria-label", "Floor area");
+    const title = el("strong", "spx-title", "Choose floor area");
+    const help = el("div", "spx-note", "Reading visible model geometry in AutoCAD...");
+    const view = el("div", "spx-map");
+    const foot = el("div", "spx-controls");
+    const action = (label, fn, primary = false) => {
+      const button = el("button", primary ? "btn btn-primary" : "btn btn-secondary", label);
+      button.type = "button";
+      button.onclick = fn;
+      return button;
+    };
+    const close = () => dialog.close();
+    const commit = crop => {
+      if (selection === state.backgroundSelection && selection.floorPlanId === id) {
+        if (crop) selection.floorCrop = crop;
+        else delete selection.floorCrop;
+        render();
+      }
+      close();
+    };
+    foot.append(action("Automatic", () => commit(null)), action("Cancel", close));
+    dialog.append(title, help, view, foot);
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
+    try {
+      const data = await api().preview_floor_regions(state.preview.projectRoot, id);
+      if (!dialog.open) return;
+      if (data?.status !== "success") throw new Error(data?.message || "Preview unavailable.");
+      title.textContent = data.name;
+      help.textContent = "Select a numbered area or drag a new rectangle. Scroll to zoom. Blocks and curves use simplified outlines." +
+        (data.limited ? " Large drawing preview is partial." : "");
+      if (data.backgroundStyle) {
+        const style = data.backgroundStyle;
+        help.textContent += " Saved DWG uses green linework (ACI 3) and gray hatches (ACI 9). " +
+          style.frozen.length + " annotation layers frozen.";
+        help.title = style.frozen.join(", ");
+      }
+      const canvas = el("canvas");
+      const ctx = canvas.getContext("2d");
+      canvas.setAttribute("aria-label", "Floor drawing preview");
+      const list = el("div", "spx-areas");
+      view.append(canvas, list);
+      let box = selection.floorCrop?.digest === data.digest ? selection.floorCrop.box : null;
+      const choices = data.candidates;
+      if (!box) box = choices[0]?.box;
+      let start, origin, scale, width, height, focus;
+      const extent = { MinX: Infinity, MinY: Infinity, MaxX: -Infinity, MaxY: -Infinity };
+      function include(x, y) {
+        extent.MinX = Math.min(extent.MinX, x); extent.MaxX = Math.max(extent.MaxX, x);
+        extent.MinY = Math.min(extent.MinY, y); extent.MaxY = Math.max(extent.MaxY, y);
+      }
+      for (const [x,y,u,v] of data.lines) { include(x,y); include(u,v); }
+      for (const {box:b} of choices) { include(b.MinX,b.MinY); include(b.MaxX,b.MaxY); }
+      const use = action("Use area", () => commit({sourceId:id, digest:data.digest, box}), true);
+      const zoom = action("Fit selection", () => fit(box));
+      foot.prepend(action("Show all", () => fit(extent)), zoom);
+      foot.append(use);
+      const buttons = choices.map(({label,box:b}, i) => {
+        const button = action((i+1) + "  " + label, () => { box = b; fit(b); });
+        list.append(button);
+        return button;
+      });
+      function fit(b) {
+        focus = b;
+        width = canvas.clientWidth; height = canvas.clientHeight;
+        const ratio = window.devicePixelRatio || 1;
+        canvas.width = width * ratio; canvas.height = height * ratio;
+        ctx.setTransform(ratio,0,0,ratio,0,0);
+        scale = .88 * Math.min(width/Math.max(1,b.MaxX-b.MinX), height/Math.max(1,b.MaxY-b.MinY));
+        origin = [width/2 - (b.MinX+b.MaxX)*scale/2, height/2 + (b.MinY+b.MaxY)*scale/2];
+        draw();
+      }
+      const px = x => origin[0]+x*scale;
+      const py = y => origin[1]-y*scale;
+      function draw() {
+        ctx.clearRect(0,0,width,height);
+        ctx.beginPath();
+        for (const [x,y,u,v] of data.lines) { ctx.moveTo(px(x),py(y)); ctx.lineTo(px(u),py(v)); }
+        ctx.strokeStyle = "#516877"; ctx.lineWidth = .85; ctx.stroke();
+        function outline(b,active,i) {
+          const x=px(b.MinX), y=py(b.MaxY), w=(b.MaxX-b.MinX)*scale, h=(b.MaxY-b.MinY)*scale;
+          ctx.strokeStyle = active ? "#007b66" : "#6288ad";
+          ctx.lineWidth = active ? 2.5 : 1;
+          ctx.strokeRect(x,y,w,h);
+          if (active) { ctx.fillStyle = "#00857018"; ctx.fillRect(x,y,w,h); }
+          if (i >= 0) {
+            ctx.fillStyle = ctx.strokeStyle; ctx.fillRect(x,y,22,18);
+            ctx.fillStyle = "white"; ctx.font = "bold 12px sans-serif"; ctx.fillText(String(i+1),x+4,y+13);
+          }
+        }
+        choices.forEach(({box:b},i) => {
+          buttons[i].setAttribute("aria-pressed", String(b===box));
+          if (b!==box) outline(b,false,i);
+        });
+        if (box) outline(box,true,choices.findIndex(c=>c.box===box));
+        zoom.disabled = use.disabled = !box || Math.min(box.MaxX-box.MinX,box.MaxY-box.MinY)<1;
+      }
+      const point = e => {
+        const r=canvas.getBoundingClientRect();
+        return [(e.clientX-r.left-origin[0])/scale,(origin[1]-e.clientY+r.top)/scale];
+      };
+      canvas.onwheel = e => {
+        e.preventDefault();
+        const [x,y]=point(e), dx=px(x), dy=py(y);
+        scale = Math.max(1e-9, Math.min(1e4,scale*(e.deltaY<0?1.25:.8)));
+        origin = [dx-x*scale,dy+y*scale]; draw();
+      };
+      canvas.onpointerdown = e => {
+        if (e.button!==0) return;
+        start=point(e); canvas.setPointerCapture(e.pointerId);
+      };
+      canvas.onpointermove = e => {
+        if (!start) return;
+        const [x,y]=point(e), [a,b]=start;
+        if (Math.abs(x-a)*scale<4 || Math.abs(y-b)*scale<4) return;
+        box={MinX:Math.min(a,x),MinY:Math.min(b,y),MaxX:Math.max(a,x),MaxY:Math.max(b,y)};
+        draw();
+      };
+      canvas.onpointerup = e => {
+        if (!start) return;
+        const [x,y]=point(e);
+        if (Math.hypot(x-start[0],y-start[1])*scale<5) {
+          const area = b => (b.MaxX-b.MinX)*(b.MaxY-b.MinY);
+          const hit = choices.filter(({box:b}) => x>=b.MinX && x<=b.MaxX && y>=b.MinY && y<=b.MaxY)
+            .sort((a,b) => area(a.box)-area(b.box))[0];
+          if (hit) box=hit.box;
+        }
+        start=null; draw();
+      };
+      canvas.onpointercancel = () => { start=null; };
+      fit(extent);
+      const resize = new ResizeObserver(() => fit(focus));
+      resize.observe(canvas);
+      dialog.addEventListener("close", () => resize.disconnect(), {once:true});
+    } catch (error) {
+      help.textContent = error.message || "Could not preview this drawing.";
+    }
+  }
+
+  function renderCadBackgrounds() {
+    const bg = state.preview?.cadBackgrounds || {};
+    const candidates = Array.isArray(bg.candidates) ? bg.candidates : [];
+    const wrap = section(
+      "Autonomous CAD background setup",
+      "Attaches Arch Xrefs, creates matched viewports, and aligns sheet titles & view title bars."
+    );
+
+    if (!bg.hasCoreConsole) {
+      wrap.append(el("div", "spx-note", "AutoCAD Core Console (accoreconsole.exe) was not found. Configure AutoCAD path in Settings to enable autonomous setup."));
+      return wrap;
+    }
+
+    if (!candidates.length) {
+      wrap.append(el("div", "spx-note", "No architectural DWGs found. Choose Auto to use a prior border, architectural PDF or selected size."));
+    }
+
+    const toggleRow = el("label", "spx-check");
+    const toggle = el("input");
+    toggle.type = "checkbox";
+    toggle.checked = state.autoSetupBackgrounds;
+    toggle.addEventListener("change", () => {
+      state.autoSetupBackgrounds = toggle.checked;
+      render();
+    });
+    toggleRow.append(toggle, el("span", "", `Configure backgrounds from Arch/ (${candidates.length} DWG${candidates.length === 1 ? "" : "s"} found)`));
+    wrap.append(toggleRow);
+
+    if (!state.autoSetupBackgrounds) {
+      return wrap;
+    }
+
+    const grid = el("div", "spx-bg-grid");
+    const fields = [
+      { key: "titleblockId", label: "Architect Titleblock → Xrefs\\x-TB.dwg", emptyLabel: "(Keep template / existing x-TB.dwg)" },
+      { key: "floorPlanId", label: "Floor Plan → E-1 Power & E-3 HVAC", emptyLabel: "(None)" },
+      { key: "rcpId", label: "Reflected Ceiling Plan → E-2 Lighting", emptyLabel: "(Fallback to Floor Plan / None)" },
+      { key: "sitePlanId", label: "Site Plan (optional)", emptyLabel: "(None)" },
+    ];
+
+    fields.forEach(({ key, label, emptyLabel }) => {
+      const row = el("div", "spx-bg-row");
+      row.append(el("label", "spx-source-label", label));
+      const sel = el("select", "spx-select");
+      sel.setAttribute("aria-label", label);
+      const emptyOpt = el("option", "", emptyLabel);
+      emptyOpt.value = "";
+      sel.append(emptyOpt);
+      if (key === "titleblockId") {
+        const auto = el("option", "", "Auto - current DWG, prior architect titleblock, then temporary border");
+        auto.value = "auto";
+        auto.selected = state.backgroundSelection[key] === "auto";
+        sel.append(auto);
+      }
+      candidates.forEach((cand) => {
+        const opt = el("option", "", cand.label);
+        opt.value = cand.id;
+        opt.selected = state.backgroundSelection[key] === cand.id;
+        sel.append(opt);
+      });
+      sel.addEventListener("change", () => {
+        state.backgroundSelection[key] = sel.value;
+        if (key === "floorPlanId" || key === "rcpId") {
+          const active = (state.backgroundSelection.zones || []).filter(z => z.enabled !== false);
+          if (active.length === 1) active[0][key] = sel.value;
+        }
+        if (key === "floorPlanId") {
+          delete state.backgroundSelection.floorCrop;
+          render();
+        }
+      });
+      row.append(sel);
+      if (key === "floorPlanId" && state.backgroundSelection.floorPlanId) {
+        const button = el("button", "btn btn-secondary", state.backgroundSelection.floorCrop ?
+          "Edit selected floor area" : "Preview or select floor area");
+        button.type = "button";
+        button.onclick = openFloorPicker;
+        row.append(button);
+      }
+      grid.append(row);
+    });
+
+    const sizeRow = el("label", "spx-bg-row");
+    sizeRow.append(el("span", "spx-source-label", "Architect titleblock size"));
+    const size = el("select", "spx-select");
+    for (const value of ["", "22x34", "24x36", "30x42", "36x48"]) {
+      const opt = el("option", "", value ? value.replace("x", " × ") : "Detect from border");
+      opt.value = value;
+      opt.selected = state.backgroundSelection.titleblockSize === value;
+      size.append(opt);
+    }
+    size.addEventListener("change", () => { state.backgroundSelection.titleblockSize = size.value; });
+    sizeRow.append(size);
+    grid.append(sizeRow);
+    wrap.append(grid);
+
+    const allZones = Array.isArray(state.backgroundSelection.zones) ? state.backgroundSelection.zones : [];
+    if (allZones.length >= 2) {
+      const zoneBox = el("div", "spx-zone-list");
+      zoneBox.append(el("div", "spx-source-label", `Detected floors / buildings (${allZones.length}) — creates per-level Power/Lighting sheets:`));
+      allZones.forEach((zone) => {
+        const zRow = el("label", "spx-check");
+        const zChk = el("input");
+        zChk.type = "checkbox";
+        zChk.checked = zone.enabled !== false;
+        zChk.addEventListener("change", () => {
+          zone.enabled = zChk.checked;
+          const active = allZones.filter(z => z.enabled !== false);
+          if (active.length) {
+            const selection = state.backgroundSelection;
+            if (selection.floorPlanId !== active[0].floorPlanId) delete selection.floorCrop;
+            selection.floorPlanId = active[0].floorPlanId;
+            selection.rcpId = active[0].rcpId || "";
+          }
+          render();
+        });
+        const summary = [zone.floorPlanLabel ? `Plan: ${zone.floorPlanLabel.split("\\").pop()}` : "", zone.rcpLabel ? `RCP: ${zone.rcpLabel.split("\\").pop()}` : ""].filter(Boolean).join(" · ");
+        zRow.append(zChk, el("span", "", `${zone.label} — ${summary}`));
+        zoneBox.append(zRow);
+      });
+      wrap.append(zoneBox);
+    }
+
+    wrap.append(el("div", "spx-note", "Auto reuses a completed same-architect titleblock and updates project fields when the current DWGs lack a border. Review reused graphics before issue. Temporary borders are the last resort."));
     return wrap;
   }
 
@@ -555,7 +923,7 @@
           : "No x-TB.dwg titleblock in the template folder"
       )
     );
-    wrap.append(tbRow);
+    if (!currentSet()?.preserve) wrap.append(tbRow);
 
     const xlsRow = el("div", "spx-source");
     xlsRow.append(el("div", "spx-source-label", "Panels workbook"));
@@ -610,7 +978,8 @@
       `${toWrite.length} item${toWrite.length === 1 ? "" : "s"} to create` +
       (skipped ? ` · ${skipped} already there` : "") +
       ` · into ${state.preview.electricalFolder}`;
-    byId("startProjectRunBtn").disabled = state.loading || toWrite.length === 0;
+    byId("startProjectRunBtn").disabled = state.loading || toWrite.length === 0 ||
+      (currentSet()?.preserve && !currentSet().sheets.length);
   }
 
   // ------------------------------------------------------------ run
@@ -618,16 +987,25 @@
   async function runSetup() {
     const preview = state.preview;
     if (!preview || state.loading) return;
+    const account = currentSet()?.preserve ? currentSet() : null;
     const request = {
       projectRoot: preview.projectRoot,
       projectId: preview.projectId,
-      style: state.style,
+      projectName: preview.projectName,
+      style: account ? "E0.0" : state.style,
+      accountSource: account?.folder,
+      fullBranch: Boolean(state.fullBranch),
+      branchOptions: state.branchOptions,
+      branchPower: state.cleanPower ? preview.branchPower : null,
+      accountFiles: account?.sheets.map((sheet) => sheet.fileName),
       templateSetId: state.templateSetId,
       templateFolder: state.templateFolder,
       panelsWorkbook: state.panelsWorkbook,
       folders: state.folders,
-      includeTitleblock: state.includeTitleblock,
+      includeTitleblock: !account && state.includeTitleblock,
       excludedSources: [...state.excludedSources],
+      autoSetupBackgrounds: !account && state.autoSetupBackgrounds,
+      backgroundSelection: !account && state.autoSetupBackgrounds ? { ...state.backgroundSelection } : null,
     };
     const defaultFolder = preview.templateFolder === state.templateFolder;
     await savePrefs({
@@ -692,6 +1070,8 @@
     state.templateSetId = "";
     state.excludedSources = new Set();
     state.includeTitleblock = true;
+    state.autoSetupBackgrounds = false;
+    state.backgroundSelection = { titleblockId: "", floorPlanId: "", rcpId: "", sitePlanId: "" };
     state.templateFolder = getPrefs().templateFolder || "";
     const dialog = ensureDialog();
     byId("startProjectSubtitle").textContent = String(context?.projectName || "").trim();

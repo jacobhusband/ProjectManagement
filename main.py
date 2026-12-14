@@ -23719,6 +23719,17 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             'includeTitleblock': options.get('includeTitleblock', True) is not False,
         }
 
+    def preview_floor_regions(self, project_root, source_id):
+        import project_setup_cad
+        try:
+            paths = self._project_setup_paths(project_root)
+            return project_setup_cad.preview_floor_regions(
+                project_root, paths['archFolder'], paths['xrefsFolder'], source_id,
+                self.get_user_settings().get('autocadPath', ''))
+        except Exception as exc:
+            logging.warning("Floor preview failed", exc_info=True)
+            return {'status': 'error', 'message': str(exc)}
+
     def preview_project_setup(self, project_root_path=None, launch_context=None, options=None, activity_id=None):
         """Looks at the project and templates and proposes a naming style and copy plan.
 
@@ -23769,7 +23780,9 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 project_name = re.sub(r'^\d{5,7}(?:\.\d+)?\s+', '', folder_name).strip() or folder_name
 
             prefs = self._project_setup_options(options)
-            if not os.path.isdir(prefs['templateFolder']):
+            import cad_accounts
+            account = cad_accounts.account_set(project_root, project_name, prefs['templateFolder'])
+            if not os.path.isdir(prefs['templateFolder']) and not (account and account['sheets']):
                 return {
                     'status': 'error',
                     'code': 'template_folder_missing',
@@ -23782,7 +23795,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             paths = self._project_setup_paths(project_root)
             notify("Reading the CAD Template folder...")
             template_sets = project_setup.discover_template_sets(prefs['templateFolder'])
-            if not template_sets:
+            if not template_sets and not (account and account['sheets']):
                 return {
                     'status': 'error',
                     'code': 'no_template_sheets',
@@ -23823,8 +23836,10 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 'localStyle': local['style'],
             }
 
-            api_key = self._resolve_panel_schedule_api_key() if options.get('useAi', True) is not False else ''
-            if options.get('useAi', True) is False:
+            api_key = self._resolve_panel_schedule_api_key() if not account and options.get('useAi', True) is not False else ''
+            if account:
+                decision['fallbackReason'] = 'Branch drawings retain their filenames. Local naming applies to generic sets.'
+            elif options.get('useAi', True) is False:
                 decision['fallbackReason'] = 'AI naming check is off — used local naming rules.'
             elif self.test_mode:
                 decision['fallbackReason'] = 'Test mode — used local naming rules.'
@@ -23852,6 +23867,24 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 if paths['electricalExists'] else []
             )
             titleblocks = project_setup.find_titleblock_sources(prefs['templateFolder'])
+            cad_backgrounds = None
+            try:
+                import project_setup_cad
+                bg_info = project_setup_cad.discover_arch_backgrounds(
+                    paths.get('archFolder', ''),
+                    paths.get('xrefsFolder', ''),
+                    self.get_user_settings().get('autocadPath', ''),
+                    projects=projects, project_id=project_id,
+                    project_root=project_root,
+                )
+                cad_backgrounds = {k: v for k, v in bg_info.items() if k != 'sourceMap'}
+            except Exception:
+                logging.warning("CAD background discovery skipped", exc_info=True)
+            branch_refs = {}
+            branch = cad_accounts.power_inputs(account, paths['xrefsFolder'], project_id)
+            if branch:
+                import schwab_set
+                branch_refs = schwab_set.references(paths['xrefsFolder'], branch["base"])
             return {
                 'status': 'success',
                 'projectRoot': project_root,
@@ -23866,10 +23899,14 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 'panelsWorkbookExists': bool(prefs['panelsWorkbook']) and os.path.isfile(prefs['panelsWorkbook']),
                 'folders': prefs['folders'],
                 'titleblocks': [os.path.basename(path) for path in titleblocks],
+                'cadBackgrounds': cad_backgrounds,
                 'templateSets': [
                     {'id': item['id'], 'label': item['label'], 'sheets': item['sheets']}
                     for item in template_sets
                 ],
+                'accountSet': account,
+                'branchReferences': branch_refs,
+                'branchPower': branch,
                 'recommendedTemplateSet': recommended_set,
                 'styles': list(project_setup.STYLES),
                 'decision': decision,
@@ -23910,12 +23947,33 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             template_sets = project_setup.discover_template_sets(prefs['templateFolder'])
             set_id = str(request.get('templateSetId') or '')
             template_set = next((item for item in template_sets if item['id'] == set_id), None)
+            if set_id.startswith('@account/'):
+                import cad_accounts
+                template_set = cad_accounts.account_set(
+                    project_root, request.get('projectName'), prefs['templateFolder'])
+                cad_accounts.validate_selection(template_set, request)
+                if set_id != template_set['id']:
+                    raise ValueError("Unknown CAD account.")
             if template_set is None:
                 return {'status': 'error', 'message': 'The chosen template set is no longer in the CAD Template folder.'}
 
             paths = self._project_setup_paths(project_root)
             project_id = str(request.get('projectId') or '').strip() or project_setup.project_id_from(
                 os.path.basename(project_root))
+            if request.get('branchPower') is not None:
+                if not template_set.get('preserve'):
+                    raise ValueError("Branch cleanup requires the Charles Schwab profile.")
+                folder_number = project_setup.project_id_from(os.path.basename(project_root))
+                if folder_number and folder_number != project_id:
+                    raise ValueError("The selected branch and project ID differ.")
+                import schwab_set
+                build_branch = schwab_set.build if request.get("fullBranch") else cad_accounts.clean_power
+                return build_branch(
+                    template_set, paths, project_id, request['branchPower'],
+                    self.get_user_settings().get('autocadPath', ''),
+                    lambda msg: self._notify_tool_status('toolStartProject', msg, activity_id=activity_id),
+                    **({'options': request.get('branchOptions')} if request.get('fullBranch') else {}))
+            bg_selection = request.get('backgroundSelection') or {}
             items = project_setup.build_plan(
                 template_set=template_set,
                 style=style,
@@ -23923,11 +23981,12 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 xrefs_folder=paths['xrefsFolder'],
                 titleblock_sources=(
                     project_setup.find_titleblock_sources(prefs['templateFolder'])
-                    if prefs['includeTitleblock'] else []
+                    if prefs['includeTitleblock'] and not template_set.get('preserve') else []
                 ),
                 panels_workbook=prefs['panelsWorkbook'],
                 project_id=project_id,
                 folders=prefs['folders'],
+                zones=bg_selection.get('zones') if request.get('autoSetupBackgrounds') else None,
             )
             excluded = {
                 os.path.normcase(str(value or '').strip())
@@ -23943,17 +24002,64 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             self._notify_tool_status(
                 'toolStartProject', 'Creating folders and copying templates...', activity_id=activity_id)
             summary = project_setup.execute_plan(items)
-            failed = summary['failed']
+            failed = list(summary['failed'])
+            bg_summary = None
+
+            if request.get('autoSetupBackgrounds'):
+                import project_setup_cad
+                try:
+                    bg_summary = project_setup_cad.apply_backgrounds(
+                        copied_sheets=summary['copied'],
+                        electrical_folder=paths['electricalFolder'],
+                        xrefs_folder=paths['xrefsFolder'],
+                        template_folder=prefs['templateFolder'],
+                        arch_folder=paths.get('archFolder', ''),
+                        style=style,
+                        selection=request.get('backgroundSelection') or {},
+                        autocad_path=self.get_user_settings().get('autocadPath', ''),
+                        projects=self.get_tasks(),
+                        project_id=project_id,
+                        project_name=str(request.get("projectName") or "").strip(),
+                        project_root=project_root,
+                        notify=lambda msg: self._notify_tool_status(
+                            'toolStartProject', msg, activity_id=activity_id),
+                    )
+                    if bg_summary.get('failed'):
+                        failed.extend(bg_summary['failed'])
+                except Exception as bg_exc:
+                    logging.exception("Autonomous CAD background setup failed")
+                    failed.append({'target': 'CAD Background Setup', 'reason': str(bg_exc)})
+
+            bg_note = (' Branch DWGs retain prior design and Xref paths. Update site content before plotting.'
+                       if template_set.get('preserve') else '')
+            if bg_summary:
+                cfg_count = len(bg_summary.get('sheetsConfigured') or [])
+                xref_count = len(bg_summary.get('xrefsPrepared') or [])
+                bg_note = f" Configured {cfg_count} sheet(s) and {xref_count} Arch Xref(s)"
+                if bg_summary.get('titleblockPrepared'):
+                    tb = bg_summary.get('titleblock') or {}
+                    kind = "temporary border" if tb.get('temporary') else "architect titleblock"
+                    bg_note += f" with {tb.get('size', '')} {kind} from {tb.get('source', '')}"
+                    if pdf := tb.get('pdfEvidence'):
+                        bg_note += f" (size matched to {pdf['fileName']}, page {pdf['page']})"
+                bg_note += "."
+                if bg_summary.get('warnings'):
+                    bg_note += " " + " ".join(bg_summary['warnings'])
+
             return {
                 'status': 'success' if not failed else 'partial',
                 'projectRoot': project_root,
                 'electricalFolder': paths['electricalFolder'],
                 **summary,
+                'failed': failed,
+                'cadBackgrounds': bg_summary,
                 'message': (
                     f"Created {len(summary['created'])} folder(s), copied {len(summary['copied'])} file(s)"
                     + (f", skipped {len(summary['skipped'])} existing" if summary['skipped'] else '')
                     + (f", {len(failed)} failed" if failed else '')
                     + '.'
+                    + bg_note
+                    + (f" {failed[0].get('reason', '')}" if failed else '')
                 ),
             }
         except Exception as exc:
