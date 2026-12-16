@@ -164,6 +164,7 @@ class TimesheetExcelExportTests(unittest.TestCase):
             "weekDisplay": "Week of 03/09/26",
             "userName": "Tester",
             "filePath": str(output_path),
+            "autoPdfExpenseReport": False,
             "entries": entries or [],
             "totals": dict(DAY_TOTALS, mileage=0),
             "expenses": {
@@ -618,6 +619,18 @@ class TimesheetExcelExportTests(unittest.TestCase):
         self.assertLessEqual(max(result["width"], result["height"]), 90)
         self.assertEqual(str(image_path), result["path"])
 
+    def test_expense_image_full_resolution_preview_is_uncached_full_size_jpeg(self):
+        with tempfile.TemporaryDirectory(prefix="timesheet-image-preview-full-") as temp_dir:
+            image_path = Path(temp_dir) / "IMG_0001.JPG"
+            _write_image(image_path, (3024, 4032), image_format="JPEG")
+            result = self.api.get_expense_image_preview(str(image_path), max_size=6000)
+            cache = getattr(self.api, "_image_preview_cache", None) or {}
+
+        self.assertEqual("success", result["status"])
+        self.assertTrue(result["dataUrl"].startswith("data:image/jpeg;base64,"))
+        self.assertEqual((3024, 4032), (result["width"], result["height"]))
+        self.assertFalse(any(key[-1] == 6000 for key in cache))
+
     def test_expense_image_preview_resolves_moved_attachment_path(self):
         with tempfile.TemporaryDirectory(prefix="timesheet-image-preview-moved-") as temp_dir:
             temp_dir = Path(temp_dir)
@@ -763,6 +776,222 @@ class TimesheetExcelExportTests(unittest.TestCase):
         self.assertEqual(8, worksheet["R5"].value)
         self.assertEqual(4, worksheet["R6"].value)
         self.assertEqual("=SUM(R5:R25)", worksheet["R26"].value)
+
+    def test_build_expense_pdf_filename_and_exportable_expense_detection(self):
+        self.assertEqual(
+            "JH-TS-1130-12042026 Expenses.pdf",
+            main_module.build_expense_pdf_filename("JH-TS-1130-12042026.xlsx"),
+        )
+        self.assertEqual(
+            "JH-TS-1130-12042026 Expenses.pdf",
+            main_module.build_expense_pdf_filename(r"C:\Timesheets\JH-TS-1130-12042026.xlsx"),
+        )
+        self.assertFalse(main_module._has_exportable_expenses([]))
+        self.assertFalse(
+            main_module._has_exportable_expenses([
+                {
+                    "projectName": "Empty",
+                    "entries": [{"date": "2026-12-07", "description": "", "mileage": 0, "expense": 0}],
+                    "images": [],
+                }
+            ])
+        )
+        self.assertTrue(
+            main_module._has_exportable_expenses([
+                {"projectName": "Mileage Only", "entries": [{"mileage": 15, "expense": 0}], "images": []}
+            ])
+        )
+        self.assertTrue(
+            main_module._has_exportable_expenses([
+                {"projectName": "Receipt Only", "entries": [], "images": [{"path": "C:/receipt.jpg"}]}
+            ])
+        )
+
+    def test_export_uses_configured_dirs_and_separate_expense_folder(self):
+        with tempfile.TemporaryDirectory(prefix="timesheet-dirs-") as temp_dir:
+            ts_dir = Path(temp_dir) / "Timesheets"
+            exp_dir = Path(temp_dir) / "Expenses"
+            ts_dir.mkdir()
+            exp_dir.mkdir()
+
+            captured = {}
+
+            def fake_pdf_export(workbook_path, pdf_output_path, pdf_receipt_paths=None, image_paths=None):
+                captured["workbook_path"] = workbook_path
+                captured["pdf_output_path"] = pdf_output_path
+                captured["pdf_receipt_paths"] = list(pdf_receipt_paths or [])
+                Path(pdf_output_path).write_bytes(b"%PDF-1.4 fake")
+                return {"status": "success", "path": pdf_output_path, "appendedPdfReceipts": 0}
+
+            payload = {
+                "weekKey": "2026-12-07",
+                "weekDisplay": "Week of 12/07/26",
+                "userName": "Jacob Husband",
+                "timesheetExportDir": str(ts_dir),
+                "expenseReportExportDir": str(exp_dir),
+                "expenseReportUseSeparateDir": True,
+                "autoPdfExpenseReport": True,
+                "entries": [_make_timesheet_entry("261715", "La Jolla", "10", hours={"mon": 8})],
+                "totals": dict(DAY_TOTALS, mon=8),
+                "expenses": {
+                    "projects": [_make_project("La Jolla", "261715", 1)],
+                    "mileageRate": 0.725,
+                },
+            }
+
+            with patch.object(self.api, "_export_expense_sheet_pdf", side_effect=fake_pdf_export), \
+                 patch.object(main_module.os, "startfile", create=True) as mock_startfile:
+                result = self.api.export_timesheet_excel(payload)
+
+            expected_xlsx = ts_dir / "JH-TS-1207-12112026.xlsx"
+            expected_pdf = exp_dir / "JH-TS-1207-12112026 Expenses.pdf"
+            self.assertEqual("success", result["status"])
+            self.assertEqual("success", result["expensePdfStatus"])
+            self.assertEqual(str(expected_xlsx), result["path"])
+            self.assertEqual(str(expected_pdf), result["expensePdfPath"])
+            self.assertTrue(expected_xlsx.exists())
+            self.assertTrue(expected_pdf.exists())
+            self.assertEqual(str(expected_xlsx), captured["workbook_path"])
+            self.assertEqual(str(expected_pdf), captured["pdf_output_path"])
+            if sys.platform == "win32":
+                started = [call.args[0] for call in mock_startfile.call_args_list]
+                self.assertEqual([str(expected_xlsx), str(expected_pdf)], started)
+
+    def test_export_skips_expense_pdf_when_week_has_no_expenses(self):
+        with tempfile.TemporaryDirectory(prefix="timesheet-noexp-") as temp_dir:
+            ts_dir = Path(temp_dir) / "Timesheets"
+            ts_dir.mkdir()
+            payload = {
+                "weekKey": "2026-12-07",
+                "weekDisplay": "Week of 12/07/26",
+                "userName": "Jacob Husband",
+                "timesheetExportDir": str(ts_dir),
+                "autoPdfExpenseReport": True,
+                "entries": [_make_timesheet_entry("261715", "La Jolla", "10", hours={"mon": 8})],
+                "totals": dict(DAY_TOTALS, mon=8),
+                "expenses": {"projects": [], "mileageRate": 0.725},
+            }
+            with patch.object(self.api, "_export_expense_sheet_pdf") as mock_pdf, \
+                 patch.object(main_module.os, "startfile", create=True):
+                result = self.api.export_timesheet_excel(payload)
+
+            self.assertEqual("success", result["status"])
+            self.assertFalse(result["hasExpenses"])
+            self.assertNotIn("expensePdfStatus", result)
+            mock_pdf.assert_not_called()
+
+    def test_export_defaults_and_settings_sanitization(self):
+        with tempfile.TemporaryDirectory(prefix="timesheet-defaults-") as temp_dir:
+            ts_dir = Path(temp_dir) / "Timesheets"
+            ts_dir.mkdir()
+            missing_dir = Path(temp_dir) / "DoesNotExist"
+
+            defaults = self.api.get_timesheet_export_defaults({
+                "userName": "Jacob Husband",
+                "weekKey": "2026-12-07",
+                "timesheetExportDir": str(ts_dir),
+                "expenseReportExportDir": str(missing_dir),
+                "expenseReportUseSeparateDir": True,
+            })
+            self.assertEqual("success", defaults["status"])
+            self.assertEqual("JH-TS-1207-12112026.xlsx", defaults["timesheetFilename"])
+            self.assertEqual("JH-TS-1207-12112026 Expenses.pdf", defaults["expensePdfFilename"])
+            self.assertTrue(defaults["timesheetDirExists"])
+            self.assertFalse(defaults["expenseDirExists"])
+
+        sanitized, _ = main_module._sanitize_user_settings_payload({
+            "timesheetExportDir": "  C:\\Timesheets  ",
+            "expenseReportExportDir": "  C:\\Expenses  ",
+            "expenseReportUseSeparateDir": True,
+            "timesheetExportPathsConfigured": True,
+        })
+        self.assertEqual("C:\\Timesheets", sanitized["timesheetExportDir"])
+        self.assertEqual("C:\\Expenses", sanitized["expenseReportExportDir"])
+        self.assertTrue(sanitized["expenseReportUseSeparateDir"])
+        self.assertTrue(sanitized["timesheetExportPathsConfigured"])
+        self.assertTrue(sanitized["autoPdfExpenseReport"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Excel COM PDF export requires Windows")
+    def test_real_excel_com_expense_pdf_export_with_image_and_pdf_receipt(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory(prefix="timesheet-e2e-pdf-") as temp_dir:
+            root = Path(temp_dir)
+            ts_dir = root / "Timesheets"
+            exp_dir = root / "Expenses"
+            ts_dir.mkdir()
+            exp_dir.mkdir()
+
+            img_receipt = root / "lunch_receipt.jpg"
+            _write_image(img_receipt, (400, 300), image_format="JPEG", color=(40, 120, 200))
+
+            tall_receipt = root / "tall.png"
+            _write_image(tall_receipt, (300, 1800), image_format="PNG", color=(200, 120, 40))
+            pdf_receipt = root / "uber_receipt.pdf"
+            receipt_doc = pymupdf.open()
+            page = receipt_doc.new_page(width=612, height=792)
+            page.insert_text((72, 100), "Uber Trip Receipt Total $46.75", fontsize=16)
+            receipt_doc.save(str(pdf_receipt))
+            receipt_doc.close()
+
+            payload = {
+                "weekKey": "2026-12-07",
+                "weekDisplay": "Week of 12/07/26",
+                "userName": "Jacob Husband",
+                "timesheetExportDir": str(ts_dir),
+                "expenseReportExportDir": str(exp_dir),
+                "expenseReportUseSeparateDir": True,
+                "autoPdfExpenseReport": True,
+                "entries": [_make_timesheet_entry("261715", "Charles Schwab - La Jolla", "10", hours={"mon": 8})],
+                "totals": dict(DAY_TOTALS, mon=8),
+                "expenses": {
+                    "projects": [
+                        {
+                            "projectName": "Charles Schwab - La Jolla",
+                            "projectId": "261715",
+                            "entries": [
+                                {"date": "2026-12-07", "description": "Site survey mileage", "mileage": 42, "expense": 0},
+                                {"date": "2026-12-07", "description": "Lunch at Taco Stand", "mileage": 0, "expense": 74.16},
+                            ],
+                            "images": [
+                                {"path": str(img_receipt)},
+                                {"path": str(tall_receipt)},
+                                {"path": str(pdf_receipt)},
+                            ],
+                        }
+                    ],
+                    "mileageRate": 0.725,
+                },
+            }
+
+            with patch.object(main_module.os, "startfile", create=True):
+                result = self.api.export_timesheet_excel(payload)
+
+            self.assertEqual("success", result["status"])
+            self.assertEqual("success", result.get("expensePdfStatus"), result.get("expensePdfError"))
+            self.assertEqual(1, result.get("appendedPdfReceipts"))
+
+            pdf_path = Path(result["expensePdfPath"])
+            self.assertEqual(exp_dir / "JH-TS-1207-12112026 Expenses.pdf", pdf_path)
+            self.assertTrue(pdf_path.exists())
+
+            with pymupdf.open(str(pdf_path)) as doc:
+                self.assertEqual(len(doc), 4)
+                for index, ratio in [(1, 4 / 3), (2, 1 / 6)]:
+                    page = doc[index]
+                    images = page.get_image_info()
+                    self.assertEqual(len(images), 1)
+                    bounds = pymupdf.Rect(images[0]["bbox"])
+                    self.assertTrue(page.rect.contains(bounds))
+                    self.assertAlmostEqual(bounds.width / bounds.height, ratio, places=4)
+                page1_text = doc[0].get_text("text")
+                self.assertIn("MONTHLY PROJECT EXPENSE SHEET", page1_text)
+                self.assertIn("Jacob Husband", page1_text)
+                self.assertIn("$30.45", page1_text)
+                self.assertIn("$74.16", page1_text)
+                self.assertIn("$104.61", page1_text)
+                last_page_text = doc[-1].get_text("text")
+                self.assertIn("Uber Trip Receipt Total $46.75", last_page_text)
 
 
 if __name__ == "__main__":

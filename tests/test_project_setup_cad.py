@@ -917,3 +917,222 @@ def test_single_second_floor_excludes_first_floor_rcp(tmp_path):
     assert not result["zones"]
     assert result["recommended"]["floorPlanId"].endswith("Level_2_Floor Plan.dwg")
     assert not result["recommended"]["rcpId"]
+
+def test_plan_dependency_same_delivery_recursive_and_cycle(tmp_path):
+    arch = tmp_path / "Arch"
+    for folder in ("Current", "Old"):
+        (arch / folder).mkdir(parents=True)
+    for name in ("Plan.dwg", "XPlan.dwg", "Demo.dwg"):
+        (arch / "Current" / name).write_bytes(b"current")
+    (arch / "Old" / "XPlan.dwg").write_bytes(b"old")
+    (arch / "Old" / "Missing.dwg").write_bytes(b"old")
+    sources = project_setup_cad._scan_dwg_sources(arch, tmp_path / "Xrefs")
+    plan = next(x for x in sources if x["fileName"] == "Plan.dwg")
+    local = project_setup_cad._materialize_source(plan, tmp_path / "stage")
+    calls = []
+
+    def inspect(paths):
+        calls.append(paths)
+        return [{"file": p, "planLinks": ["Demo", "Plan.dwg", "XPlan.dwg"]} for p in paths]
+
+    link = r"D:\obsolete\XPLAN.dwg"
+    result = project_setup_cad._plan_dependencies(plan, sources, [link, "Missing.dwg"], local, inspect)
+    assert list(result) == [link]
+    staged = Path(result[link])
+    assert staged.read_bytes() == b"current"
+    assert (staged.parent / "Demo.dwg").read_bytes() == b"current"
+    assert not (staged.parent / "Plan.dwg").exists()
+    assert len(calls) == 2
+
+
+def test_plan_dependency_zip_folder_and_ambiguity(tmp_path):
+    arch = tmp_path / "Arch"
+    arch.mkdir()
+    with zipfile.ZipFile(arch / "current.zip", "w") as z:
+        for name in ("Plan.dwg", "Refs/Base.dwg", "Archive/Base.dwg"):
+            z.writestr("Current/" + name, name)
+    sources = project_setup_cad._scan_dwg_sources(arch, tmp_path / "Xrefs")
+    plan = next(x for x in sources if x["fileName"] == "Plan.dwg")
+    local = project_setup_cad._materialize_source(plan, tmp_path / "stage")
+    link = r".\Refs\BASE.dwg"
+    resolve = project_setup_cad._plan_dependencies
+    result = resolve(plan, sources, [link, "Base.dwg"], local)
+    assert list(result) == [link]
+    assert Path(result[link]).read_text() == "Refs/Base.dwg"
+    duplicate = next(x for x in sources if "Refs/" in x["entryName"])
+    assert not resolve(plan, sources + [duplicate], [link], local)
+
+
+@pytest.mark.parametrize("raw", [r"..\outside.dwg", r"C:\old\Base.dwg", r"\\server\CAD\base.dwg",
+                                 r"sub\..\base.dwg", "NUL.dwg", "evil:stream.dwg"])
+def test_external_reference_rejects_unsafe_path(raw):
+    assert project_setup_cad._relative_plan_path(raw) is None
+
+
+def test_external_reference_preserves_tree_and_existing_files(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    child = stage / "Base.dwg"
+    child.write_bytes(b"test")
+    files = project_setup_cad._external_plan_files({r".\Refs\Base.dwg": str(child)})
+    root = tmp_path / "Xrefs"
+    project_setup_cad._copy_plan_files(files, root)
+    target = root / "Refs" / "Base.dwg"
+    assert target.read_bytes() == b"test"
+    target.write_bytes(b"previous")
+    with pytest.raises(ValueError, match="preserved"):
+        project_setup_cad._copy_plan_files(files, root)
+    assert target.read_bytes() == b"previous"
+
+
+def test_power_level_default_uses_issue_then_level(tmp_path):
+    arch = tmp_path / "Arch"
+    issue = arch / "2026-01-02 Issue"
+    issue.mkdir(parents=True)
+    for name in ("1st Floor Plan.dwg", "2nd Floor Plan.dwg", "4th Floor Plan.dwg", "Roof Floor Plan.dwg"):
+        (issue / name).touch()
+    os.utime(issue / "4th Floor Plan.dwg", (2000000000, 2000000000))
+    def choose():
+        return project_setup_cad.discover_arch_backgrounds(arch, "")["recommended"]["floorPlanId"]
+    assert choose().endswith("1st Floor Plan.dwg")
+    newer = arch / "2026-03-01 Issue"
+    newer.mkdir()
+    (newer / "2nd Floor Plan.dwg").touch()
+    assert choose().endswith("2nd Floor Plan.dwg")
+    (newer / "Power and Data Plan - Third Floor.dwg").touch()
+    assert choose().endswith("Power and Data Plan - Third Floor.dwg")
+
+
+def test_roof_alone_not_used_for_floor(tmp_path):
+    (tmp_path / "XR_24612_Roof Plan.dwg").touch()
+    assert not project_setup_cad.discover_arch_backgrounds(tmp_path, "")["recommended"]["floorPlanId"]
+
+
+def test_recovered_floor_view_avoids_demo_and_preserves_target():
+    floor = dict(layout="1ST FLOOR PLAN", width=43.6, height=34.94, centerX=23, centerY=17.7,
+                 customScale=1/64, viewCenterX=947, viewCenterY=-670, viewTargetX=0, viewTargetY=0,
+                 viewHeight=34.94*64, twistAngle=.12)
+    views = [dict(floor,layout="1ST FLOOR DEMO",viewCenterY=2810),floor]
+    result = project_setup_cad._layout_plan(views,dict(recoveredView=True),48,36,45.6)
+    assert result["viewCenterY"] == -670 and result["twistAngle"] == .12
+    assert result["customScale"] == 1/64
+    assert result["centerX"]+result["width"]/2 < 45.6
+    assert result["centerY"]-result["height"]/2 >= 1.24
+    assert result["viewHeight"] == pytest.approx(64*result["height"])
+    ceiling = dict(floor, layout="REFLECTED CEILING PLAN")
+    assert project_setup_cad._layout_plan([ceiling],{},48,36,45.6,power=False)==ceiling
+    assert project_setup_cad._layout_plan([ceiling],{},48,36,45.6) is None
+
+
+def test_note_space_and_manual_crop():
+    box = dict(MinX=0,MinY=0,MaxX=1507,MaxY=1129)
+    auto = project_setup_cad._layout_plan([],dict(planExtents=box),42,30,39.2)
+    assert auto["customScale"] == 1/64
+    manual = project_setup_cad._layout_plan([],dict(planExtents=box,manualCrop=True),42,30,39.2)
+    assert manual["customScale"] == 1/48
+    small = project_setup_cad._layout_plan([],dict(planExtents=dict(box,MaxY=600)),42,30,39.2)
+    assert small["centerY"] - small["height"]/2 > 12
+
+
+def test_equal_wall_counts_favor_compact_copy():
+    boxes = [[0,0,1500,1600]]*30 + [[2000,0,3010,755]]*30
+    region = project_setup_cad._floor_region(dict(insunits=1,wallBoxes=boxes,
+              planExtents=dict(MinX=0,MinY=0,MaxX=3010,MaxY=1600)))
+    assert region["MinX"] == 1964 and region["MaxX"] == 3046
+
+
+def test_connected_footprint_preserves_both_wings():
+    boxes = [[400,500,1550,1060]]*80 + [[550,0,1549,250]]*22
+    assert project_setup_cad._floor_region(dict(insunits=1,wallBoxes=boxes,
+            planExtents=dict(MinX=-225,MinY=-56,MaxX=1560,MaxY=1103))) is None
+
+
+def test_upper_plan_leaves_border_clearance_and_space_for_notes():
+    box = dict(MinX=0, MinY=0, MaxX=600, MaxY=240)
+    vp = project_setup_cad._layout_plan([], dict(planExtents=box), 34, 22, 31)
+    assert vp["centerY"] + vp["height"]/2 <= 20.5
+    assert vp["centerY"] - vp["height"]/2 > 10
+    assert vp["customScale"] == 1/48
+
+
+def test_equipment_room_half_scale_only_when_it_fits():
+    def view(w):
+        return project_setup_cad._layout_plan([], dict(
+            planExtents=dict(MinX=0,MinY=0,MaxX=w,MaxY=450),equipmentPlan=True,
+            boundedPlan=True),42,30,38)
+    assert view(720)["customScale"] == 1/24
+    assert view(900)["customScale"] == 1/32
+
+
+def _multi_fixture(w, h, divisor=192):
+    view = dict(viewCenterX=100, viewCenterY=-200, viewTargetX=500, viewTargetY=1000,
+                customScale=1/divisor, width=w/divisor, height=h/divisor)
+    prep = dict(insunits=1,planExtents=dict(MinX=600-w/2, MaxX=600+w/2,
+                                           MinY=800-h/2, MaxY=800+h/2))
+    return view, prep
+
+
+@pytest.mark.parametrize("w,h", [(870,3720),(3720,870)])
+def test_power_pair_covers_original_with_overlap(w,h):
+    view, prep = _multi_fixture(w,h)
+    pair = project_setup_cad._power_pair(view,prep,42,30,38)
+    one,two = pair["ExactViewport"],pair["SecondViewport"]
+    for v in (one,two):
+        assert v["CustomScale"] == 1/96
+        assert v["ViewHeight"] == pytest.approx(v["Height"]/v["CustomScale"])
+        assert v["CenterX"] + v["Width"]/2 < pair["PlanDivider"] <= 32.5
+        assert v["CenterY"] - v["Height"]/2 >= 1.25
+        assert v["CenterY"] + v["Height"]/2 < 29.45
+    if h>w:
+        assert one["CenterX"] < pair["ColumnBreak"] < two["CenterX"]
+        assert one["ViewTargetY"] + one["ViewHeight"]/2 == pytest.approx(800+h/2)
+        assert two["ViewTargetY"] - two["ViewHeight"]/2 == pytest.approx(800-h/2)
+        assert one["ViewHeight"] - (one["ViewTargetY"]-two["ViewTargetY"]) == pytest.approx(72)
+    else:
+        assert one["CenterY"] + one["Height"]/2 + .9 < two["CenterY"] - two["Height"]/2
+        assert one["ViewTargetX"] - one["Width"]*48 == pytest.approx(600-w/2)
+        assert two["ViewTargetX"] + two["Width"]*48 == pytest.approx(600+w/2)
+
+
+@pytest.mark.parametrize("flag", ["manualCrop","suitePlan","tenant","equipmentPlan","recoveredView"])
+def test_protected_crop_keeps_single_view(flag):
+    view, prep = _multi_fixture(870,3720)
+    prep[flag] = True
+    assert project_setup_cad._power_pair(view,prep,42,30,38) is None
+
+
+def test_power_pair_rejects_uncertain_geometry():
+    view,prep = _multi_fixture(870,3720)
+    for edit in (dict(twistAngle=.5),dict(customScale=1/48)):
+        assert not project_setup_cad._power_pair(dict(view,**edit),prep,42,30,38)
+    assert not project_setup_cad._power_pair(view,dict(prep,insunits=4),42,30,38)
+    assert not project_setup_cad._power_pair(view,prep,42,30,0)
+    assert not project_setup_cad._power_pair(view,prep,24,14,20)
+
+
+def test_power_detail_retains_overview_and_ignores_remote_copy():
+    view,prep = _multi_fixture(2050,900,96)
+    prep.update(boundedPlan=True,wallBoxes=[[x,y,x+10,y+10] for x in range(0,500,20) for y in range(900,1200,20)])
+    prep["wallBoxes"] += [[10000,11000,10100,11400]]*800
+    assert not project_setup_cad._power_pair(view,prep,36,24,33)
+    prep["detailHints"] = [(x,900,1) for x in range(150,351,40)] + [(x,1030,3) for x in range(150,351,80)]
+    pair = project_setup_cad._power_pair(view,prep,36,24,33)
+    detail,overall = pair["ExactViewport"],pair["SecondViewport"]
+    assert overall["ViewTargetX"] == 600 and overall["ViewTargetY"] == 800
+    assert overall["CustomScale"] == 1/96 and detail["CustomScale"] == 1/48
+    assert detail["ViewTargetX"] < 600 and detail["ViewTargetY"] > 800
+    assert detail["CenterY"]+detail["Height"]/2+.9 < overall["CenterY"]-overall["Height"]/2
+    prep["detailHints"].append((12000,11000,1))
+    assert not project_setup_cad._power_pair(view,prep,36,24,33)
+
+
+def test_separate_room_plan_needs_unique_labelled_group():
+    view, prep = _multi_fixture(2050,900,96)
+    prep.update(boundedPlan=True,wallBoxes=[[100,3000,1100,3640]]*50,
+                detailHints=[(200+i*100,3200,2) for i in range(6)])
+    pair = project_setup_cad._power_pair(view,prep,36,24,33)
+    assert pair["ExactViewport"]["CustomScale"] == 1/64
+    assert pair["ExactViewport"]["ViewTargetY"] == 3320
+    prep["wallBoxes"] += [[100,5000,1100,5640]]*50
+    prep["detailHints"] += [(200+i*100,5200,2) for i in range(6)]
+    assert not project_setup_cad._power_pair(view,prep,36,24,33)

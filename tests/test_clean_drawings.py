@@ -9,6 +9,23 @@ import clean_drawings as clean
 
 
 class CleanDrawingTests(unittest.TestCase):
+    @patch.object(clean, '_remove_core_profile')
+    @patch.object(clean.subprocess, 'Popen')
+    def test_isolation_failure_reports_registry_error_and_cleans_own_profile(self, launch, remove):
+        def start(args, **kwargs):
+            kwargs['stdout'].write(("ERROR: RegSetValueEx fails (result=1450).\r\n"
+                                    "ERROR: Can't isolate Acad registry keys.").encode('utf-16-le'))
+            return Mock(wait=Mock(return_value=1))
+
+        launch.side_effect = start
+        with self.assertRaisesRegex(RuntimeError, 'isolated profile.*1450.*worker.log'):
+            clean.run_worker('acad', 'worker.dll', self.sheet, {'Operation': 'verify-media'}, self.work)
+        args = launch.call_args.args[0]
+        self.assertEqual('/isolate', args[-3])
+        self.assertRegex(args[-2], r'^AciesCore[0-9a-f]{32}$')
+        remove.assert_called_once_with(args[-2])
+        self.assertFalse(Path(args[-1]).exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -367,13 +384,178 @@ class CleanDrawingTests(unittest.TestCase):
         self.assertTrue(any('reference inspection: running' in message for message in messages))
         process.kill.assert_not_called()
 
-    def test_worker_timeout_still_terminates_process(self):
+    @patch.object(clean, '_remove_core_profile')
+    def test_worker_timeout_still_terminates_process(self, remove):
         process = Mock()
-        with patch.object(clean.subprocess, 'Popen', return_value=process), \
+        remove.side_effect = lambda name: process.wait.assert_called_once_with()
+        with patch.object(clean.subprocess, 'Popen', return_value=process) as launch, \
                 patch.object(clean.time, 'monotonic', side_effect=[0, 301]):
             with self.assertRaisesRegex(RuntimeError, 'timed out'):
                 clean.run_worker('acad', 'test.dll', self.tb, {'Operation': 'scan'}, self.work)
         process.kill.assert_called_once()
+        remove.assert_called_once_with(launch.call_args.args[0][-2])
+
+    def test_parallel_sheet_and_plot_execution_preserves_order(self):
+        import threading
+        import time
+        sheet2 = self.root / 'Electrical' / 'E02.dwg'
+        sheet3 = self.root / 'Electrical' / 'E03.dwg'
+        sheet2.write_bytes(b'sheet 2 original')
+        sheet3.write_bytes(b'sheet 3 original')
+        self.selection['drawings'] = ['Electrical/E01.dwg', 'Electrical/E02.dwg', 'Electrical/E03.dwg']
+        active = {'sheet': 0, 'peak': 0}
+        lock = threading.Lock()
+
+        def worker(acad, dll, drawing, job, workspace):
+            op = job['Operation']
+            if op == 'scan':
+                return {'files': [str(self.tb), str(self.sheet), str(sheet2), str(sheet3)],
+                        'references': [], 'media': [], 'pdfs': [], 'images': []}
+            if op == 'sheet':
+                with lock:
+                    active['sheet'] += 1
+                    active['peak'] = max(active['peak'], active['sheet'])
+                time.sleep(0.05)
+                with lock:
+                    active['sheet'] -= 1
+                Path(job['Output']).write_bytes(Path(drawing).read_bytes() + b' cleaned')
+                return {'modelEntities': 1, 'paperEntities': 1, 'externalReferences': 0}
+            if op == 'plot-review':
+                return {'pages': [{'layout': Path(drawing).stem, 'file': str(Path(job['Output']) / '0000.pdf')}]}
+            return self.worker(acad, dll, drawing, job, workspace)
+
+        with patch.object(clean.tempfile, 'mkdtemp', return_value=str(self.work)):
+            result = clean.run(self.root, self.selection, 'unused', worker=worker, dll='test.dll', max_workers=3)
+        self.assertGreaterEqual(active['peak'], 2, 'sheet cleanup should execute concurrently across workers')
+        output = Path(result['output'])
+        report = json.loads((output / 'cleanup-report.json').read_text())
+        self.assertEqual([str(Path(p)) for p in self.selection['drawings']],
+                         [entry['drawing'] for entry in report['drawings']])
+        self.assertEqual(b'sheet 2 original cleaned', (output / 'Electrical' / 'E02.dwg').read_bytes())
+        self.assertEqual(b'sheet 3 original cleaned', (output / 'Electrical' / 'E03.dwg').read_bytes())
+
+    def test_early_source_change_aborts_before_sheet_cleanup(self):
+        ops = []
+
+        def worker(*args):
+            op = args[3]['Operation']
+            ops.append(op)
+            result = self.worker(*args)
+            if op == 'remove-titleblock-marks':
+                self.sheet.write_bytes(b'edited mid run')
+            return result
+
+        with self.assertRaisesRegex(RuntimeError, 'Source changed'):
+            self.run_job(worker)
+        self.assertNotIn('sheet', ops)
+        self.assertNotIn('titleblock', ops)
+        self.assertFalse((self.root / 'Cleaned CAD').exists())
+
+    def test_fast_and_none_review_modes(self):
+        # Fast 2-way mode skips Original plots and passes originals=None to compare_sets.
+        self.selection['reviewMode'] = 'fast'
+        plots = []
+
+        def worker(*args):
+            if args[3]['Operation'] == 'plot-review':
+                plots.append((Path(args[3]['Output']).name, args[3].get('FreezeRevisionLayers', False)))
+            return self.worker(*args)
+
+        result = self.run_job(worker)
+        self.assertEqual([('Reference-1', True), ('Cleaned-1', False)], plots)
+        self.assertIsNone(self.compare_mock.call_args.args[0])
+        self.assertEqual('fast', result['reviewMode'])
+
+        # None mode skips all plot-review calls and compare_sets while still running verify.
+        self.compare_mock.reset_mock()
+        self.calls.clear()
+        self.work.mkdir(exist_ok=True)
+        self.selection['reviewMode'] = 'none'
+        result_none = self.run_job()
+        self.assertNotIn('plot-review', self.calls)
+        self.compare_mock.assert_not_called()
+        self.assertEqual(2, self.calls.count('verify'))
+        self.assertEqual('skipped', result_none['comparisonStatus'])
+        self.assertEqual('none', result_none['reviewMode'])
+
+    @patch.object(clean, '_remove_core_profile')
+    def test_cancellation_stops_worker_and_cleans_workspace(self, remove):
+        import threading
+        cancel_event = threading.Event()
+        process = Mock()
+
+        def wait_side_effect(timeout=None):
+            cancel_event.set()
+            raise clean.subprocess.TimeoutExpired('acad', timeout)
+
+        process.wait.side_effect = [wait_side_effect, 0]
+        # Replace wait with a callable that cancels on first call, returns 0 on final wait() after kill.
+        calls = {'n': 0}
+
+        def wait_fn(timeout=None):
+            calls['n'] += 1
+            if calls['n'] == 1:
+                cancel_event.set()
+                raise clean.subprocess.TimeoutExpired('acad', timeout)
+            return 0
+
+        process.wait.side_effect = wait_fn
+        with patch.object(clean.subprocess, 'Popen', return_value=process):
+            with self.assertRaises(clean.CancelledError):
+                clean.run_worker('acad', 'test.dll', self.tb, {'Operation': 'scan'}, self.work,
+                                 cancel_event=cancel_event)
+        process.kill.assert_called_once()
+        remove.assert_called_once()
+
+    def test_background_profile_cleanup_removes_nonempty_folder_without_blocking(self):
+        created = []
+        with patch.object(clean, '_remove_core_profile'):
+            threads = []
+            with clean._worker_profile('AciesCore' + '0' * 32, lambda m: None, cleanup_threads=threads) as profile:
+                created.append(Path(profile))
+                (Path(profile) / 'nested.txt').write_text('data', encoding='utf-8')
+            # Original path is immediately gone once the context exits.
+            self.assertFalse(created[0].exists())
+            self.assertEqual(1, len(threads))
+            threads[0].join(timeout=5)
+            self.assertFalse(threads[0].is_alive())
+
+    def test_in_process_reopen_verified_skips_separate_verify_processes(self):
+        source = self.root / 'logo.png'
+        source.write_bytes(b'fixture')
+        self.images = [{'Owner': str(self.sheet), 'Resolved': str(source), 'Path': str(source), 'Handle': '1'}]
+
+        def worker(acad, dll, drawing, job, workspace):
+            op = job['Operation']
+            self.calls.append(op)
+            if op == 'scan':
+                return {'files': [str(self.tb), str(self.sheet)], 'references': [], 'media': [],
+                        'pdfs': [], 'images': self.images,
+                        'proxies': [{'File': str(self.tb), 'Entities': 1, 'Objects': 0}]}
+            if op == 'plot-review':
+                return {'pages': [{'layout': 'E01', 'file': str(Path(job['Output']) / '0000.pdf')}]}
+            if op == 'embed-media':
+                self.assertTrue(job.get('VerifyReopen'))
+                Path(job['Output']).write_bytes(b'embedded')
+                return {'reopenVerified': True, 'validation': {'entities': 5, 'solids': 2, 'externalMedia': 0}}
+            if op == 'strip-proxies':
+                self.assertTrue(job.get('VerifyReopen'))
+                Path(job['Output']).write_bytes(b'stripped')
+                return {'reopenVerified': True, 'removed': {'proxyEntities': 1, 'removedObjects': 0}}
+            if op in ('titleblock', 'sheet'):
+                self.assertTrue(job.get('VerifyReopen'))
+                Path(job['Output']).write_bytes(b'cleaned')
+                return {'reopenVerified': True, 'validation': {'modelEntities': 1, 'paperEntities': 1, 'externalReferences': 0}}
+            if op == 'remove-titleblock-marks':
+                Path(job['Output']).write_bytes(b'unmarked')
+                return {'removed': []}
+            return {}
+
+        result = self.run_job(worker)
+        self.assertEqual('success', result['status'])
+        self.assertNotIn('verify', self.calls)
+        self.assertNotIn('verify-media', self.calls)
+        self.assertNotIn('verify-proxies', self.calls)
 
 
 if __name__ == '__main__':

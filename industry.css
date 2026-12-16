@@ -1249,10 +1249,6 @@
   opacity: 0.8;
 }
 
-.plate-folder svg {
-  display: block;
-}
-
 /* ==========================================================================
    1c — Command dock: one command line for the whole application
    ========================================================================== */
@@ -1461,6 +1457,89 @@ body.scratchpad-open .cmd-dock {
   padding: 12px 0 12px 20px;
 }
 
+.cmd-col[hidden] {
+  display: none;
+}
+
+.cmd-body.is-single-col {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.cmd-body.is-single-col .cmd-col--left {
+  padding-right: 0;
+  border-right: 0;
+}
+
+.cmd-body.is-single-col .cmd-col--right {
+  padding-left: 0;
+}
+
+.cmd-no-results {
+  grid-column: 1 / -1;
+  padding: 16px 0;
+  font: 400 12.5px var(--font-main);
+  color: var(--ind-ink-55);
+}
+
+.cmd-no-results[hidden] {
+  display: none;
+}
+
+.cmd-smart-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 7px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  font: 400 12px/1.35 var(--font-main);
+  color: var(--ind-ink-72);
+}
+
+.cmd-smart-hint[hidden] {
+  display: none;
+}
+
+.cmd-dock-body:has(.cmd-prompt-view:not([hidden])) .cmd-smart-hint {
+  display: none;
+}
+
+.cmd-smart-hint-kicker {
+  font: 600 10.5px/1 var(--font-main);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.cmd-smart-hint-label {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cmd-smart-hint-desc {
+  color: var(--ind-ink-60);
+}
+
+.cmd-suggest-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  font: 600 10px/1.4 var(--font-main);
+  letter-spacing: 0.03em;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
+.cmd-item--tag.is-active .cmd-suggest-badge,
+.cmd-item--tag:hover .cmd-suggest-badge {
+  background: color-mix(in srgb, var(--btn-text-on-accent) 22%, transparent);
+  color: var(--btn-text-on-accent);
+}
+
 .cmd-group + .cmd-group {
   margin-top: 12px;
   padding-top: 12px;
@@ -1576,10 +1655,30 @@ body.scratchpad-open .cmd-dock {
 
 .cmd-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 6px 12px;
   padding: 8px 20px;
   border-top: 1px solid var(--ind-line);
+}
+
+.cmd-foot > .reg-kick {
+  white-space: normal;
+}
+
+.cmd-foot > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.cmd-foot input[type="checkbox"] {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  padding: 0;
 }
 
 /* target group: projects, then a project's deliverables */

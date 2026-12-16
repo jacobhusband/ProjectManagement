@@ -121,8 +121,11 @@ class LocalAgentCommandAndDetectionTests(unittest.TestCase):
             self.assertFalse(is_str)
             # Lockdown flags are exec options, so they come before `resume`.
             self.assertEqual(["exec", *las.CODEX_LOCKDOWN_ARGS], cmd[1:1 + 1 + len(las.CODEX_LOCKDOWN_ARGS)])
+            self.assertEqual("gpt-6.3-astra", cmd[cmd.index("--model") + 1])
             self.assertIn("computer_use", cmd)
             self.assertIn("mcp_servers.node_repl.enabled=false", cmd)
+            # Headless runs can't answer escalation requests, so none are asked.
+            self.assertEqual("-c", cmd[cmd.index("approval_policy=never") - 1])
 
     def test_output_writes_are_scoped_on_new_and_resumed_runs(self):
         ws = Path(self.tmp_dir) / "chat workspace"
@@ -428,9 +431,13 @@ class ProjectContextAndHistoryTests(unittest.TestCase):
         self.assertIn("File access is read-only for this turn", prompt)
         self.assertIn('"writeAccessRequest"', prompt)
 
+        self.assertIn("propose them with `emailSaves`", prompt)
+
         info["outputDir"] = str(Path(info["workspaceDir"]) / "outputs")
         prompt = svc.build_prompt("Save this as a draft file", info, is_resuming=False)
         self.assertNotIn('"writeAccessRequest"', prompt)
+        # Allowing file writing still doesn't reach the server folders.
+        self.assertIn("propose them with `emailSaves`", prompt)
 
         reply = 'I would save it as draft.md.\n\n```json\n{"writeAccessRequest": {"reason": "  Saving   draft.md. "}}\n```'
         actions = las.extract_agent_actions_from_text(reply)

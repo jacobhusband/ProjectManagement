@@ -20,9 +20,9 @@
     <link rel="stylesheet" href="styles.css?v=20261207-ux-pass5" />
     <link rel="stylesheet" href="intake_proposals.css?v=20261208-inbox-polish" />
     <link rel="stylesheet" href="industry.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="modern-workspace.css?v=20261211-compact-tray" />
-    <link rel="stylesheet" href="deliverables-workspace.css?v=20261207-ux-pass5" />
-    <link rel="stylesheet" href="ai_assistant.css?v=20261211-chat-scope" />
+    <link rel="stylesheet" href="modern-workspace.css?v=20261211-local" />
+    <link rel="stylesheet" href="deliverables-workspace.css?v=20261211-board" />
+    <link rel="stylesheet" href="ai_assistant.css?v=20261211-stable-header" />
     <link rel="stylesheet" href="guided_copilot.css?v=20261208-v1" />
 </head>
 
@@ -64,11 +64,11 @@
         <!-- Navigation flows beside the wordmark and wraps on small windows. -->
         <div class="header-center">
             <nav class="main-nav" aria-label="Main navigation">
-                <button class="main-tab-btn active" data-tab="projects">Projects</button>
-                <button class="main-tab-btn" data-tab="guided">Guided</button>
-                <button class="main-tab-btn" data-tab="notes">Pages</button>
-                <button class="main-tab-btn" data-tab="tools">Tools</button>
-                <button class="main-tab-btn" data-tab="timesheets">Timesheets</button>
+                <button class="main-tab-btn active" data-tab="projects"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Projects</button>
+                <button class="main-tab-btn" data-tab="guided"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 .01 0 M16 8l-3 5-5 3 3-5Z"/></svg>Guided</button>
+                <button class="main-tab-btn" data-tab="notes"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 3h10l4 4v14H5Z M9 11h6m-6 4h6M14 3v5h5"/></svg>Pages</button>
+                <button class="main-tab-btn" data-tab="tools"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Tools</button>
+                <button class="main-tab-btn" data-tab="timesheets"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 .01 0 M12 6v6l4 2"/></svg>Timesheets</button>
             </nav>
         </div>
         <div class="header-actions">
@@ -249,6 +249,13 @@
                 </div>
                 <div class="filter-controls projects-filter-controls" id="projectsFilterControls">
                     <div class="projects-filter-row">
+                        <div class="deadline-shortcuts" role="group" aria-label="Filter deliverables by date">
+                            <button type="button" data-period="all">All<span></span></button>
+                            <button type="button" data-period="overdue" title="Unfinished deliverables past due">Overdue<span></span></button>
+                            <button type="button" data-period="today">Due today<span></span></button>
+                            <button type="button" data-period="soon">This week<span></span></button>
+                            <button type="button" data-period="future">Upcoming<span></span></button>
+                        </div>
                         <div class="projects-filter-group">
                             <span class="filter-label" id="timeframeFilterLabel">Timeframe</span>
                             <div class="projects-filter-dropdown" data-filter-dropdown="timeframe">
@@ -274,6 +281,8 @@
                                     hidden
                                 >
                                     <button type="button" class="projects-filter-option is-selected" data-filter-value="all" role="menuitemradio" aria-checked="true" tabindex="-1">All dates</button>
+                                    <button type="button" class="projects-filter-option" data-filter-value="overdue" role="menuitemradio" aria-checked="false" tabindex="-1">Overdue</button>
+                                    <button type="button" class="projects-filter-option" data-filter-value="today" role="menuitemradio" aria-checked="false" tabindex="-1">Due today</button>
                                     <button type="button" class="projects-filter-option" data-filter-value="lastWeek" role="menuitemradio" aria-checked="false" tabindex="-1">Last week</button>
                                     <button type="button" class="projects-filter-option" data-filter-value="soon" role="menuitemradio" aria-checked="false" tabindex="-1">This week</button>
                                     <button type="button" class="projects-filter-option" data-filter-value="future" role="menuitemradio" aria-checked="false" tabindex="-1">Upcoming Weeks</button>
@@ -334,6 +343,13 @@
                         </button>
                         <button type="button" class="week-nav-today" id="weekNavToday" title="Jump to current week">This Week</button>
                     </div>
+                    <label class="board-density">Density
+                        <select id="boardDensity">
+                            <option value="comfortable">Comfortable</option>
+                            <option value="compact">Compact</option>
+                            <option value="minimal">Minimal</option>
+                        </select>
+                    </label>
                     <div class="projects-column-config-wrap">
                         <button type="button" class="icon-btn projects-empty-columns-toggle is-active" id="projectsEmptyColumnsToggle" aria-label="Minimize empty columns" aria-pressed="true" title="Minimize empty columns">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -539,7 +555,7 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- Archive: back up the drawings before changing them -->
+                        <!-- Save Backup: back up the drawings before changing them -->
                         <div id="toolBackupDrawings" class="tool-card" role="button" tabindex="0">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -550,7 +566,7 @@
                                         <line x1="12" y1="15" x2="12" y2="3"></line>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">Archive</div>
+                                <div class="tool-card-header">Save Backup</div>
                                 <div class="tool-card-body">
                                     Back up your configured discipline folders and Xrefs before you change the drawings
                                     for a deliverable. Copies them into Archive\current-datetime inside the selected
@@ -563,7 +579,7 @@
                         <!-- Card 4: Clean XREFs -->
                         <div id="toolCleanXrefs" class="tool-card" role="button" tabindex="0">
                             <button type="button" class="tool-card-settings" data-settings-target="cleanSettingsDlg"
-                                aria-label="New Backgrounds settings" title="Settings">⚙️</button>
+                                aria-label="Prepare New Backgrounds settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -573,7 +589,7 @@
                                         </path>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">New Backgrounds</div>
+                                <div class="tool-card-header">Prepare New Backgrounds</div>
                                 <div class="tool-card-body">
                                     Scans your discipline's DWGs for active XREFs, inspects newer Arch subfolders and
                                     ZIPs using Google gemini-decision-1, and lays out every proposed replacement and
@@ -583,10 +599,10 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <!-- XREFs & Layers (merged XREF path repair + Freeze / Thaw / Delete Layers) -->
+                        <!-- Modify XREFs & Layers (merged XREF path repair + Freeze / Thaw / Delete Layers) -->
                         <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
                             <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
-                                aria-label="XREFs &amp; Layers settings" title="Settings">⚙️</button>
+                                aria-label="Modify XREFs &amp; Layers settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -596,7 +612,7 @@
                                         <polyline points="2 17 12 22 22 17"></polyline>
                                     </svg>
                                 </div>
-                                <div class="tool-card-header">XREFs &amp; Layers</div>
+                                <div class="tool-card-header">Modify XREFs &amp; Layers</div>
                                 <div class="tool-card-body">
                                     Scan your selected discipline DWGs once to repair missing or broken XREF saved paths
                                     and to freeze, thaw, or permanently delete layers and all objects on them (such as
@@ -645,6 +661,28 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
+                    </div>
+                </div>
+
+                <div class="tools-section">
+                    <div class="tools-section-header">
+                        <h4 class="tools-section-title">AI Review</h4>
+                    </div>
+                    <div class="tools-grid">
+                        <div id="toolSubmittal" class="tool-card" role="button" tabindex="0">
+                            <div class="tool-card-content">
+                                <div class="tool-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z M8 8h8 M8 14l3 3 5-6"/></svg></div>
+                                <div class="tool-card-header">Submittal</div>
+                                <div class="tool-card-body">Check a contractor package against project documents and propose PDF markups. Select a deliverable and an original PDF. Review the result in ACIES PDF Editor.</div>
+                            </div>
+                        </div>
+                        <div id="toolRFI" class="tool-card" role="button" tabindex="0">
+                            <div class="tool-card-content">
+                                <div class="tool-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v15H9l-6 4z M9 8a3 3 0 1 1 4 3q-1 0-1 2 M12 15h.01"/></svg></div>
+                                <div class="tool-card-header">RFI</div>
+                                <div class="tool-card-body">Draft a response to contractor questions with references to the electrical plans. Select a deliverable and an original PDF. Review the result in ACIES PDF Editor.</div>
+                            </div>
+                        </div>
                         <div id="toolCreateNarrativeTemplate" class="tool-card" role="button" tabindex="0">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -659,7 +697,7 @@
                                 </div>
                                 <div class="tool-card-header">Narrative</div>
                                 <div class="tool-card-body">
-                                    Generates a Narrative of Changes document from the bundled template.
+                                    Find relevant drawing revisions and create a Narrative of Changes from the template.
                                     Choose the destination folder when prompted, then edit the generated document for the job.
                                 </div>
                             </div>
@@ -677,7 +715,7 @@
                                 </div>
                                 <div class="tool-card-header">Plan Check</div>
                                 <div class="tool-card-body">
-                                    Generates a Plan Check Comments document from the bundled template.
+                                    Match comments to project references and create a Plan Check Comments document.
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
@@ -920,7 +958,7 @@
                             <span class="weekly-total-unit">hrs</span>
                         </div>
                         <button class="btn btn-export" id="exportTimesheetBtn"
-                            title="Export timesheet and project expense sheet to Excel">
+                            title="Export timesheet to Excel and automatically PDF the expense report when there are expenses">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                 stroke-width="2" style="margin-right: 4px;">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -1000,7 +1038,14 @@
                 <!-- Projects due this week section -->
                 <div class="timesheet-suggestions">
                     <h4 class="section-title">Projects Due This Week & Next</h4>
-                    <p class="tiny muted">Click a project to add it to your timesheet</p>
+                    <p class="tiny muted">Expand a project to add one task or all missing work.</p>
+                    <datalist id="timesheetTaskNumbers">
+                        <option value="0.00">General</option>
+                        <option value="0.CA">RFI / Submittal</option>
+                        <option value="0.PL">Punchwalk</option>
+                        <option value="0.SV">Survey</option>
+                        <option value="0.05">ASR</option>
+                    </datalist>
                     <div id="timesheetSuggestions" class="timesheet-suggestions-list"></div>
                 </div>
 
@@ -1313,6 +1358,68 @@
     </section>
     <button id="projectsBackToTopBtn" class="projects-back-to-top" type="button" aria-label="Back to top"
         title="Back to top">Top</button>
+    <!-- Timesheet & Expense Export Folder Confirmation Dialog -->
+    <dialog id="timesheetExportFoldersDlg" class="timesheet-export-folders-dialog"
+        aria-labelledby="timesheetExportFoldersTitle">
+        <div class="modal-header">
+            <div class="title" id="timesheetExportFoldersTitle">Confirm Export Folders</div>
+            <button type="button" class="btn ghost" id="timesheetExportFoldersCancelBtn">Cancel</button>
+        </div>
+        <div class="modal-body stack">
+            <p class="tiny muted" id="timesheetExportFoldersIntro">
+                Choose where your weekly timesheets and expense report PDFs should be saved.
+                Your folders are stored in Settings and can be changed anytime.
+            </p>
+            <div id="timesheetExportFoldersNotice" class="timesheet-export-notice" role="status" hidden></div>
+
+            <div class="stack-xs">
+                <label class="label" for="timesheetExportDirInput">Timesheet folder (.xlsx)</label>
+                <div class="inline" style="gap: 0.5rem;">
+                    <input id="timesheetExportDirInput" type="text"
+                        placeholder="Select folder for weekly timesheets" autocomplete="off" spellcheck="false" />
+                    <button type="button" class="btn tiny" id="timesheetExportDirBrowseBtn">Browse…</button>
+                </div>
+            </div>
+
+            <div class="stack-xs">
+                <label class="label">Expense report PDF location</label>
+                <label class="radio-label">
+                    <input type="radio" name="timesheetExpenseDirMode" value="same" checked />
+                    Save expense report PDFs in the same folder as timesheets
+                </label>
+                <label class="radio-label">
+                    <input type="radio" name="timesheetExpenseDirMode" value="separate" />
+                    Save expense report PDFs in a separate folder
+                </label>
+            </div>
+
+            <div class="stack-xs" id="timesheetExpenseDirWrap" hidden>
+                <label class="label" for="timesheetExpenseDirInput">Expense report folder (.pdf)</label>
+                <div class="inline" style="gap: 0.5rem;">
+                    <input id="timesheetExpenseDirInput" type="text"
+                        placeholder="Select folder for expense report PDFs" autocomplete="off" spellcheck="false" />
+                    <button type="button" class="btn tiny" id="timesheetExpenseDirBrowseBtn">Browse…</button>
+                </div>
+            </div>
+
+            <label class="radio-label">
+                <input type="checkbox" id="timesheetAutoPdfCheckbox" checked />
+                Automatically save Expense Report PDF when a week has expenses
+            </label>
+
+            <div class="timesheet-export-preview" id="timesheetExportPreview">
+                <div class="tiny muted"><strong>Output preview</strong></div>
+                <div class="tiny timesheet-export-preview-line" id="timesheetExportPreviewXlsx"></div>
+                <div class="tiny timesheet-export-preview-line" id="timesheetExportPreviewPdf"></div>
+            </div>
+
+            <div id="timesheetExportFoldersError" class="timesheet-export-error" role="alert" hidden></div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" class="btn ghost" id="timesheetExportFoldersFooterCancelBtn">Cancel</button>
+            <button type="button" class="btn btn-primary" id="timesheetExportFoldersConfirmBtn">Save &amp; Export</button>
+        </div>
+    </dialog>
     <!-- Timesheet Project Selection Dialog -->
     <dialog id="timesheetProjectDlg" aria-labelledby="timesheetProjectTitle">
         <div class="modal-header">
@@ -1475,19 +1582,34 @@
             </div>
         </div>
     </dialog>
-    <dialog id="copyProjectLocallyDlg" class="copy-project-locally-dialog local-project-manager-dialog">
+    <dialog id="copyProjectLocallyDlg" class="copy-project-locally-dialog local-project-manager-dialog"
+        aria-labelledby="localManagerTitle localManagerProject">
         <div class="modal-header">
-            <div>
-                <div class="title">Work Locally</div>
-                <div class="muted tiny">Copy server project folders locally, or review local changes before copying them back to the server.</div>
+            <div class="local-heading">
+                <div class="title" id="localManagerTitle">Work Locally</div>
+                <div id="localManagerProject"></div>
             </div>
             <div class="local-project-manager-header-actions">
                 <button class="btn ghost tiny" id="localProjectManagerRefreshBtn" type="button" hidden>Refresh</button>
-                <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+                <button class="btn ghost local-close" type="button" aria-label="Close Work Locally" data-close-dialog="copyProjectLocallyDlg">×</button>
             </div>
         </div>
         <div class="modal-body stack tool-settings-body">
-            <div id="localProjectManagerComparisonBanner" class="local-project-manager-banner" hidden></div>
+            <div class="local-locations">
+                <div>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M6 7.5h2M6 16.5h2"/></svg>
+                    <strong>Server</strong><span id="localManagerServerPath"></span>
+                </div>
+                <div>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3M7 21h10"/></svg>
+                    <strong>Local</strong><span id="localManagerLocalPath"></span>
+                </div>
+            </div>
+            <div id="localProjectManagerComparisonBanner" class="local-project-manager-banner" role="status" hidden></div>
+            <div class="local-list-heading">
+                <strong id="localManagerStep"></strong>
+                <span id="localManagerSize">Size</span>
+            </div>
             <section id="localProjectManagerActivePanel" class="local-project-manager-panel" role="region"
                 aria-label="Work Locally project files">
                 <section id="localProjectManagerServerPathFallback" class="local-project-manager-server-fallback" hidden>
@@ -1508,7 +1630,7 @@
         </div>
         <div class="modal-footer local-project-manager-footer">
             <div class="local-project-manager-footer-meta">
-                <div id="localProjectManagerFooterSummary" class="muted tiny">No items selected.</div>
+                <div id="localProjectManagerFooterSummary" class="muted tiny" role="status">No items selected.</div>
                 <label id="localProjectManagerAutoEnableWrap" class="local-project-manager-auto-enable" hidden>
                     <input type="checkbox" id="localProjectManagerAutoEnableInput" checked />
                     <span>Switch project to Work locally after copying</span>
@@ -1903,6 +2025,42 @@
                     <div class="tiny muted" style="margin-top: 0.35rem;">Opens the folder with timesheets.json.</div>
                 </div>
                 <div class="col-12">
+                    <label class="label" for="settings_timesheetExportDir">Timesheet export folder (.xlsx)</label>
+                    <div class="inline" style="gap: 0.5rem;">
+                        <input id="settings_timesheetExportDir" type="text"
+                            placeholder="Not set — asks when exporting" autocomplete="off" spellcheck="false" />
+                        <button type="button" class="btn tiny" id="settings_browseTimesheetExportDir">Browse…</button>
+                        <button type="button" class="btn tiny" id="settings_openTimesheetExportDir">Open</button>
+                    </div>
+                    <div class="tiny muted" style="margin-top: 0.35rem;">Where exported weekly Excel timesheets are saved automatically.</div>
+                </div>
+                <div class="col-12">
+                    <label class="radio-label">
+                        <input type="checkbox" id="settings_autoPdfExpenseReport" checked />
+                        Automatically save Expense Report PDF when exporting a week with expenses
+                    </label>
+                    <label class="radio-label" style="margin-top: 0.4rem;">
+                        <input type="checkbox" id="settings_expenseReportUseSeparateDir" />
+                        Save expense report PDFs in a separate folder
+                    </label>
+                </div>
+                <div class="col-12" id="settings_expenseReportExportDirWrap" hidden>
+                    <label class="label" for="settings_expenseReportExportDir">Expense report PDF folder (.pdf)</label>
+                    <div class="inline" style="gap: 0.5rem;">
+                        <input id="settings_expenseReportExportDir" type="text"
+                            placeholder="Same folder as timesheets" autocomplete="off" spellcheck="false" />
+                        <button type="button" class="btn tiny" id="settings_browseExpenseReportExportDir">Browse…</button>
+                        <button type="button" class="btn tiny" id="settings_openExpenseReportExportDir">Open</button>
+                    </div>
+                    <div class="tiny muted" style="margin-top: 0.35rem;">Used for <code>&lt;Timesheet&gt; Expenses.pdf</code> files when separate folders are enabled.</div>
+                </div>
+                <div class="col-12">
+                    <div class="inline" style="gap: 0.5rem; align-items: center;">
+                        <button type="button" class="btn tiny ghost" id="settings_resetTimesheetExportPaths">Ask for folders on next export</button>
+                        <span class="tiny muted" id="settings_timesheetExportPathsStatus"></span>
+                    </div>
+                </div>
+                <div class="col-12">
                     <details class="settings-diagnostics">
                         <summary class="label" style="cursor: pointer;">Storage diagnostics</summary>
                         <div style="margin-top: 0.5rem;">
@@ -1941,7 +2099,7 @@
             <!-- CAD Cleanup Defaults Section -->
             <h3 class="section-title" data-settings-page="tools" style="margin-top: 1rem;">CAD Cleanup Defaults</h3>
             <div class="cad-settings-panel">
-                <p class="cad-settings-intro">Choose the cleanup steps applied when you run <code>New Backgrounds</code>.</p>
+                <p class="cad-settings-intro">Choose the cleanup steps applied when you run <code>Prepare New Backgrounds</code>.</p>
                 <fieldset class="cad-cleanup-group">
                     <legend>References &amp; appearance</legend>
                     <label class="cad-cleanup-row">
@@ -1981,6 +2139,24 @@
                             Automatically publish all project DWGs for the selected discipline</label>
                         <label class="radio-label"><input type="checkbox" id="settings_publish_autoDetectPaperSize">
                             Auto-detect page size</label>
+                        <div class="inline publish-settings-paper-row" style="gap: 0.5rem; align-items: center;">
+                            <label class="tiny muted" for="settings_publish_paperSize" style="min-width: 160px;">Default page size</label>
+                            <select id="settings_publish_paperSize">
+                                <option value="">Auto-detect</option>
+                                <option value="ARCH full bleed E (36.00 x 48.00 Inches)">ARCH E (36 × 48 in)</option>
+                                <option value="ARCH full bleed E1 (30.00 x 42.00 Inches)">ARCH E1 (30 × 42 in)</option>
+                                <option value="ARCH full bleed D (24.00 x 36.00 Inches)">ARCH D (24 × 36 in)</option>
+                                <option value="ANSI full bleed D (22.00 x 34.00 Inches)">ANSI D (22 × 34 in)</option>
+                                <option value="ARCH full bleed C (18.00 x 24.00 Inches)">ARCH C (18 × 24 in)</option>
+                                <option value="ANSI full bleed C (17.00 x 22.00 Inches)">ANSI C (17 × 22 in)</option>
+                                <option value="ANSI full bleed B (11.00 x 17.00 Inches)">ANSI B (11 × 17 in)</option>
+                                <option value="ANSI full bleed A (8.50 x 11.00 Inches)">ANSI A (8.5 × 11 in)</option>
+                                <option value="__custom__">Custom...</option>
+                            </select>
+                        </div>
+                        <input type="text" id="settings_publish_customPaperSize"
+                            placeholder="Exact AutoCAD paper size name (e.g. ARCH full bleed D (24.00 x 36.00 Inches))"
+                            autocomplete="off" hidden />
                         <label class="radio-label"><input type="checkbox" id="settings_publish_stripPdfLayers">
                             Remove PDF layers</label>
                         <label class="radio-label"><input type="checkbox" id="settings_publish_refreshExcelOleLinks">
@@ -1998,7 +2174,7 @@
                         saves the original DWG before plotting.</div>
                 </div>
                 <div class="col-12" style="margin-top: 0.6rem;">
-                    <label class="label">XREFs &amp; Layers</label>
+                    <label class="label">Modify XREFs &amp; Layers</label>
                     <div class="stack" style="gap: 0.35rem;">
                         <label class="radio-label"><input type="checkbox"
                                 id="settings_manageLayers_autoSelectProjectDisciplineDwgs">
@@ -2025,7 +2201,7 @@
                     </div>
                     <div class="tiny muted" style="margin-top: 0.35rem;">Automatic selection uses every base-level DWG
                         in the active Electrical, Mechanical, or Plumbing folder. Wildcards (* and ?) separated by commas
-                        or semicolons pre-fill the Freeze, Thaw, and Delete lists in XREFs &amp; Layers (and run
+                        or semicolons pre-fill the Freeze, Thaw, and Delete lists in Modify XREFs &amp; Layers (and run
                         automatically in Freeze/Thaw workflow steps).</div>
                 </div>
                 <div class="col-12" style="margin-top: 0.6rem;">
@@ -2035,7 +2211,7 @@
                             Auto-select DWGs when compatible tools are launched from a project</label>
                     </div>
                     <div class="tiny muted" style="margin-top: 0.35rem;">On: Publish and Freeze / Thaw launched from a
-                        project auto-select base-level DWGs from the active discipline folder. New Backgrounds always finds
+                        project auto-select base-level DWGs from the active discipline folder. Prepare New Backgrounds always finds
                         its own drawings: the newest Arch versions of the XREFs the discipline's DWGs use, or the
                         Arch folder for manual selection when it finds none.
                     </div>
@@ -2237,6 +2413,27 @@
             <p class="tiny muted" id="publishPrintHint">Drag sheets, or use the arrows, to set the print order. The
                 order is saved for this folder.</p>
             <ol id="publishPrintList" class="publish-print-list" aria-label="Sheets to print, in print order"></ol>
+            <div class="publish-print-paper">
+                <div class="publish-print-paper-row">
+                    <label class="tiny" for="publishPrintPaperSize"><strong>Page size</strong></label>
+                    <select id="publishPrintPaperSize">
+                        <option value="">Auto-detect</option>
+                        <option value="ARCH full bleed E (36.00 x 48.00 Inches)">ARCH E (36 × 48 in)</option>
+                        <option value="ARCH full bleed E1 (30.00 x 42.00 Inches)">ARCH E1 (30 × 42 in)</option>
+                        <option value="ARCH full bleed D (24.00 x 36.00 Inches)">ARCH D (24 × 36 in)</option>
+                        <option value="ANSI full bleed D (22.00 x 34.00 Inches)">ANSI D (22 × 34 in)</option>
+                        <option value="ARCH full bleed C (18.00 x 24.00 Inches)">ARCH C (18 × 24 in)</option>
+                        <option value="ANSI full bleed C (17.00 x 22.00 Inches)">ANSI C (17 × 22 in)</option>
+                        <option value="ANSI full bleed B (11.00 x 17.00 Inches)">ANSI B (11 × 17 in)</option>
+                        <option value="ANSI full bleed A (8.50 x 11.00 Inches)">ANSI A (8.5 × 11 in)</option>
+                        <option value="__custom__">Custom...</option>
+                    </select>
+                </div>
+                <input type="text" id="publishPrintCustomPaperSize"
+                    placeholder="Exact AutoCAD paper size name (e.g. ARCH full bleed D (24.00 x 36.00 Inches))"
+                    autocomplete="off" hidden />
+                <div class="tiny muted" id="publishPrintPaperSizeNote" aria-live="polite" hidden></div>
+            </div>
             <p class="tiny"><strong>Refresh Excel links</strong> reloads linked Excel tables, such as panel
                 schedules, in full AutoCAD and saves those drawings before plotting. It is slower.
                 <strong>Quick print</strong> plots the drawings as they were last saved.</p>
@@ -2296,6 +2493,30 @@
                 </div>
                 <div class="tool-setting">
                     <div class="tool-setting-text">
+                        <div class="tool-setting-title">Default page size</div>
+                        <div class="tool-setting-desc">Auto-detect checks existing project PDFs. Choose a fixed page
+                            size to preselect it in Publish and plot at that size without prompting.</div>
+                    </div>
+                    <div class="tool-setting-control tool-setting-select-stack">
+                        <select id="publish_modal_paperSize" aria-label="Default page size">
+                            <option value="">Auto-detect</option>
+                            <option value="ARCH full bleed E (36.00 x 48.00 Inches)">ARCH E (36 × 48 in)</option>
+                            <option value="ARCH full bleed E1 (30.00 x 42.00 Inches)">ARCH E1 (30 × 42 in)</option>
+                            <option value="ARCH full bleed D (24.00 x 36.00 Inches)">ARCH D (24 × 36 in)</option>
+                            <option value="ANSI full bleed D (22.00 x 34.00 Inches)">ANSI D (22 × 34 in)</option>
+                            <option value="ARCH full bleed C (18.00 x 24.00 Inches)">ARCH C (18 × 24 in)</option>
+                            <option value="ANSI full bleed C (17.00 x 22.00 Inches)">ANSI C (17 × 22 in)</option>
+                            <option value="ANSI full bleed B (11.00 x 17.00 Inches)">ANSI B (11 × 17 in)</option>
+                            <option value="ANSI full bleed A (8.50 x 11.00 Inches)">ANSI A (8.5 × 11 in)</option>
+                            <option value="__custom__">Custom...</option>
+                        </select>
+                        <input type="text" id="publish_modal_customPaperSize"
+                            placeholder="Exact AutoCAD paper size name"
+                            autocomplete="off" hidden />
+                    </div>
+                </div>
+                <div class="tool-setting">
+                    <div class="tool-setting-text">
                         <div class="tool-setting-title">Remove PDF layers</div>
                         <div class="tool-setting-desc">On: removes the saved PDF layer list from the combined output
                             while keeping drawing content visible.</div>
@@ -2340,10 +2561,10 @@
             </div>
         </div>
     </dialog>
-    <!-- Tool Settings: XREFs & Layers -->
+    <!-- Tool Settings: Modify XREFs & Layers -->
     <dialog id="manageLayersSettingsDlg">
         <div class="modal-header">
-            <div class="title">XREFs &amp; Layers Settings</div>
+            <div class="title">Modify XREFs &amp; Layers Settings</div>
             <button class="btn ghost" data-close-dialog="manageLayersSettingsDlg">Close</button>
         </div>
         <div class="modal-body stack tool-settings-body">
@@ -2357,7 +2578,7 @@
                 <div class="tool-setting">
                     <div class="tool-setting-text">
                         <div class="tool-setting-title">Auto-select selected-discipline DWGs</div>
-                        <div class="tool-setting-desc">On: when XREFs &amp; Layers is launched from a project, selects every
+                        <div class="tool-setting-desc">On: when Modify XREFs &amp; Layers is launched from a project, selects every
                             base-level DWG in the folder for your active discipline—Electrical, Mechanical, or Plumbing.
                             If the folder or DWGs cannot be found, the tool asks you to select them.</div>
                     </div>
@@ -2389,7 +2610,7 @@
                     <div class="tool-setting-text">
                         <div class="tool-setting-title">Default freeze patterns</div>
                         <div class="tool-setting-desc">Wildcards (* and ?) matched against layer names. Comma- or
-                            semicolon-separated. Pre-populates the To Freeze list in XREFs &amp; Layers (and runs
+                            semicolon-separated. Pre-populates the To Freeze list in Modify XREFs &amp; Layers (and runs
                             headlessly in Freeze/Thaw workflow steps).</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
@@ -2424,7 +2645,7 @@
     <!-- Tool Settings: Prepare CAD DWG for Reference -->
     <dialog id="cleanSettingsDlg">
         <div class="modal-header">
-            <div class="title">New Backgrounds Settings</div>
+            <div class="title">Prepare New Backgrounds Settings</div>
             <button class="btn ghost" data-close-dialog="cleanSettingsDlg">Close</button>
         </div>
         <div class="modal-body stack tool-settings-body">
@@ -2795,6 +3016,9 @@
                 <section class="help-topic" id="help-projects" data-help-topic="projects">
                     <h2>Projects</h2>
                     <p>Track jobs and their deliverables in List or Board view. Select a row or card to see the actions available for that item.</p>
+                    <h3>Working in Board view</h3>
+                    <p>Use <strong>Density</strong> to change how much each card shows. The arrow beside a column name collapses or expands it. The app remembers both choices.</p>
+                    <p>Drag a card between status columns to update its status. Click the deadline to change it, double-click the title to edit the deliverable, or use the pencil to rename it. Right-click the card or choose <strong>•••</strong> for more actions.</p>
                     <h3>Get started</h3>
                     <p><button type="button" class="btn-primary" data-click-action="startProjectTutorial">Start new user tutorial</button></p>
                     <p>Follow a short walkthrough to create a project, add a deliverable and due date, save, and find Publish in the command line.</p>
@@ -2878,16 +3102,16 @@
                         <li><strong>Publish:</strong> plot DWG layouts and combine the PDFs.</li>
                         <li><strong>Freeze / Thaw:</strong> change layer visibility in selected drawings.</li>
                         <li><strong>XREF:</strong> review references and repair their saved file paths.</li>
-                        <li><strong>New Backgrounds:</strong> find updated architectural backgrounds and replace the project's Xrefs.</li>
+                        <li><strong>Prepare New Backgrounds:</strong> find updated architectural backgrounds and replace the project's Xrefs.</li>
                         <li><strong>Clean Drawings:</strong> prepare cleaned copies of a titleblock and electrical drawings.</li>
-                        <li><strong>Archive:</strong> save a dated archive of discipline folders and Xrefs.</li>
+                        <li><strong>Save Backup:</strong> create a dated backup of discipline folders and Xrefs.</li>
                         <li><strong>Narrative / Plan Check:</strong> create documents from the bundled templates.</li>
                         <li><strong>Wire Sizer:</strong> open the conductor, voltage-drop, and conduit-fill tool.</li>
                     </ul>
                     <h3>Progress, results, and cancellation</h3>
                     <ul>
                         <li><strong>Activity tray:</strong> follow progress and open available results from the activity item. Use its cancellation control when a running tool needs to stop.</li>
-                        <li><strong>Queued:</strong> tools for the same project run one at a time. Tools for different projects can run together. Freeze / Thaw and New Backgrounds also run one at a time across projects.</li>
+                        <li><strong>Queued:</strong> tools for the same project run one at a time. Tools for different projects can run together. Freeze / Thaw and Prepare New Backgrounds also run one at a time across projects.</li>
                         <li><strong>Activity History:</strong> use the clock icon in the header or <strong>History</strong> in the tray to reopen results or rerun a finished tool, including cleared items.</li>
                         <li><strong>Failed run:</strong> read the activity error, check file access and the AutoCAD path, then retry after resolving the reported problem.</li>
                     </ul>
@@ -2923,8 +3147,8 @@
                         <li>Use <strong>Save &amp; Next Receipt</strong> when working through multiple receipts.</li>
                     </ul>
                     <h3>Export the week</h3>
-                    <p>Check the displayed week and totals, then choose <strong>Export Excel</strong>. The export includes the timesheet and project expense sheet. If an entry is missing, check that it was saved in the week you are exporting.</p>
-                    <p>Default PM initials and the timesheet storage folder are available in <strong>Settings &gt; Timesheets</strong>.</p>
+                    <p>Check the displayed week and totals, then choose <strong>Export Excel</strong>. On your first export, you will confirm where to save weekly timesheets and whether expense report PDFs go in the same folder or a separate folder. When a week includes expenses, a matching <strong>Expenses.pdf</strong> is generated automatically alongside the workbook (including any attached PDF receipts).</p>
+                    <p>Default PM initials, export folders, and automatic expense PDF settings are available in <strong>Settings &gt; Timesheets</strong>.</p>
                 </section>
                 <section class="help-topic" id="help-misc" data-help-topic="misc" hidden>
                     <h2>Setup &amp; troubleshooting</h2>
@@ -4855,11 +5079,11 @@
     <div id="updateCheckIndicator" class="corner-status" hidden>Checking for updates...</div>
     <!-- Heavy feature bundles (project-pages-editor, symbol_counter, panel_schedule_export, panel_schedule_ai)
          load on demand via script.js the first time the user opens them. -->
-    <script src="script.js?v=20261211-compact-tray"></script>
-    <script src="industry-projects.js?v=20261207-ux-pass5"></script>
+    <script src="script.js?v=20261211-local"></script>
+    <script src="industry-projects.js?v=20261211-board"></script>
     <script src="industry-shell.js?v=20261207-ux-pass5"></script>
     <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>
-    <script src="ai_assistant_ui.js?v=20261211-chat-scope"></script>
+    <script src="ai_assistant_ui.js?v=20261211-email-saves"></script>
     <script src="guided_copilot_ui.js?v=20261208-v1"></script>
 </body>
 

@@ -78,6 +78,36 @@ class ExpenseAttachmentUiTests(unittest.TestCase):
         self.assertIn(".image-preview-stage.is-dragging {", text)
         self.assertIn("@keyframes expense-thumb-sheen {", text)
 
+    def test_timesheet_export_folders_and_auto_pdf_ui_wiring(self):
+        html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        script = SCRIPT_JS_PATH.read_text(encoding="utf-8")
+        css = STYLES_CSS_PATH.read_text(encoding="utf-8")
+
+        for element_id in (
+            'id="timesheetExportFoldersDlg"',
+            'id="timesheetExportDirInput"',
+            'id="timesheetExportDirBrowseBtn"',
+            'id="timesheetExpenseDirWrap"',
+            'id="timesheetExpenseDirInput"',
+            'id="timesheetExpenseDirBrowseBtn"',
+            'id="timesheetAutoPdfCheckbox"',
+            'id="timesheetExportFoldersConfirmBtn"',
+            'id="settings_timesheetExportDir"',
+            'id="settings_autoPdfExpenseReport"',
+            'id="settings_expenseReportUseSeparateDir"',
+            'id="settings_expenseReportExportDir"',
+            'id="settings_resetTimesheetExportPaths"',
+        ):
+            self.assertIn(element_id, html)
+
+        self.assertIn("function confirmTimesheetExportFolders(", script)
+        self.assertIn("function syncTimesheetExportSettingsInputs()", script)
+        self.assertIn("window.pywebview.api.get_timesheet_export_defaults", script)
+        self.assertIn("timesheetExportPathsConfigured", script)
+        self.assertIn("expenseReportUseSeparateDir", script)
+        self.assertIn("autoPdfExpenseReport", script)
+        self.assertIn(".timesheet-export-folders-dialog {", css)
+
 
 if __name__ == "__main__":
     unittest.main()

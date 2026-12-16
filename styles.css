@@ -7864,6 +7864,12 @@ dialog::backdrop {
   font-weight: 700;
 }
 
+.activity-review-progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
 .activity-card-progress {
   position: relative;
   width: 100%;
@@ -10075,6 +10081,13 @@ dialog::backdrop {
   z-index: 1000;
 }
 
+.deliverable-tool-heading {
+  padding: .6rem .65rem .2rem;
+  font-size: .72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
 .deliverable-tool-menu.open {
   display: flex;
 }
@@ -10149,6 +10162,149 @@ dialog::backdrop {
 }
 
 /* Consolidated deliverable actions dropdown (single-button menu with submenus) */
+.submittal-review-badge,
+.submittal-review button {
+  border: 1px solid var(--glass-border);
+  background: var(--bg-tertiary);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 7px 11px;
+  cursor: pointer;
+  font: inherit;
+}
+.submittal-review-badge {
+  margin-right: 6px;
+  padding: 4px 8px;
+  color: var(--accent);
+  font-size: 12px;
+}
+dialog.submittal-review {
+  width: min(620px, 94vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: 24px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+dialog.submittal-review.review-dialog-wide {
+  width: min(740px, 95vw);
+}
+.submittal-review .reference-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  margin-bottom: 6px;
+}
+.submittal-review .review-row button { overflow-wrap: anywhere; min-width: 0; }
+.submittal-review .review-wrap-row { flex-wrap: wrap; align-items: center; }
+.submittal-review .review-clear-btn { flex: none; padding: 6px 10px; line-height: 1; }
+.submittal-review .review-submittal-hint:not(:empty) { display: block; margin-top: 4px; opacity: 0.8; font-size: 12px; }
+.submittal-review .review-candidates-more { margin: 8px 0 12px; }
+.submittal-review .review-candidates-more summary { cursor: pointer; font-size: 13px; opacity: 0.88; margin-bottom: 6px; }
+.submittal-review .review-candidate-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  color: var(--text);
+  background: var(--bg-secondary);
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  font: inherit;
+}
+.submittal-review .review-candidates-more .reference-list { max-height: 180px; overflow: auto; }
+.submittal-review .word-draft-preview { margin-top: 14px; }
+.submittal-review .word-draft-summary { flex: 1; align-self: center; }
+.submittal-review .word-draft-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.submittal-review .word-draft-rows {
+  display: grid;
+  gap: 10px;
+  max-height: 36vh;
+  overflow: auto;
+  margin: 10px 0;
+  padding-right: 2px;
+}
+.submittal-review .word-draft-row {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-primary, rgba(0, 0, 0, 0.14));
+}
+.submittal-review .word-draft-row.has-verify {
+  border-color: #eab308;
+  box-shadow: inset 3px 0 0 #eab308;
+}
+.submittal-review .word-draft-row textarea { margin: 6px 0; }
+.submittal-review .word-draft-row-del { flex: none; padding: 6px 10px; }
+.submittal-review .word-draft-export-row { justify-content: flex-end; margin-top: 8px; }
+.submittal-review .word-draft-history { margin-top: 14px; }
+.submittal-review .word-draft-history summary { cursor: pointer; font-weight: 600; }
+.submittal-review .word-draft-history-list { display: grid; gap: 8px; margin-top: 8px; }
+.submittal-review .word-draft-history-item {
+  padding: 9px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.submittal-review .review-running-card {
+  border-left: 3px solid var(--accent);
+}
+.submittal-review input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  background: var(--bg-secondary);
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font: inherit;
+}
+.submittal-review h2 { margin: 0 0 4px; }
+.submittal-review p { margin: 10px 0; }
+.submittal-review section {
+  margin: 14px 0;
+  background: var(--bg-secondary);
+  border: 1px solid var(--glass-border);
+  padding: 12px;
+  border-radius: 9px;
+}
+.submittal-review .review-row { display: flex; gap: 8px; }
+.rfi-picker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.rfi-picker :empty:is(small, div), .rfi-picker [hidden] { display: none; }
+.rfi-picker label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.rfi-picker label input { flex: none; width: auto; margin: 0; accent-color: var(--accent); }
+.rfi-picker .rfi-path { font-size: 13px; overflow-wrap: anywhere; }
+.rfi-picker img { max-width: 100%; max-height: 42vh; justify-self: center; }
+.rfi-picker .rfi-extras summary { cursor: pointer; }
+.rfi-picker .rfi-extras div { max-height: 140px; overflow: auto; }
+.rfi-picker .rfi-extras label { padding: 4px; }
+.submittal-review .review-auto-open { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; cursor: pointer; }
+.submittal-review .review-auto-open input { width: auto; margin: 0; accent-color: var(--accent); }
+.submittal-review select, .submittal-review textarea {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  background: var(--bg-secondary);
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+  padding: 9px;
+  font: inherit;
+}
+.submittal-review textarea { width: 100%; margin: 12px 0; resize: vertical; }
+.submittal-review .review-start { background: var(--accent); color: #06251c; font-weight: 600; }
+.submittal-review button:disabled { opacity: .6; cursor: wait; }
+.submittal-review button:hover { border-color: var(--accent); }
+.submittal-review [role="alert"]:not(:empty) { margin-bottom: 12px; color: var(--danger); }
+
 .deliverable-actions-dropdown {
   position: relative;
   display: inline-block;
@@ -10541,7 +10697,8 @@ dialog::backdrop {
 }
 
 .ts-task-col {
-  width: 60px;
+  /* Leave room for alphanumeric codes like 0.SV and the datalist arrow. */
+  width: 84px;
 }
 
 .ts-name-col {
@@ -12121,7 +12278,8 @@ dialog::backdrop {
   transform-origin: center center;
   border-radius: calc(var(--radius-sm) + 2px);
   box-shadow: 0 22px 50px rgba(2, 6, 23, 0.34);
-  will-change: transform;
+  /* No will-change: transform here. It makes WebView2 keep the image rasterized at
+     its fit size, so zooming in stretches a low-resolution bitmap. */
 }
 
 .image-preview-stage img[hidden] {
@@ -16263,6 +16421,12 @@ button.page-crumb:hover {
 
 
 
+.project-drawings { color: inherit; background: var(--surface, Canvas); border: 1px solid #8886; border-radius: 14px; }
+.project-drawings::backdrop { background: #10182866; }
+.project-drawings p { overflow-wrap: anywhere; font-size: 13px; }
+.project-drawings fieldset { border: 1px solid #8886; border-radius: 8px; }
+.project-drawings fieldset label { cursor: pointer; border-radius: 5px; }
+.project-drawings label:hover, .project-drawings label:has(:checked) { background: #4389ee22; }
 .clean-drawings-dialog { width: min(720px, 90vw); max-height: 85vh; overflow: auto; }
 .clean-drawings-dialog form > label { display: grid; gap: 6px; margin: 12px 0; }
 .clean-drawings-dialog fieldset { max-height: 240px; overflow: auto; margin: 16px 0; }
@@ -16275,7 +16439,7 @@ button.page-crumb:hover {
 .clean-drawings-size { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 12px 0; }
 .clean-drawings-size label { display: grid; gap: 6px; min-width: 0; }
 
-/* New Backgrounds Verification Dialog */
+/* Prepare New Backgrounds Verification Dialog */
 .new-backgrounds-dialog {
   --nbg-surface: color-mix(in srgb, var(--bg-tertiary) 70%, transparent);
   --nbg-input-bg: var(--input-bg, var(--bg));
@@ -17206,6 +17370,13 @@ button.page-crumb:hover {
 .publish-print-move .btn:disabled { opacity: 0.3; cursor: default; }
 .publish-print-list > li.publish-print-empty { display: block; cursor: default; }
 #publishPrintCount { margin-left: auto; }
+.publish-print-paper { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--glass-border); border-radius: 8px; }
+.publish-print-paper-row { display: flex; align-items: center; gap: 10px; }
+.publish-print-paper-row label { flex: 0 0 auto; white-space: nowrap; }
+.publish-print-paper-row select { flex: 1 1 auto; min-width: 0; }
+.publish-settings-paper-row select { flex: 1 1 auto; min-width: 0; max-width: 280px; }
+.tool-setting-select-stack { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 210px; }
+.tool-setting-select-stack select, .tool-setting-select-stack input { width: 100%; }
 
 /* ---- AutoCAD command switches dialog ---- */
 .plugin-commands-dialog {
@@ -17393,3 +17564,69 @@ button.page-crumb:hover {
 .local-project-manager-review-row.is-locked {
   border-left: 3px solid var(--danger, #dc2626);
 }
+
+.timesheet-export-folders-dialog {
+  width: min(560px, 92vw);
+}
+
+.timesheet-export-folders-dialog input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.timesheet-export-preview {
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border, rgba(148, 163, 184, 0.25));
+  background: var(--bg-tertiary, rgba(148, 163, 184, 0.08));
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.timesheet-export-preview-line {
+  overflow-wrap: anywhere;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+.timesheet-export-notice {
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  font-size: 0.82rem;
+}
+
+.timesheet-export-error {
+  color: var(--danger, #dc2626);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+#timesheets-panel .timesheet-table .ts-project-header td {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#timesheets-panel .ts-project-header button,
+#timesheets-panel .ts-project-tasks button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 6px 8px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+#timesheets-panel .ts-project-tasks { align-self: start; min-width: 0; }
+#timesheets-panel .ts-project-tasks summary { cursor: pointer; overflow-wrap: anywhere; }
+#timesheets-panel .ts-project-tasks button { margin-top: 6px; border-top: 1px solid currentColor; }
+#timesheets-panel .ts-project-tasks button:disabled { opacity: .65; cursor: default; }
+#timesheets-panel .ts-project-tasks button:enabled:hover,
+#timesheets-panel .ts-project-header button:hover { color: var(--accent); }
+#timesheets-panel .ts-entry-row[hidden] { display: none; }

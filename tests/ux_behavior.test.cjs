@@ -233,3 +233,21 @@ test('clearing filters exits attention, discards its snapshot and resets paginat
   assert.equal(resets, 1);
   assert.equal(renders, 1);
 });
+
+test('deadline shortcuts use local calendar days, exclude finished overdue items and roll over at midnight', () => {
+  const scope = context();
+  vm.runInContext(extract('matchesDeadlinePeriod'), scope);
+  const now = new Date(2026, 11, 11, 8);
+  const noon = new Date(2026, 11, 11, 12);
+  const next = new Date(2026, 11, 12);
+  const matches = scope.matchesDeadlinePeriod;
+  assert.equal(matches({}, 'today', noon, now), true);
+  assert.equal(matches({}, 'today', next, now), false);
+  assert.equal(matches({}, 'overdue', noon, now), false);
+  assert.equal(matches({}, 'overdue', noon, next), true);
+  assert.equal(matches({statuses: ['Complete']}, 'overdue', noon, next), false);
+  assert.equal(matches({}, 'today', null, now), false);
+  assert.equal(matches({}, 'all', null, now), true);
+  assert.equal(matches({}, 'soon', next, now), true);
+  assert.equal(matches({}, 'future', new Date(2026, 11, 13), now), true);
+});

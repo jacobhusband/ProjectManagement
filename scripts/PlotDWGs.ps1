@@ -2,6 +2,7 @@ param(
   [string]$AcadCore,
   $AutoDetectPaperSize = "true",
   $AutoAcceptDetectedPaperSize = "false",
+  [string]$PaperSize = "",
   [int]$ShrinkPercent = 100,
   $StripPdfLayers = "true",
   $RefreshExcelOleLinks = "true",
@@ -376,7 +377,11 @@ $paperSizes = @(
   "ARCH full bleed E (36.00 x 48.00 Inches)",
   "ARCH full bleed E1 (30.00 x 42.00 Inches)",
   "ARCH full bleed D (24.00 x 36.00 Inches)",
-  "ANSI full bleed D (22.00 x 34.00 Inches)"
+  "ANSI full bleed D (22.00 x 34.00 Inches)",
+  "ARCH full bleed C (18.00 x 24.00 Inches)",
+  "ANSI full bleed C (17.00 x 22.00 Inches)",
+  "ANSI full bleed B (11.00 x 17.00 Inches)",
+  "ANSI full bleed A (8.50 x 11.00 Inches)"
 )
 
 # --- SCRIPT AND PYTHON VALIDATION ---
@@ -424,6 +429,9 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   }
   if ($PSBoundParameters.ContainsKey('AutoAcceptDetectedPaperSize')) {
     $argsList += @("-AutoAcceptDetectedPaperSize", $AutoAcceptDetectedPaperSize)
+  }
+  if ($PSBoundParameters.ContainsKey('PaperSize') -and -not [string]::IsNullOrWhiteSpace($PaperSize)) {
+    $argsList += @("-PaperSize", $PaperSize)
   }
   if ($PSBoundParameters.ContainsKey('ShrinkPercent')) {
     $argsList += @("-ShrinkPercent", $ShrinkPercent)
@@ -783,9 +791,14 @@ if (-not [string]::IsNullOrWhiteSpace($inputFolder)) {
 }
 
 # --- Detect paper size from existing project PDFs ---
+$explicitPaperSize = if ($null -ne $PaperSize) { $PaperSize.Trim() } else { "" }
 $detectedPaperSize = ""
 $detectionStatus = "not_checked"
-if ($AutoDetectPaperSize) {
+if (-not [string]::IsNullOrWhiteSpace($explicitPaperSize)) {
+  Write-Host "PROGRESS: Using selected paper size: $explicitPaperSize"
+  $detectionStatus = "selected"
+}
+elseif ($AutoDetectPaperSize) {
   if (Test-Path $detectSizeScriptPath) {
     Write-Host "PROGRESS: Detecting paper size from existing PDFs..."
     try {
@@ -833,7 +846,11 @@ else {
 
 # --- Automatically accept a valid detected size or ask the user for one ---
 $selectedPaperSize = ""
-if ($AutoAcceptDetectedPaperSize -and $detectionStatus -eq "detected" -and $detectedPaperSize) {
+if (-not [string]::IsNullOrWhiteSpace($explicitPaperSize)) {
+  $selectedPaperSize = $explicitPaperSize
+  Write-Host "PROGRESS: TRACE branch=paper_size_preselected"
+}
+elseif ($AutoAcceptDetectedPaperSize -and $detectionStatus -eq "detected" -and $detectedPaperSize) {
   $selectedPaperSize = $detectedPaperSize
   Write-Host "PROGRESS: Automatically using detected paper size: $selectedPaperSize"
   Write-Host "PROGRESS: TRACE branch=paper_size_auto_accepted"
@@ -1060,6 +1077,7 @@ function Invoke-CorePlotAttempt {
   $lispFile = Join-Path $env:TEMP "plot_layouts_$attemptId.lsp"
   $scriptFile = Join-Path $env:TEMP "run_plot_$attemptId.scr"
   $lispOutputDir = $OutputDirectory -replace '\\', '\\'
+  $lispPaperSize = ($PaperSize -replace '\\', '\\') -replace '"', '\"'
   $oleRefreshEnabledLiteral = if ($RefreshOleLinks) { "T" } else { "nil" }
   $oleRefreshAttemptedLiteral = if ($OleRefreshAlreadyAttempted) { "T" } else { "nil" }
 
@@ -1259,7 +1277,7 @@ function Invoke-CorePlotAttempt {
           (AciesLog (strcat "$layoutOrderMarker" (itoa layout-index) ":" layout-name "|"))
           (setvar "CTAB" layout-name)
           (setq pdfName (strcat "$lispOutputDir\\" "$DwgNameWithoutExt" "-" layout-name ".pdf"))
-          (command "-PLOT" "Y" "" "DWG to PDF.pc3" "$PaperSize" "I" "L" "N" "L" "1:1" "0.00,0.00" "Y" "510-monochrome.ctb" "Y" "N" "N" "N" pdfName "N" "Y")
+          (command "-PLOT" "Y" "" "DWG to PDF.pc3" "$lispPaperSize" "I" "L" "N" "L" "1:1" "0.00,0.00" "Y" "510-monochrome.ctb" "Y" "N" "N" "N" pdfName "N" "Y")
         )
         (AciesRestorePlotSettings)
         (command "_.QUIT")

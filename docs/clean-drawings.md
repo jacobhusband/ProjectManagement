@@ -90,8 +90,17 @@ of review-required files occurs.
 Original drawings are never saved. A failure retains local working files and logs,
 reports their location, and does not deliver a partial successful batch. A failure
 during the final copy can leave a `.incomplete-*` directory in `Cleaned CAD`.
-The tool allows one cleanup batch at a time per app process. Each worker has a
-five-minute timeout. Cancellation during processing is not implemented in this version.
+The tool allows one cleanup batch at a time per app process, running independent
+per-drawing stages across parallel Core Console workers (override with
+`ACIES_CLEAN_WORKERS`), checking source file versions between major stages so
+mid-run edits fail fast, and supporting cancellation from the activity tray
+(terminating active Core Console workers and cleaning up the temporary workspace).
+Each worker has a five-minute timeout. The confirmation dialog also lets you pick
+between Full 3-way PDF comparison (default), Fast 2-way comparison (Reference vs.
+Cleaned, skipping Original plots), or structural/reopen validation only, and
+defaults to reusing SHA-256 verified local stage checkpoints
+(`%LOCALAPPDATA%\ACIES\CleanDrawingsCache`) so interrupted runs resume where they
+left off and single-sheet edits only reprocess the changed drawing(s).
 
 The picker recommends a titleblock only when exactly one paper-space reference
 has a titleblock filename token such as `TB`, `TBLK` or `titleblock`. Otherwise an

@@ -17,7 +17,7 @@ import re
 import shutil
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import clean_drawings
 import project_setup
@@ -277,7 +277,7 @@ def _score_rcp(item):
 
 def _score_floor_plan(item):
     name = item["fileName"]
-    if TITLEBLOCK_RE.search(name) or re.search(r"(?i)(?:rcp|ceiling)", name):
+    if TITLEBLOCK_RE.search(name) or re.search(r"(?i)(?:rcp|ceiling|(?<![a-z])roof(?:[ _-]*plan)?(?![a-z]))", name):
         return 0
     # Sheet wrappers may contain "plan" even when they only show a storefront or site.
     if re.search(r"(?i)(?:^|[^a-z])(?:site(?:[ _-]*plan)?|elevations?|sections?|storefront)(?:[^a-z]|$)", name):
@@ -431,7 +431,14 @@ def discover_arch_backgrounds(arch_folder, xrefs_folder, autocad_path="", projec
         ranked = [r for r in ranked if r[0] > 0]
         if not ranked:
             return ""
-        ranked.sort(key=lambda r: (-r[0], -r[1], -r[2]))
+        # Within one issue, prefer the entrance level for the single-sheet default.
+        # Keep specialty power plans and newer releases ahead of that tie-break.
+        def rank(row):
+            score, date, modified, item = row
+            zone = _extract_zone(item["fileName"]) if scorer is _score_floor_plan else None
+            ground = bool(zone and zone[0].endswith("level-1"))
+            return (-score, -date, not ground, -modified)
+        ranked.sort(key=rank)
         return ranked[0][3]["id"]
 
     rec_tb = best_match(_score_titleblock)
@@ -840,7 +847,7 @@ def _standalone_frame_box(lines, override=""):
     return best
 
 
-def _plan_viewport(viewports, width, height):
+def _plan_viewport(viewports, width, height, *, power=False):
     # Revit exports can contain only small legend/detail viewports on the right.
     def usable(v):
         w, h = v["width"], v["height"]
@@ -848,7 +855,16 @@ def _plan_viewport(viewports, width, height):
         return (v.get("customScale", 0) > 0 and w * h >= width * height * .12
                 and x - w / 2 >= -.5 and x + w / 2 <= width + .5
                 and y - h / 2 >= -.5 and y + h / 2 <= height + .5)
-    return max(filter(usable, viewports), key=lambda v: v["width"] * v["height"], default=None)
+    if not power:
+        return max(filter(usable, viewports), key=lambda v: v["width"] * v["height"], default=None)
+
+    def priority(v):
+        layout = v.get("layout", "")
+        return (bool(re.search(r"(?i)power|outlet|floor[ _-]*plan", layout)), v["width"] * v["height"])
+
+    return max((v for v in viewports if usable(v) and not re.search(
+        r"(?i)demo|ceiling|\brcp\b|roof|lighting|legend|detail", v.get("layout", ""))),
+        key=priority, default=None)
 
 
 def _wall_groups(boxes):
@@ -966,12 +982,24 @@ def _floor_region(prep):
     if len(groups) == 1:
         return None
 
-    main = max(groups, key=len)
+    # Duplicate plans sometimes include a diagonal crossing one copy. Prefer
+    # the compact version only when wall counts tie.
+    def group_rank(group):
+        x, y, right, top = zip(*group)
+        return len(group), -(max(right)-min(x))*(max(top)-min(y))
+
+    main = max(groups, key=group_rank)
     if len(main) < max(20, len(boxes) * .35):
         return None
     x, y, right, top = zip(*main)
     w, h = max(right) - min(x), max(top) - min(y)
     if min(w, h) < 120:
+        return None
+    # Neighbouring wings of the same building can be separated by a lobby.
+    # Keep both if the full footprint is close to the proposed crop on both axes.
+    if (original["MaxX"] - original["MinX"] < 2.1*w and
+            original["MaxY"] - original["MinY"] < 2.1*h and
+            any(g is not main and len(g) >= .2*len(main) for g in groups)):
         return None
     # Leave room for doors and adjacent fixtures. Ignore minor changes in framing.
     if (original["MaxX"] - original["MinX"] < 1.4 * w and
@@ -997,6 +1025,11 @@ def _apply_floor_region(prep, vps, manual, warnings, name):
     if equipment:
         return dict(prep, planExtents=equipment, equipmentPlan=True, boundedPlan=True), []
     region = _floor_region(prep)
+    if region and re.search(r"(?i)(?:[-_]AQ[-_]ER|equipment[ _-]rm)", name) and prep.get("equipment"):
+        # The wall-group crop has 36 inches of padding. Keep 24 inches
+        # around equipment rooms so the full room can fit a larger scale.
+        room = {key: value + (12 if key.startswith("Min") else -12) for key, value in region.items()}
+        return dict(prep, planExtents=room, equipmentPlan=True, boundedPlan=True), []
     if region:
         warnings.append(f"{name}: separated wall groups. Verify the selected plan and crop.")
         # A broad or twisted architectural viewport can undo the crop.
@@ -1017,12 +1050,41 @@ def _validate_crop(crop, source_id, local):
     return {k: box[k] for k in keys}
 
 
-def _layout_plan(viewports, prep, width, height, strip_left):
+def _upper_plan_center(top, bottom, height):
+    # Leave the lower field open for notes. Inset short plans from the
+    # architect's upper border without sacrificing scale or clipping the view.
+    spare = max(0, top - bottom - height)
+    return top - height/2 - min(1.25, max(0, spare - 4)*.18)
+
+
+def _place_sheet_view(view, width, height, strip_left):
+    """Keep the architectural model target and twist independent of paper location."""
+    left, bottom, top = .85, 1.25, height - .60
+    right = (strip_left if 10 < strip_left < width else width - 4) - .25
+    w, h = view["width"], view["height"]
+    scale = view["customScale"]
+    if right <= left or top <= bottom:
+        return None
+    if w > (right-left)*1.03 or h > (top-bottom)*1.03:
+        divisor = next((d for d in (24,32,48,64,96,128,192,384,768,1536)
+                        if w/scale <= d*(right-left) and h/scale <= d*(top-bottom)), None)
+        if not divisor:
+            return None
+        w, h, scale = w/scale/divisor, h/scale/divisor, 1/divisor
+    # Standard architectural layouts often include a narrow nonprinting rim.
+    w, h = min(w, right-left), min(h, top-bottom)
+    return dict(view, centerX=(right+left)/2, centerY=_upper_plan_center(top, bottom, h), width=w, height=h,
+                viewHeight=h/scale, customScale=scale)
+
+
+def _layout_plan(viewports, prep, width, height, strip_left, *, power=True):
     """Mirror a usable sheet viewport. Reframe clipped/off-page plans at a drafting scale."""
-    mirror = _plan_viewport(viewports, width, height)
+    mirror = _plan_viewport(viewports, width, height, power=power)
     box = prep.get("planExtents")
-    if not box or (mirror and abs(mirror.get("twistAngle", 0)) > .0001):
-        return mirror
+    if mirror and (not box or prep.get("recoveredView") or abs(mirror.get("twistAngle", 0)) > .0001):
+        return _place_sheet_view(mirror, width, height, strip_left) if power else mirror
+    if not box:
+        return None
     x0, y0, x1, y1 = (box[key] for key in ("MinX", "MinY", "MaxX", "MaxY"))
     if x1 <= x0 or y1 <= y0:
         return mirror
@@ -1030,7 +1092,9 @@ def _layout_plan(viewports, prep, width, height, strip_left):
     right = (strip_left if 10 < strip_left < width else width-4) - .25
     bottom, top = 1.25, height-.72
     scales = (48, 64, 96, 128, 192, 384, 768, 1536)
-    if prep.get("equipmentPlan") or prep.get("manualCrop"):
+    if prep.get("equipmentPlan"):
+        scales = (24, 32) + scales
+    elif prep.get("manualCrop"):
         scales = (32,) + scales
     if mirror:
         scale = mirror["customScale"]
@@ -1049,17 +1113,124 @@ def _layout_plan(viewports, prep, width, height, strip_left):
         h = (y1-y0)/divisor + 2*pad
         if w > right-left or h > top-bottom:
             continue
+        if (power and not prep.get("manualCrop") and not prep.get("suitePlan")
+                and right-left-w < 5.6 and top-bottom-h < 4 and divisor < 96):
+            continue
         if prep.get("tenant") and h > height*.75:
             continue
         # Keep space for notes beside tall plans or below wide plans.
-        side = right-left-w >= 5.6 and not prep.get("equipmentPlan")
+        side = (right-left-w >= 5.6 and not prep.get("equipmentPlan")
+                and (not power or h > (top-bottom)*.6 or prep.get("suitePlan")))
         region_right = right-min(7.65, right-left-w) if side else right
         if side and prep.get("suitePlan"):
             region_right = left+w
         center_y = (bottom+top)/2 if side else top-h/2
+        if power and not side and not prep.get("manualCrop"):
+            center_y = _upper_plan_center(top, bottom, h)
         return dict(centerX=(left+region_right)/2, centerY=center_y, width=w, height=h,
                     viewTargetX=(x0+x1)/2, viewTargetY=(y0+y1)/2, viewCenterX=0,
                     viewCenterY=0, viewHeight=h*divisor, customScale=1/divisor, twistAngle=0)
+    return None
+
+
+def _viewport_spec(view):
+    keys = ("centerX", "centerY", "width", "height", "viewTargetX", "viewTargetY",
+            "viewCenterX", "viewCenterY", "viewHeight", "customScale", "twistAngle")
+    return {k[0].upper() + k[1:]: view.get(k, 0) for k in keys}
+
+
+def _power_detail(prep, cx, cy, w, h):
+    """Use equipment and outlet locations or a separately labelled room plan."""
+    hints = prep.get("detailHints") or []
+    if not hints or len(hints) >= 2000:
+        return None
+
+    def extent(points, pad):
+        xs, ys = zip(*points)
+        return ((max(xs)+min(xs))/2, (max(ys)+min(ys))/2,
+                max(xs)-min(xs)+pad*2, max(ys)-min(ys)+pad*2)
+
+    tags = {(round(x),round(y)) for x,y,k in hints if k == 1}
+    outlets = {(round(x),round(y)) for x,y,k in hints if k == 3}
+    if len(tags) >= 4 and len(outlets) >= 3:
+        x, y, dw, dh = extent(tags | outlets, 72)
+        if (dw <= min(720,w*.5) and dh <= min(720,h*.5)
+                and abs(x-cx)+dw/2 <= w/2 and abs(y-cy)+dh/2 <= h/2):
+            return x,y,dw,dh
+
+    labels = {(round(x),round(y)) for x,y,k in hints if k == 2}
+    if len(labels) < 5:
+        return None
+    candidates = []
+    for group in _wall_groups(prep.get("wallBoxes") or []):
+        if len(group) < 40:
+            continue
+        x,y,dw,dh = extent([(l,b) for l,b,r,t in group] + [(r,t) for l,b,r,t in group], 16)
+        if abs(x-cx) < (w+dw)/2 and abs(y-cy) < (h+dh)/2:
+            continue
+        if (min(dw,dh) >= 180 and dw*dh < w*h*.65 and
+                sum(abs(px-x)<=dw/2 and abs(py-y)<=dh/2 for px,py in labels) >= 5):
+            candidates.append((x,y,dw,dh))
+    return candidates[0] if len(candidates)==1 else None
+
+
+def _power_pair(view, prep, width, height, strip_left):
+    """Pack a pair of model windows, leaving room for the template notes column."""
+    if (not view or prep.get("insunits") != 1 or not 10 < strip_left < width
+            or any(prep.get(k) for k in ("manualCrop","suitePlan","equipmentPlan","tenant","recoveredView"))
+            or abs(view.get("twistAngle",0)) > 1e-6 or not prep.get("planExtents")):
+        return None
+    scale = view["customScale"]
+    if not 0 < scale <= 1/96:
+        return None
+    left, divider = (1.55 if width >= 36 else .78), strip_left-5.8
+    usable, available = divider-left-.8, height-2.6
+    cx = view["viewTargetX"] + view["viewCenterX"]
+    cy = view["viewTargetY"] + view["viewCenterY"]
+    w, h = view["width"]/scale, view["height"]/scale
+    mid = (left+divider)/2
+
+    def window(px, py, x, y, pw, ph, ratio):
+        return dict(CenterX=px, CenterY=py, ViewTargetX=x, ViewTargetY=y, ViewCenterX=0,
+                    ViewCenterY=0, Width=pw, Height=ph, CustomScale=ratio, ViewHeight=ph/ratio, TwistAngle=0)
+
+    def pair(one, two, title, second_title, split=0):
+        return dict(ExactViewport=one, SecondViewport=two, ViewTitle=title,
+                    SecondViewTitle=second_title, PlanDivider=divider, ColumnBreak=split)
+
+    # Split an elongated floor only when BOTH halves fit at a larger standard
+    # scale. Each half includes three feet beyond the common cut.
+    if max(w,h) >= 2.5*min(w,h) and not prep.get("boundedPlan"):
+        for d in (48,64,96,128):
+            if 1/d <= scale:
+                break
+            if h > w and w/d <= usable/2-.4 and (h/2+36)/d <= available:
+                ph = (h/2+36)/d
+                offset = h/4-18
+                return pair(window((left+mid)/2,height/2,cx,cy+offset,w/d,ph,1/d),
+                            window((mid+divider)/2,height/2,cx,cy-offset,w/d,ph,1/d),
+                            "POWER PLAN - PART A","POWER PLAN - PART B",mid)
+            if w > h and (w/2+36)/d <= usable and 2*h/d+1 <= available:
+                pw = (w/2+36)/d
+                offset = w/4-18
+                return pair(window(mid,height*.25,cx-offset,cy,pw,h/d,1/d),
+                            window(mid,height*.75,cx+offset,cy,pw,h/d,1/d),
+                            "POWER PLAN - PART A","POWER PLAN - PART B")
+
+    # Keep the original overview at its original scale. Only use spare paper
+    # for a detail, and never enlarge a guessed region on an unbounded site.
+    pw, ph = view["width"], view["height"]
+    room = available-ph-1.1
+    if not prep.get("boundedPlan") or pw > usable or room < 6 or w < 1.8*h:
+        return None
+    detail = _power_detail(prep,cx,cy,w,h)
+    if detail:
+        x,y,dw,dh = detail
+        for d in (48,64,96):
+            if 1/d > scale and dw/d <= usable and dh/d <= room:
+                return pair(window(mid,1.4+room/2,x,y,dw/d,dh/d,1/d),
+                            window(mid,height-1.2-ph/2,cx,cy,pw,ph,scale),
+                            "ENLARGED POWER PLAN","OVERALL POWER PLAN")
     return None
 
 
@@ -1535,8 +1706,30 @@ def apply_backgrounds(
             out_xref = stage_xrefs / filename
             options = _shell_options(src_info, source_map.values(), workspace) if role == "floor_plan" else {}
             job = {"Operation": "setup-prep-xref", "Output": str(out_xref)}
+            arch_info = inspected_by_path.get(os.path.normcase(os.path.normpath(str(local_path))), {})
+            links = arch_info.get("planLinks", [])
+
+            def inspect_dependencies(paths):
+                return worker(acad, dll, seed, {"Operation": "setup-inspect", "Files": paths}, workspace)["files"]
+
+            dependencies = _plan_dependencies(src_info, source_map.values(), links, local_path, inspect_dependencies)
             job["Setup"] = {"StyleBackground": True, **options}
+            external = {}
+            if arch_info.get("error") and links:
+                # Native binding can crash on databases containing erased objects.
+                # Preserve verified relative attachments on these backgrounds.
+                external = _external_plan_files(dependencies)
+                for raw in links:
+                    if raw not in dependencies or _relative_plan_path(raw) not in external:
+                        warnings.append(f"{filename}: unresolved nested Xref: {raw}")
+                if external:
+                    warnings.append(f"{filename}: inspection failed. Kept nested DWGs as relative references.")
+                    _copy_plan_files(external, stage_xrefs)
+            else:
+                job["Setup"]["PlanDependencies"] = dependencies
             prep_res = worker(acad, dll, local_path, job, workspace)
+            for message in (prep_res or {}).get("nestedWarnings", []):
+                warnings.append(f"{filename}: {message}")
             if options and not (prep_res or {}).get("shellEntities"):
                 warnings.append(f"{src_info['fileName']}: could not verify the companion shell. Check exterior walls.")
             if not out_xref.is_file():
@@ -1544,15 +1737,19 @@ def apply_backgrounds(
             final_xref = Path(xrefs_folder) / filename
             if final_xref.exists():
                 raise ValueError(f"Existing plan Xref preserved. Select {final_xref.name} from Xrefs.")
+            _copy_plan_files(external, Path(xrefs_folder))
             with out_xref.open("rb") as source, final_xref.open("xb") as destination:
                 shutil.copyfileobj(source, destination)
             xrefs_prepared.append(str(final_xref))
-            arch_info = inspected_by_path.get(os.path.normcase(os.path.normpath(str(local_path))), {})
             vps = arch_info.get("viewports") or []
             if role == "floor_plan":
                 prep_res, vps = _apply_floor_region(prep_res or {}, vps, manual_box if apply_manual_crop else None, warnings, src_info["fileName"])
+            if arch_info.get("error") and vps and role == "floor_plan":
+                warnings.append(f"{filename}: using recovered architectural views. Verify the plan and scale.")
+                prep_res = dict(prep_res or {}, recoveredView=True)
             primary_vp = (_plan_viewport(vps, sheet_width, sheet_height) if role == "site_plan"
-                          else _layout_plan(vps, prep_res or {}, sheet_width, sheet_height, title_strip_left_x))
+                          else _layout_plan(vps, prep_res or {}, sheet_width, sheet_height, title_strip_left_x,
+                                            power=role == "floor_plan"))
             if role == "floor_plan" and apply_manual_crop and manual_box and not primary_vp:
                 raise ValueError("Selected floor area cannot fit the sheet. Choose a smaller area.")
             meta_entry = {
@@ -1561,6 +1758,8 @@ def apply_backgrounds(
                 "relPath": f"..\\Xrefs\\{filename}",
                 "layer": xref_layers.get(role, "E-XREF-ARCH"),
                 "exactViewport": primary_vp,
+                "powerPair": (_power_pair(primary_vp, prep_res or {}, sheet_width, sheet_height,
+                                          title_strip_left_x) if role == "floor_plan" else None),
                 "viewTitleAnchor": arch_info.get("viewTitleAnchor"),
                 "modelExtents": (prep_res or {}).get("modelExtents") or arch_info.get("modelExtents"),
             }
@@ -1666,20 +1865,15 @@ def apply_backgrounds(
                 if role_info.get("needsViewport"):
                     if plan_meta.get("exactViewport"):
                         ev = plan_meta["exactViewport"]
-                        setup_spec["ExactViewport"] = {
-                            "CenterX": ev["centerX"],
-                            "CenterY": ev["centerY"],
-                            "Width": ev["width"],
-                            "Height": ev["height"],
-                            "ViewTargetX": ev["viewTargetX"],
-                            "ViewTargetY": ev["viewTargetY"],
-                            "ViewCenterX": ev["viewCenterX"],
-                            "ViewCenterY": ev["viewCenterY"],
-                            "ViewHeight": ev["viewHeight"],
-                            "CustomScale": ev["customScale"],
-                            "TwistAngle": ev.get("twistAngle", 0.0),
-                        }
-                        if plan_meta.get("viewTitleAnchor"):
+                        setup_spec["ExactViewport"] = _viewport_spec(ev)
+                        pair = plan_meta.get("powerPair")
+                        if (pair and bg_role == "floor_plan" and
+                                (role_info.get("role") == "power_plan" or "POWER PLAN" in base_title.upper())
+                                and setup_spec["ViewTitleBlockName"].upper().endswith("-R")):
+                            setup_spec.update(pair)
+                            warnings.append(f"{sheet_path.name}: {pair['ViewTitle']} and {pair['SecondViewTitle']}. "
+                                            "Verify the automatic division and coverage before issue.")
+                        elif plan_meta.get("viewTitleAnchor"):
                             vta = plan_meta["viewTitleAnchor"]
                             setup_spec["ViewTitlePosition"] = {"X": vta["x"], "Y": vta["y"]}
                     elif plan_meta.get("modelExtents"):
@@ -1702,6 +1896,8 @@ def apply_backgrounds(
                     {"Operation": "setup-apply", "Output": str(staged_out), "Setup": setup_spec},
                     workspace,
                 )
+                if setup_spec.get("SecondViewport") and (apply_res or {}).get("viewportCount") != 2:
+                    raise ValueError("The CAD worker did not create both power views. Update the bundled worker.")
                 if staged_out.is_file():
                     shutil.copy2(staged_out, sheet_path)
                     if role_info.get("needsViewport") and not (apply_res or {}).get("viewportCreated"):
@@ -1759,6 +1955,110 @@ def _region_preview_data(prep):
                 backgroundStyle=prep.get("backgroundStyle"))
 
 
+def _reserved_plan_name(part):
+    if hasattr(os.path, "isreserved"):
+        return os.path.isreserved(part)
+    return PureWindowsPath(part).is_reserved()
+
+
+def _relative_plan_path(raw):
+    rel = PureWindowsPath(raw)
+    if (rel.anchor or not rel.parts or ".." in rel.parts or
+            any(re.search(r'[<>:"|?*]|[. ]$', part) or _reserved_plan_name(part) for part in rel.parts)):
+        return None
+    return Path(*rel.parts) if rel.suffix.lower() == ".dwg" else Path(*rel.parts[:-1], rel.name + ".dwg")
+
+
+def _external_plan_files(dependencies):
+    files = {}
+    for raw, path in dependencies.items():
+        rel = _relative_plan_path(raw)
+        if rel is None:
+            continue
+        for child in Path(path).parent.glob("*.dwg"):
+            target = rel.parent / child.name
+            if target in files and not filecmp.cmp(files[target], child, shallow=False):
+                raise ValueError(f"Conflicting nested Xrefs: {target}")
+            files[target] = child
+    return files
+
+
+def _copy_plan_files(files, root):
+    for rel, source in files.items():
+        target = root / rel
+        if not target.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f"Invalid nested Xref destination: {rel}")
+        if target.exists():
+            if not filecmp.cmp(target, source, shallow=False):
+                raise ValueError(f"Existing nested Xref preserved: {rel}")
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def _plan_dependencies(source, sources, links, local, inspect=None):
+    """Stage unique matches from the same delivery, never follow a DWG-supplied path."""
+    def folder(item):
+        return Path(item["entryName"] if item["kind"] == "zipEntry" else item["path"]).parent
+
+    base = folder(source)
+    result = {}
+    staged = set()
+    pending = []
+    sources = list(sources)
+    for index, raw in enumerate(sorted(set(links))):
+        name = PureWindowsPath(raw).name
+        if not name.lower().endswith(".dwg"):
+            name += ".dwg"
+        candidates = []
+        for item in sources:
+            if (item["kind"] != source["kind"] or item.get("zipPath") != source.get("zipPath")
+                    or item.get("landlord") != source.get("landlord") or item["id"] == source["id"]
+                    or item["fileName"].casefold() != name.casefold()):
+                continue
+            directory = folder(item)
+            if directory != base:
+                if base not in directory.parents:
+                    continue
+                suffix = PureWindowsPath(directory.relative_to(base) / name)
+                if PureWindowsPath(*PureWindowsPath(raw).parts[-len(suffix.parts):]) != suffix:
+                    continue
+            candidates.append(item)
+        if len(candidates) == 1:
+            child = candidates[0]
+            path = _materialize_source(child, Path(local).parent / "dependencies" / str(index))
+            result[raw] = str(path)
+            pending.append((child, path))
+            staged.add(path)
+
+    # AutoCAD resolves deeper links relative to their immediate parent. Keep
+    # branches isolated and stop at cycles, ambiguous matches or excessive depth.
+    for _ in range(8):
+        if not pending or inspect is None:
+            break
+        records = inspect([str(path) for _, path in pending])
+        by_path = {Path(rec["file"]): rec for rec in records if rec.get("file")}
+        level, pending = pending, []
+        for parent, path in level:
+            for raw in by_path.get(path, {}).get("planLinks", []):
+                leaf = PureWindowsPath(raw).name
+                if not leaf.lower().endswith(".dwg"):
+                    leaf += ".dwg"
+                siblings = [item for item in sources if item["fileName"].casefold() == leaf.casefold()
+                            and _delivery(item) == _delivery(parent) and item["kind"] == parent["kind"]]
+                if len(siblings) != 1 or len(staged) >= 64:
+                    continue
+                item = siblings[0]
+                target = path.parent / item["fileName"]
+                if target in staged or item["id"] == source["id"]:
+                    continue
+                copied = _materialize_source(item, path.parent)
+                staged.add(copied)
+                pending.append((item, copied))
+    return result
+
+
 def _shell_options(source, sources, workspace):
     """Pair only a same-folder shell. Core Console verifies the link and transform."""
     name = source["fileName"]
@@ -1794,8 +2094,24 @@ def preview_floor_regions(project_root, arch, xrefs, source_id, autocad_path="")
         stage = Path(folder)
         local = _materialize_source(source, stage / "input")
         digest = hashlib.sha256(local.read_bytes()).hexdigest()
-        prep = clean_drawings.run_worker(acad, clean_drawings.plugin_for(acad), local, {
+        dll = clean_drawings.plugin_for(acad)
+        seed = stage / "seed.dwg"
+        shutil.copyfile(local, seed)
+
+        def inspect_dependencies(paths):
+            return clean_drawings.run_worker(acad, dll, seed, {
+                "Operation": "setup-inspect", "Files": paths}, stage)["files"]
+
+        inspection = inspect_dependencies([str(local)])[0]
+        links = inspection.get("planLinks", [])
+        sources = discovery["sourceMap"].values()
+        dependencies = _plan_dependencies(source, sources, links, local, inspect_dependencies)
+        if inspection.get("error"):
+            _copy_plan_files(_external_plan_files(dependencies), local.parent)
+            dependencies = None
+        prep = clean_drawings.run_worker(acad, dll, local, {
             "Operation": "setup-prep-xref", "Output": str(stage / "preview.dwg"),
-            "Setup": {"RegionPreview": True, "StyleBackground": True, **_shell_options(source, discovery["sourceMap"].values(), stage)}}, stage)
+            "Setup": {"RegionPreview": True, "StyleBackground": True, "PlanDependencies": dependencies,
+                      **_shell_options(source, sources, stage)}}, stage)
         return dict(_region_preview_data(prep), sourceId=source_id, digest=digest,
                     name=source["fileName"], status="success")

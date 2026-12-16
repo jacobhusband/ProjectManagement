@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 AGENT_CLAUDE = "claude"
 AGENT_CODEX = "codex"
+CODEX_MODEL = "gpt-6.3-astra"
 AGENT_ANTIGRAVITY = "antigravity"
 SUPPORTED_AGENTS = (AGENT_CLAUDE, AGENT_CODEX, AGENT_ANTIGRAVITY)
 
@@ -433,6 +434,10 @@ CODEX_LOCKDOWN_ARGS: Tuple[str, ...] = (
     "mcp_servers.node_repl.enabled=false",  # computer-use and browser executor
     "-c",
     "notify=[]",  # the computer-use turn-ended hook
+    "-c",
+    # Runs are headless, so nobody can answer an escalation request: it would
+    # only fail with "approval request failed" after the model waits on it.
+    "approval_policy=never",
 )
 
 
@@ -789,12 +794,23 @@ def format_antigravity_stream_input(prompt: str) -> str:
     )
 
 
-def ensure_antigravity_headless_settings_file(workspace_dir: str) -> str:
+def ensure_antigravity_headless_settings_file(workspace_dir: str, review_mcp_url=None) -> str:
     os.makedirs(workspace_dir, exist_ok=True)
     path = os.path.join(workspace_dir, ".agy_headless_settings.json")
     # Headless agy auto-denies any tool without an allow-rule. read_file(*) lets
     # it open project files (including UNC paths on the P: share) and attachments.
     payload = _antigravity_permissions()
+    if review_mcp_url:
+        config = Path(workspace_dir) / ".agents" / "mcp_config.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text(json.dumps({"mcpServers": {"acies": {"serverUrl": review_mcp_url}}}), encoding="utf8")
+        # Antigravity uses read_file for its own MCP tool schemas. Project
+        # documents are available only through the per-run acies MCP tools.
+        import review_mcp
+        payload["permissions"] = {
+            "allow": ["read_file(*)", *(f"mcp(acies/{name})" for name in review_mcp.MCP_TOOL_NAMES)],
+            "deny": ["command(*)", "write_file(*)"],
+        }
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
     return path
@@ -1337,6 +1353,33 @@ Whenever the engineer asks to create, build, update, or save a panel schedule (f
 - `condition`: `"EXISTING"`, `"NEW"`, or `"EXISTING / MODIFIED"`.
 - `outputPath` is optional; omit it or point to `<projectFolder>/Electrical/<projectId> Panels.xlsx` (using the project's local folder when `workLocally` is active).
 - `mode`: `"auto"` (creates a new workbook from `Template.xlsx`, or safely appends to an existing workbook with an automatic backup), `"new"`, or `"existing"`.
+
+## 6. File Outlook Emails in Project Folders (`emailSaves`)
+Whenever the engineer asks to save, file, or archive emails or their attachments in a project folder, do NOT try to write to the project folder or server yourself. Emit `emailSaves`, one entry per email. The app shows each email with its own **Save** button; when the engineer confirms one, the app saves the email (`.msg`) and all its attachments from classic Outlook into `<category folder>/<date> <description>` in that project's folder.
+```json
+{
+  "emailSaves": [
+    {
+      "messageId": "id of the message from RECENT_EMAILS.json or PROJECT_EMAILS_RECENT.json",
+      "subject": "RE: AAA Newark - Lighting Submittal",
+      "sender": "Jane Doe <jane@example.com>",
+      "receivedAt": "2026-12-11T10:54:15",
+      "projectId": "260512",
+      "projectName": "AAA - Newark",
+      "category": "submittal",
+      "discipline": "Electrical",
+      "description": "Lighting Submittal Rev 1",
+      "date": "YYYY-MM-DD",
+      "attachments": ["Lighting Submittal.pdf"],
+      "reason": "Revised lighting submittal for review"
+    }
+  ]
+}
+```
+- `messageId`: copy the message's `id` exactly from the email context files. If you found the email another way (e.g. your Outlook connector), leave it `""` and give the exact `subject` and `receivedAt`; the app looks the message up in Outlook by those.
+- `category`: `"submittal"` (needs `discipline`: `"Electrical"`, `"Mechanical"`, `"Plumbing"`, or `"General"`), `"rfi"`, `"correspondence"`, `"plan-check"`, `"transmittal"`, `"change-order"`, or `"arch"`.
+- `projectId` must be an existing project's `id`. `date` is normally the date the email was received. `description` is a short folder description without the date or job number.
+- Only propose emails the engineer asked to file; nothing is saved until they confirm each one.
 """
 
 
@@ -1757,6 +1800,7 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
     - `emailDraft`: opened as a ready-to-send Outlook draft
     - `pdfEditorActions`: launched directly in AciesPDFEditor
     - `panelScheduleExport`: saved to ACIES Template.xlsx or opened in Panel Schedule Studio
+    - `emailSaves`: Outlook emails the app files in project folders, one confirmation each
     - `outputFiles`: text files saved by the app to the chat output folder when enabled
     - `writeAccessRequest`: the agent needs file writing, which the engineer can allow
     """
@@ -1847,6 +1891,11 @@ def extract_agent_actions_from_text(text: str) -> Dict[str, Any]:
             if normalized_ps:
                 actions["panelScheduleExport"] = normalized_ps
 
+        if "emailSaves" not in actions and isinstance(parsed.get("emailSaves"), list):
+            saves = [s for s in map(normalize_email_save, parsed["emailSaves"][:MAX_EMAIL_SAVES]) if s]
+            if saves:
+                actions["emailSaves"] = {"count": len(saves), "items": saves}
+
         if "outputFiles" not in actions and isinstance(parsed.get("outputFiles"), list):
             actions["outputFiles"] = parsed["outputFiles"]
 
@@ -1863,9 +1912,101 @@ ACTION_JSON_KEYS = (
     "emailDraft",
     "pdfEditorActions",
     "panelScheduleExport",
+    "emailSaves",
     "outputFiles",
     "writeAccessRequest",
 )
+
+# Where an AI-proposed email is filed, relative to the project folder. Matches the
+# folders the acies-save-email-to-project skill uses on the ACIES server.
+EMAIL_SAVE_CATEGORIES: Dict[str, Tuple[str, ...]] = {
+    "submittal": ("Submittals",),  # + discipline
+    "rfi": ("RFI",),
+    "correspondence": ("Documents", "Correspondence"),
+    "plan-check": ("Documents", "Plan check comments"),
+    "transmittal": ("Documents", "Transmittals"),
+    "change-order": ("Documents", "Change Order"),
+    "arch": ("Arch",),
+}
+_EMAIL_SAVE_CATEGORY_ALIASES = {
+    "submittals": "submittal", "rfis": "rfi", "plan check": "plan-check", "plancheck": "plan-check",
+    "plan check comments": "plan-check", "permit comments": "plan-check", "pcc": "plan-check",
+    "transmittals": "transmittal", "change order": "change-order", "co": "change-order",
+    "architectural": "arch", "architect": "arch", "background": "arch", "backgrounds": "arch",
+}
+_EMAIL_SAVE_DISCIPLINES = {
+    "e": "Electrical", "elec": "Electrical", "electrical": "Electrical",
+    "m": "Mechanical", "mech": "Mechanical", "mechanical": "Mechanical",
+    "p": "Plumbing", "plumb": "Plumbing", "plumbing": "Plumbing",
+    "g": "General", "general": "General",
+}
+MAX_EMAIL_SAVES = 20
+
+
+def safe_path_component(value: Any, fallback: str, limit: int = 80) -> str:
+    """One folder or file name that is safe on Windows (same rules as the app's email archive)."""
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(value or "").strip())
+    text = re.sub(r"\s+", " ", text).strip().strip(".")
+    return text[:limit].rstrip(" .") or fallback
+
+
+def normalize_email_save(item: Any) -> Optional[Dict[str, Any]]:
+    """Checks one `emailSaves` entry; None when it can't be filed as given.
+
+    The agent names the message and where it goes; the app does the saving after the
+    engineer confirms, so nothing here touches Outlook or the disk.
+    """
+    if not isinstance(item, dict):
+        return None
+    project_id = str(item.get("projectId") or "").strip()
+    message_id = str(item.get("messageId") or "").strip()
+    subject = " ".join(str(item.get("subject") or "").split())
+    received_at = str(item.get("receivedAt") or "").strip()
+    raw_category = " ".join(str(item.get("category") or "").lower().split())
+    category = _EMAIL_SAVE_CATEGORY_ALIASES.get(raw_category, raw_category)
+    if not project_id or category not in EMAIL_SAVE_CATEGORIES:
+        return None
+    if not message_id and not (subject and received_at):
+        return None
+
+    parts = list(EMAIL_SAVE_CATEGORIES[category])
+    discipline = ""
+    if category == "submittal":
+        discipline = _EMAIL_SAVE_DISCIPLINES.get(str(item.get("discipline") or "").strip().lower(), "")
+        if not discipline:
+            return None
+        parts.append(discipline)
+
+    date_iso = ""
+    match = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(item.get("date") or "").strip() or received_at)
+    if match:
+        try:
+            date_iso = date(*(int(g) for g in match.groups())).isoformat()
+        except ValueError:
+            date_iso = ""
+    date_iso = date_iso or date.today().isoformat()
+
+    description = safe_path_component(" ".join(str(item.get("description") or "").split()) or subject, "")
+    if not description:
+        return None
+    folder_name = f"{date_iso} {description}"
+    attachments = item.get("attachments") if isinstance(item.get("attachments"), list) else []
+    return {
+        "projectId": project_id,
+        "projectName": " ".join(str(item.get("projectName") or "").split())[:200],
+        "messageId": message_id,
+        "subject": subject[:300],
+        "sender": " ".join(str(item.get("sender") or "").split())[:200],
+        "receivedAt": received_at[:40],
+        "category": category,
+        "discipline": discipline,
+        "date": date_iso,
+        "description": description,
+        "folderName": folder_name,
+        "destination": "\\".join([*parts, folder_name]),
+        "attachments": [str(a).strip()[:200] for a in attachments if str(a or "").strip()][:20],
+        "reason": " ".join(str(item.get("reason") or "").split())[:300],
+    }
 
 
 def _save_text_outputs(output_dir: str, files: List[Any]) -> str:
@@ -2007,6 +2148,9 @@ def format_clean_assistant_response(
 
     if "outputFiles" in actions:
         return cleaned
+    if actions.get("emailSaves") and not cleaned:
+        cnt = int(actions["emailSaves"].get("count") or 0)
+        return f"{cnt} email{'' if cnt == 1 else 's'} ready to file. Save each one below."
     if "writeAccessRequest" in actions and not cleaned:
         return "I need permission to save files to finish this."
     return cleaned or (raw_text or "").strip()
@@ -2717,7 +2861,7 @@ class LocalAgentService:
                     )
                 parts.append(
                     "- `INTAKE_PROPOSALS_SCHEMA.md` — Read this before outputting an action-card JSON block "
-                    "(proposals, timesheet entries, email draft, PDF editor, panel schedule export)."
+                    "(proposals, timesheet entries, email draft, PDF editor, panel schedule export, email filing)."
                 )
                 if left_out:
                     parts.append(
@@ -2739,7 +2883,7 @@ class LocalAgentService:
                     "### Response Guidelines",
                     "- Read the context files above as needed before answering — never guess project numbers, due dates, or deliverable statuses.",
                     "- Reply in clear, concise Markdown. Cite exact project numbers (e.g. `250421`), deliverable names, statuses, and due dates.",
-                    "- NEVER modify `tasks.json` or `timesheets.json` directly. Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), opening a PDF in AciesPDFEditor (`pdfEditorActions`), or creating/saving a project panel schedule workbook (`panelScheduleExport`).",
+                    "- NEVER modify `tasks.json` or `timesheets.json` directly. Read `INTAKE_PROPOSALS_SCHEMA.md` and emit ONE fenced ```json block at the end of your reply whenever proposing deliverables (`proposals`), timesheet hours (`timesheetEntries`), an email draft (`emailDraft`), opening a PDF in AciesPDFEditor (`pdfEditorActions`), creating/saving a project panel schedule workbook (`panelScheduleExport`), or filing Outlook emails in project folders (`emailSaves`).",
                     "",
                 ])
 
@@ -2768,6 +2912,15 @@ class LocalAgentService:
                 "writing for this chat, then tells you to go ahead.",
                 "",
             ])
+        parts.extend([
+            "- You cannot write to project folders or server drives (P:, M:, `\\\\acies.lan\\...`) from this "
+            "chat, even with file writing allowed, and requests to run commands outside the sandbox cannot be "
+            "approved, so do not try either and do not ask for write access for them. To file Outlook emails "
+            "and their attachments in project folders, propose them with `emailSaves` (see "
+            "`INTAKE_PROPOSALS_SCHEMA.md`): the app saves each one after the engineer confirms it. For any "
+            "other file, say what you would save and where, so the engineer can save it themselves.",
+            "",
+        ])
 
         if staged_extra:
             parts.append("### Live Data Files Just Staged for This Request (Read these before answering)")
@@ -2814,6 +2967,7 @@ class LocalAgentService:
         attached_images: Optional[Sequence[str]] = None,
         extra_readable_dirs: Optional[Sequence[str]] = None,
         output_dir: Optional[str] = None,
+        review_mcp_url: Optional[str] = None,
     ) -> Tuple[Any, bool]:
         """
         Builds the subprocess command for Claude Code, Codex CLI, or Antigravity CLI.
@@ -2832,8 +2986,17 @@ class LocalAgentService:
         if agent.kind == AGENT_CLAUDE:
             tools = "Read,Glob,Grep,Edit,Write" if output_dir else "Read,Glob,Grep"
             args = [exe]
+            if review_mcp_url:
+                config = Path(workspace_dir) / "review-mcp.json"
+                config.write_text(json.dumps({"mcpServers": {"acies": {
+                    "type": "http", "url": review_mcp_url}}}), encoding="utf8")
+                args.extend(["--mcp-config", str(config)])
             if continue_session:
                 args.append("--continue")
+            allowed_tools = "Read,Glob,Grep"
+            if review_mcp_url:
+                import review_mcp
+                allowed_tools += "," + ",".join(f"mcp__acies__{name}" for name in review_mcp.MCP_TOOL_NAMES)
             args.extend([
                 "-p",
                 "--output-format",
@@ -2842,7 +3005,7 @@ class LocalAgentService:
                 "--tools",
                 tools,
                 "--allowedTools",
-                "Read,Glob,Grep",
+                allowed_tools,
                 "--add-dir",
                 workspace_dir,
             ])
@@ -2862,6 +3025,15 @@ class LocalAgentService:
 
         if agent.kind == AGENT_CODEX:
             codex_args: List[str] = ["exec", *CODEX_LOCKDOWN_ARGS]
+            if review_mcp_url is not None:
+                # No global servers exist with --ignore-user-config. A partial
+                # node_repl override would define a server without a transport.
+                index = codex_args.index("mcp_servers.node_repl.enabled=false")
+                del codex_args[index-1:index+1]
+                codex_args.append("--ignore-user-config")
+                if review_mcp_url:
+                    codex_args.extend(["-c", "mcp_servers.acies.url=" + review_mcp_url])
+            codex_args.extend(["--model", CODEX_MODEL])
             codex_args.extend(["--sandbox", "read-only", "-C", workspace_dir])
             if continue_session:
                 codex_args.extend(["resume", "--last", "--skip-git-repo-check"])
@@ -3202,6 +3374,30 @@ class LocalAgentService:
                 run_state.status = "error"
                 run_state.error_message = f"Unexpected error running {agent.display_name}: {exc}"
 
+    def run_word_review(self, kind, directory, prompt, mcp_url, cancel_event=None):
+        """One isolated turn. No chat resume, inbox staging, or project-wide context."""
+        agent = self.detect_agent(kind)
+        if agent.kind != kind or not agent.is_installed or not agent.is_cli_headless:
+            raise ValueError("Install and sign in to the selected CLI in AI Integrations.")
+        if kind == AGENT_ANTIGRAVITY:
+            ensure_antigravity_headless_settings_file(directory, mcp_url)
+        state = _AgentRunState(uuid.uuid4().hex, kind, agent.display_name, "", time.monotonic())
+        result = self._execute_cli_once(state, agent, prompt, {
+            "workspaceDir": directory,
+            "reviewMcpUrl": mcp_url,
+            "wordReview": True,
+            "cancelEvent": cancel_event,
+        }, False)
+        if not result["succeeded"]:
+            detail = (result.get("errorMessage") or "").strip()
+            if result.get("isAuthError") and detail:
+                raise ValueError(detail)
+            if detail:
+                short = " ".join(detail.splitlines())[:260]
+                raise ValueError(f"{agent.display_name} could not draft: {short}")
+            raise ValueError(f"{agent.display_name} could not draft. Check CLI sign-in, model and usage limits.")
+        return result["outputText"]
+
     def _execute_cli_once(
         self,
         run_state: _AgentRunState,
@@ -3227,11 +3423,19 @@ class LocalAgentService:
             attached_images=context_info.get("stagedImages"),
             extra_readable_dirs=context_info.get("extraReadableDirs"),
             output_dir=context_info.get("outputDir"),
+            **({"review_mcp_url": context_info.get("reviewMcpUrl") or ""} if context_info.get("wordReview") else {}),
         )
 
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        review_options = {}
+        if context_info.get("wordReview"):
+            excluded = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY",
+                        "GOOGLE_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+                        "GOOGLE_GENAI_USE_VERTEXAI", "CLAUDE_CODE_USE_FOUNDRY"}
+            review_options["env"] = {k: v for k, v in os.environ.items() if k.upper() not in excluded}
         proc = subprocess.Popen(
             cmd,
+            **review_options,
             cwd=run_ws,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -3305,7 +3509,30 @@ class LocalAgentService:
         except OSError:
             pass
 
-        exit_code = proc.wait()
+        if context_info.get("wordReview"):
+            cancel_event = context_info.get("cancelEvent")
+            deadline = time.monotonic() + 900.0
+            exit_code = None
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    raise ValueError("Draft cancelled.") from None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    proc.wait()
+                    raise ValueError("Draft timed out. Try fewer references or a narrower scope.") from None
+                try:
+                    exit_code = proc.wait(timeout=min(0.4, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        else:
+            exit_code = proc.wait()
         t_out.join(timeout=5.0)
         t_err.join(timeout=5.0)
 

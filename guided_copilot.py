@@ -118,7 +118,7 @@ STEP_DEFINITIONS: List[Dict[str, Any]] = [
         "id": "mep",
         "phase": "Roof, Mech & Plumb",
         "headline": "Recapture mechanical, plumbing & roof scope",
-        "toolLabel": "New Backgrounds + MEP Checklist",
+        "toolLabel": "Prepare New Backgrounds + MEP Checklist",
     },
     {
         "id": "distribution",

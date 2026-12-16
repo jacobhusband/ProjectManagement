@@ -217,6 +217,124 @@ _Y
                                   'Width': 36, 'Height': 24, 'Output': str(rejected_output)}, root)
             self.assertFalse(rejected_output.exists())
 
+    def test_titleblock_shrinks_outside_mtext_width_and_height_before_pruning(self):
+        with tempfile.TemporaryDirectory(prefix='acies-clean-mtext-tb-') as temporary:
+            root = Path(temporary)
+            drawing = root / 'titleblock.dwg'
+            output = root / 'cleaned-tb.dwg'
+            dump = root / 'entities.txt'
+            fixture = root / 'fixture.scr'
+            fixture.write_text(f'''(setvar "FILEDIA" 0)
+(setvar "OSMODE" 0)
+(command "_.RECTANG" "0,0" "36,24")
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 5.0 5.0 0.0) (40 . 0.2) (41 . 20.0) (46 . 4.0) (71 . 1) (1 . "INSIDE TITLEBLOCK")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -10.0 20.0 0.0) (40 . 0.2) (41 . 20.0) (46 . 15.0) (71 . 1) (1 . "OUTSIDE BOX REACHING IN")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 10.0 26.0 0.0) (40 . 0.2) (41 . 5.0) (46 . 10.0) (71 . 1) (1 . "TOP OUTSIDE BOX")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -12.0 12.0 0.0) (40 . 0.2) (41 . 14.0) (46 . 8.0) (71 . 1) (1 . "AAAAAAAA BBBBBBBB CCCCCCCC DDDDDDDD EEEEEEEE FFFFFFFFFFFFFFFFFFFF")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -10.0 15.0 0.0) (40 . 0.2) (41 . 20.0) (46 . 12.0) (71 . 1) (1 . "   ")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -1.0 10.0 0.0) (40 . 0.2) (41 . 0.0) (46 . 0.0) (71 . 1) (1 . "ACTUAL TEXT CROSSES INTO BORDER")))
+(command "_.QSAVE" "{drawing.as_posix()}")
+_.QUIT
+_Y
+''', encoding='utf-8')
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(fixture)],
+                              cwd=root, capture_output=True, timeout=60,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(0, result.returncode, result.stdout[-3000:])
+            clean.run_worker(os.environ['ACIES_TEST_CORE'], os.environ['ACIES_TEST_CLEAN_DLL'], drawing,
+                             {'Operation': 'titleblock', 'Width': 36, 'Height': 24, 'Output': str(output)}, root)
+            probe = root / 'probe.scr'
+            probe.write_text(f'''(setq f (open "{dump.as_posix()}" "w"))
+(setq s (ssget "_X" '((0 . "MTEXT") (410 . "Model"))) i 0)
+(if s
+  (while (< i (sslength s))
+    (setq e (entget (ssname s i)) i (1+ i))
+    (prin1 (list (cdr (assoc 1 e)) (cdr (assoc 41 e)) (cdr (assoc 46 e))) f)
+    (princ "\\n" f)))
+(close f)
+_.QUIT
+_Y
+''', encoding='utf-8')
+            result = run_core([os.environ['ACIES_TEST_CORE'], '/i', str(output), '/s', str(probe)],
+                              cwd=root, capture_output=True, timeout=60,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.assertEqual(0, result.returncode, result.stdout[-3000:])
+            rows = dump.read_text().splitlines()
+            self.assertEqual(2, len(rows), rows)
+            self.assertTrue(any('("INSIDE TITLEBLOCK" 20.0 4.0)' == row for row in rows), rows)
+            self.assertTrue(any('"ACTUAL TEXT CROSSES INTO BORDER"' in row for row in rows), rows)
+
+    def test_clean_run_removes_outside_mtext_reaching_into_titleblock_and_viewport(self):
+        with tempfile.TemporaryDirectory(prefix='acies-clean-mtext-run-') as temporary:
+            root = Path(temporary)
+            (root / 'Xrefs').mkdir()
+            (root / 'Electrical').mkdir()
+            tb = (root / 'Xrefs' / 'x-TB.dwg').as_posix()
+            sheet = (root / 'Electrical' / 'E01.dwg').as_posix()
+            scripts = [f'''(setvar "FILEDIA" 0)
+(command "_.RECTANG" "0,0" "36,24")
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -10.0 20.0 0.0) (40 . 0.2) (41 . 20.0) (46 . 15.0) (71 . 1) (1 . "TB OUTSIDE MTEXT")))
+(command "_.QSAVE" "{tb}")
+_.QUIT
+_Y
+''', f'''(setvar "FILEDIA" 0)
+(command "_.LINE" "2,2" "8,8" "")
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -10.0 8.0 0.0) (40 . 0.2) (41 . 15.0) (46 . 6.0) (71 . 1) (1 . "MS OUTSIDE MTEXT")))
+(setvar "TILEMODE" 0)
+(setq s (ssget "_X" '((0 . "VIEWPORT") (410 . "Layout1"))))
+(if s (command "_.ERASE" s ""))
+(command "_.MVIEW" "1,1" "11,11")
+(command "_.MSPACE")
+(command "_.ZOOM" "_W" "1,1" "11,11")
+(command "_.PSPACE")
+(command "_.-XREF" "_ATTACH" "{tb}" "0,0" 1 1 0)
+(setvar "CECOLOR" "1")
+(command "_.LINE" "10,10" "12,10" "")
+(setvar "CECOLOR" "BYLAYER")
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 15.0 12.0 0.0) (40 . 0.2) (41 . 8.0) (46 . 4.0) (71 . 1) (1 . "PS INSIDE\\\\PKEEP WRAP")))
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 -10.0 20.0 0.0) (40 . 0.2) (41 . 20.0) (46 . 15.0) (71 . 1) (1 . "PS OUTSIDE MTEXT")))
+(command "_.-LAYER" "_M" "LOCKED_PS" "_LO" "LOCKED_PS" "")
+(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "LOCKED_PS") (100 . "AcDbMText") (10 10.0 26.0 0.0) (40 . 0.2) (41 . 8.0) (46 . 10.0) (71 . 1) (1 . "PS LOCKED OUTSIDE")))
+(command "_.QSAVE" "{sheet}")
+_.QUIT
+_Y
+''']
+            for index, text in enumerate(scripts):
+                script = root / f'make-{index}.scr'
+                script.write_text(text, encoding='utf-8')
+                result = run_core([os.environ['ACIES_TEST_CORE'], '/s', str(script)],
+                                  cwd=root, capture_output=True, timeout=60,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                self.assertEqual(0, result.returncode, result.stdout[-3000:])
+            res = clean.run(root, {'titleblock': 'Xrefs/x-TB.dwg', 'drawings': ['Electrical/E01.dwg'], 'width': 36, 'height': 24},
+                            os.environ['ACIES_TEST_CORE'], dll=Path(os.environ['ACIES_TEST_CLEAN_DLL']))
+            self.assertEqual('match_within_tolerance', res['comparisonStatus'], res)
+            cleaned_tb = Path(res['output']) / 'Xrefs' / 'x-TB.dwg'
+            cleaned_sheet = Path(res['output']) / 'Electrical' / 'E01.dwg'
+            tb_dump = root / 'tb-mtext.txt'
+            sheet_dump = root / 'sheet-mtext.txt'
+            for dwg, dump in [(cleaned_tb, tb_dump), (cleaned_sheet, sheet_dump)]:
+                probe = root / f'probe-{dwg.stem}.scr'
+                probe.write_text(f'''(setq f (open "{dump.as_posix()}" "w"))
+(setq s (ssget "_X" '((0 . "MTEXT"))) i 0)
+(if s
+  (while (< i (sslength s))
+    (setq e (entget (ssname s i)) i (1+ i))
+    (prin1 (list (cdr (assoc 410 e)) (cdr (assoc 1 e)) (cdr (assoc 41 e)) (cdr (assoc 46 e))) f)
+    (princ "\\n" f)))
+(close f)
+_.QUIT
+_Y
+''', encoding='utf-8')
+                result = run_core([os.environ['ACIES_TEST_CORE'], '/i', str(dwg), '/s', str(probe)],
+                                  cwd=root, capture_output=True, timeout=60,
+                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                self.assertEqual(0, result.returncode, result.stdout[-3000:])
+            self.assertEqual([], tb_dump.read_text().splitlines())
+            sheet_rows = sheet_dump.read_text().splitlines()
+            self.assertEqual(1, len(sheet_rows), sheet_rows)
+            self.assertIn('"PS INSIDE\\\\PKEEP WRAP" 8.0 4.0', sheet_rows[0])
+
 
 if __name__ == '__main__':
     unittest.main()

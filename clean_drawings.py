@@ -1,4 +1,6 @@
 """Headless cleanup orchestration. Originals are read/copied, never opened for saving."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import json
@@ -15,11 +17,115 @@ import time
 import uuid
 
 import fitz
-from clean_review import compare_sets
+from clean_cache import (
+    StageCache,
+    build_dependency_hashes,
+    compute_environment_signature,
+    default_cache_dir,
+    make_key,
+)
+from clean_review import ComparisonCancelledError, compare_sets
 
 _run_lock = threading.Lock()
 WORKER_DLL = 'AutoCADCommands.CleanCADCommands.dll'
 BUNDLED_WORKER_DIR = Path(__file__).resolve().parent / 'scripts' / 'CleanCAD-bin'
+DEFAULT_MAX_WORKERS = min(6, max(2, (os.cpu_count() or 4) // 2))
+
+
+class CancelledError(RuntimeError):
+    """Raised when a Clean Drawings preview or run is cancelled by the user."""
+
+
+def _check_cancelled(cancel_event):
+    if cancel_event is not None and cancel_event.is_set():
+        raise CancelledError('Clean Drawings cancelled.')
+
+
+def _resolve_max_workers(max_workers=None):
+    if max_workers is not None:
+        return max(1, int(max_workers))
+    env_value = os.environ.get('ACIES_CLEAN_WORKERS', '').strip()
+    if env_value.isdigit() and int(env_value) >= 1:
+        return int(env_value)
+    return DEFAULT_MAX_WORKERS
+
+
+def _run_parallel(items, fn, max_workers, cancel_event=None, abort_event=None):
+    """Run fn(index, item) across items in parallel while preserving input order.
+
+    If any item fails or cancel_event is triggered, abort_event (when provided) is
+    set so sibling workers exit promptly instead of grinding through remaining work.
+    """
+    items = list(items)
+    if not items:
+        return []
+    if max_workers <= 1 or len(items) == 1:
+        results = []
+        for idx, item in enumerate(items):
+            _check_cancelled(cancel_event)
+            results.append(fn(idx, item))
+        return results
+
+    results = [None] * len(items)
+    first_error = None
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(items))) as executor:
+        futures = {}
+        for idx, item in enumerate(items):
+            if cancel_event is not None and cancel_event.is_set():
+                first_error = CancelledError('Clean Drawings cancelled.')
+                if abort_event is not None:
+                    abort_event.set()
+                break
+            futures[executor.submit(fn, idx, item)] = idx
+        if first_error is not None:
+            for fut in futures:
+                fut.cancel()
+        else:
+            for fut in as_completed(futures):
+                idx = futures[fut]
+                try:
+                    results[idx] = fut.result()
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                        if abort_event is not None:
+                            abort_event.set()
+                        for pending in futures:
+                            pending.cancel()
+    if first_error is not None:
+        raise first_error
+    return results
+
+
+def _verify_sources_unchanged(fingerprints, source_stats=None, full_hash=False, max_workers=4, cancel_event=None):
+    """Verify staged source files have not changed on disk.
+
+    Mid-run checks (full_hash=False) use stat (mtime_ns, size) and only hash files
+    whose metadata changed, catching edits in milliseconds instead of waiting until
+    the end of the batch. Final delivery still runs full SHA-256 verification.
+    """
+    items = list(fingerprints.items())
+    if not items:
+        return
+
+    def check_one(_, pair):
+        _check_cancelled(cancel_event)
+        source, digest = pair
+        if not full_hash and source_stats is not None and source in source_stats:
+            try:
+                st = os.stat(source)
+                if (st.st_mtime_ns, st.st_size) == source_stats[source]:
+                    return
+            except OSError:
+                raise RuntimeError(f'Source changed during processing. Run again: {source}')
+        try:
+            current = _file_hash(source)
+        except OSError:
+            raise RuntimeError(f'Source changed during processing. Run again: {source}')
+        if current != digest:
+            raise RuntimeError(f'Source changed during processing. Run again: {source}')
+
+    _run_parallel(items, check_one, max_workers=max_workers if len(items) > 1 else 1, cancel_event=cancel_event)
 
 
 def _titleblock_name(path):
@@ -177,9 +283,11 @@ def plugin_for(acad):
         'or run build-config/fetch_clean_cad_worker.py when running from source.')
 
 
-def preview(project, acad, notify=lambda message: None):
+def preview(project, acad, notify=lambda message: None, cancel_event=None):
     """Read actual paper-space references before asking the user to choose."""
+    _check_cancelled(cancel_event)
     result = discover(project, notify=notify)
+    _check_cancelled(cancel_event)
     if not result['drawings'] or not result['titleblocks']:
         return result
     root = Path(result['project'])
@@ -191,7 +299,11 @@ def preview(project, acad, notify=lambda message: None):
         notify(f'Inspecting paper-space titleblock references in {len(result["drawings"])} drawing(s)…')
         scan = run_worker(acad, plugin_for(acad), seed,
                           {'Operation': 'scan', 'Files': [str(root / p) for p in result['drawings']],
-                           'Catalog': [str(root / p) for p in result['titleblocks']]}, workspace, notify=notify)
+                           'Catalog': [str(root / p) for p in result['titleblocks']]}, workspace,
+                          notify=notify, cancel_event=cancel_event)
+    except CancelledError:
+        shutil.rmtree(workspace, ignore_errors=True)
+        raise
     except Exception as exc:
         raise RuntimeError(f'{exc}\nInspection logs retained at: {workspace}') from exc
     else:
@@ -206,7 +318,79 @@ def preview(project, acad, notify=lambda message: None):
     return result
 
 
-def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda message: None):
+def _remove_core_profile(name):
+    if os.name != 'nt' or not re.fullmatch(r'AciesCore[0-9a-f]{32}', name):
+        return
+    import ctypes
+    import winreg
+    base = r'Software\AppDataLow\Software\Autodesk\AutoCAD'
+    delete = ctypes.WinDLL('advapi32').RegDeleteTreeW
+    delete.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base) as root:
+        for index in range(winreg.QueryInfoKey(root)[0]):
+            version = winreg.EnumKey(root, index)
+            if not re.fullmatch(r'R\d+\.\d+', version):
+                continue
+            try:
+                with winreg.OpenKey(root, version + '\\CoreUser\\' + name):
+                    pass
+                with winreg.OpenKey(root, version + '\\CoreUser', 0,
+                                    winreg.KEY_READ | winreg.KEY_WRITE | 0x10000) as parent:  # DELETE
+                    error = delete(int(parent), name)
+                    if error and error != 2:
+                        raise ctypes.WinError(error)
+            except FileNotFoundError:
+                continue
+
+
+@contextmanager
+def _worker_profile(name, notify, cleanup_threads=None):
+    # /isolate stores a registry tree separately from its temporary files.
+    # AutoCAD copies thousands of profile files into the temp folder; renaming
+    # the folder atomically and deleting it on a background thread avoids
+    # stalling the next Core Console launch for 5-6 seconds per invocation.
+    profile = tempfile.mkdtemp(prefix='acies-core-')
+    try:
+        yield profile
+    finally:
+        try:
+            _remove_core_profile(name)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            notify(f'Could not remove temporary AutoCAD profile {name}: {exc}')
+        if os.path.exists(profile):
+            try:
+                with os.scandir(profile) as entries:
+                    is_empty = next(entries, None) is None
+            except OSError:
+                is_empty = False
+            if is_empty:
+                try:
+                    os.rmdir(profile)
+                except OSError:
+                    shutil.rmtree(profile, ignore_errors=True)
+            else:
+                trash = f'{profile}.cleanup-{uuid.uuid4().hex[:8]}'
+                try:
+                    os.rename(profile, trash)
+                except OSError:
+                    shutil.rmtree(profile, ignore_errors=True)
+                else:
+                    cleaner = threading.Thread(
+                        target=shutil.rmtree,
+                        args=(trash,),
+                        kwargs={'ignore_errors': True},
+                        daemon=True,
+                    )
+                    cleaner.start()
+                    if cleanup_threads is not None:
+                        cleanup_threads.append(cleaner)
+
+
+def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda message: None,
+               cancel_event=None, cleanup_threads=None):
+    _check_cancelled(cancel_event)
     token = uuid.uuid4().hex
     folder = Path(workspace) / 'jobs' / token
     folder.mkdir(parents=True)
@@ -223,36 +407,53 @@ def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda me
                       '(setvar "SECURELOAD" aciesCleanSecure)\n'
                       'ACIESCLEANJOB\n_.QUIT\n_Y\n', encoding=script_encoding)
     env = dict(os.environ, ACIES_CLEAN_JOB=str(request))
-    with tempfile.TemporaryDirectory(prefix='acies-core-') as profile, (folder / 'worker.log').open('wb') as log:
+    profile_name = 'AciesCore' + token
+    log_path = folder / 'worker.log'
+    stage = {'scan': 'reference inspection', 'prepare': 'reference preparation',
+             'validate-titleblock': 'titleblock boundary check',
+             'plot-review': 'review PDF plotting', 'remove-titleblock-marks': 'titleblock stamp/signature removal',
+             'embed-media': 'PDF and image conversion', 'verify-media': 'embedded content validation',
+             'titleblock': 'titleblock cleanup', 'sheet': 'sheet cleanup',
+             'verify': 'saved drawing validation', 'strip-proxies': 'proxy object removal',
+             'verify-proxies': 'proxy removal validation'}.get(job['Operation'], job['Operation'])
+    poll_interval = 0.5 if cancel_event is not None else 5.0
+    with _worker_profile(profile_name, notify, cleanup_threads=cleanup_threads) as profile, log_path.open('wb') as log:
         process = subprocess.Popen([str(acad), '/i', str(drawing), '/s', str(script), '/l', 'en-US',
-                                    '/isolate', 'AciesCore' + token, profile],
+                                    '/isolate', profile_name, profile],
                                    cwd=str(folder), env=env, stdout=log, stderr=subprocess.STDOUT,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         try:
             started = time.monotonic()
+            last_notify = started
             while True:
-                remaining = timeout - (time.monotonic() - started)
+                _check_cancelled(cancel_event)
+                now = time.monotonic()
+                remaining = timeout - (now - started)
                 if remaining <= 0:
                     raise RuntimeError(f'AutoCAD worker timed out; log: {folder / "worker.log"}')
                 try:
-                    code = process.wait(timeout=min(5, remaining))
+                    code = process.wait(timeout=min(poll_interval, remaining))
                     break
                 except subprocess.TimeoutExpired:
-                    elapsed = int(time.monotonic() - started)
-                    stage = {'scan': 'reference inspection', 'prepare': 'reference preparation',
-                             'validate-titleblock': 'titleblock boundary check',
-                             'plot-review': 'review PDF plotting', 'remove-titleblock-marks': 'titleblock stamp/signature removal',
-                             'embed-media': 'PDF and image conversion', 'verify-media': 'embedded content validation',
-                             'titleblock': 'titleblock cleanup', 'sheet': 'sheet cleanup',
-                             'verify': 'saved drawing validation', 'strip-proxies': 'proxy object removal',
-                             'verify-proxies': 'proxy removal validation'}.get(job['Operation'], job['Operation'])
-                    notify(f'AutoCAD {stage}: running ({elapsed}s elapsed)…')
+                    _check_cancelled(cancel_event)
+                    now = time.monotonic()
+                    if cancel_event is None or (now - last_notify) >= 5.0:
+                        elapsed = int(now - started)
+                        notify(f'AutoCAD {stage}: running ({elapsed}s elapsed)…')
+                        last_notify = now
         except BaseException:
             process.kill()
             process.wait()
             raise
     if not result.is_file():
-        raise RuntimeError(f'Worker returned no result (exit {code}). Update the plugin; log: {folder / "worker.log"}')
+        with log_path.open('rb') as log:
+            output = log.read(32768).replace(b'\x00', b'').decode('ascii', errors='replace')
+        if "Can't isolate Acad registry keys" in output or 'when using the /isolate switch' in output:
+            reason = 'AutoCAD could not create its isolated profile'
+            if 'result=1450' in output:
+                reason += ' (Windows error 1450, insufficient resources). Check for accumulated temporary AutoCAD registry profiles'
+            raise RuntimeError(f'{reason}. Log: {log_path}')
+        raise RuntimeError(f'Worker returned no result (exit {code}). Log: {log_path}')
     response = json.loads(result.read_text(encoding='utf-8-sig'))
     if code != 0 or not response.get('success'):
         raise RuntimeError(response.get('error') or f'Worker exited with code {code}; log: {folder / "worker.log"}')
@@ -309,14 +510,38 @@ def _canonicalize_scan(scan):
     return result
 
 
-def run(project, selection, acad, notify=lambda message: None, worker=run_worker, dll=None):
+def run(project, selection, acad, notify=lambda message: None, worker=run_worker, dll=None,
+        max_workers=None, cancel_event=None, cache_dir=None):
     if not _run_lock.acquire(blocking=False):
         raise RuntimeError('A Clean Drawings job is already running.')
     workspace = None
-    if worker is run_worker:
-        def worker(acad, dll, drawing, job, workspace):
-            return run_worker(acad, dll, drawing, job, workspace, notify=notify)
+    notify_lock = threading.Lock()
+    cleanup_threads = []
+    # Combine user cancellation with internal fail-fast abort so sibling parallel
+    # workers exit immediately when any drawing fails.
+    abort_event = threading.Event()
+
+    class _EffectiveCancel:
+        def is_set(self):
+            return abort_event.is_set() or (cancel_event is not None and cancel_event.is_set())
+
+    effective_cancel = _EffectiveCancel()
+
+    def safe_notify(message):
+        with notify_lock:
+            notify(message)
+
+    using_default_worker = worker is run_worker
+    worker_pool_size = _resolve_max_workers(max_workers)
+    if using_default_worker:
+        def invoke_worker(acad_path, dll_path, drawing, job, ws):
+            return run_worker(acad_path, dll_path, drawing, job, ws,
+                              notify=safe_notify, cancel_event=effective_cancel,
+                              cleanup_threads=cleanup_threads)
+    else:
+        invoke_worker = worker
     try:
+        _check_cancelled(cancel_event)
         root = Path(project).resolve(strict=True)
         titleblock = _selected(root, selection['titleblock'])
         drawings = list(dict.fromkeys(_selected(root, p) for p in selection['drawings']))
@@ -325,16 +550,29 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         width, height = float(selection['width']), float(selection['height'])
         if not all(math.isfinite(v) and 0 < v <= 1000 for v in (width, height)):
             raise ValueError('Enter valid sheet dimensions in CAD units.')
+        review_mode = str(selection.get('reviewMode') or 'full').strip().lower()
+        if review_mode not in ('full', 'fast', 'none'):
+            raise ValueError(f'Unsupported review mode: {review_mode}')
+        use_stage_cache = bool(selection.get('useStageCache', True))
         dll = dll or plugin_for(acad)
+        stage_cache = None
+        if cache_dir is not None:
+            stage_cache = StageCache(cache_dir, read_enabled=use_stage_cache)
+        elif using_default_worker:
+            stage_cache = StageCache(default_cache_dir(), read_enabled=use_stage_cache)
+        if stage_cache is not None:
+            threading.Thread(target=stage_cache.prune, daemon=True).start()
         workspace = Path(tempfile.mkdtemp(prefix='acies-clean-'))
         seed = workspace / 'seed.dwg'
         shutil.copy2(titleblock, seed)
         seed.chmod(stat.S_IREAD | stat.S_IWRITE)
-        notify(f'Checking titleblock geometry and boundary: {titleblock.name}')
-        worker(acad, dll, seed, {'Operation': 'validate-titleblock', 'Width': width, 'Height': height}, workspace)
-        notify('Inspecting drawings and required XREFs…')
+        safe_notify(f'Checking titleblock geometry and boundary: {titleblock.name}')
+        invoke_worker(acad, dll, seed, {'Operation': 'validate-titleblock', 'Width': width, 'Height': height}, workspace)
+        _check_cancelled(cancel_event)
+        safe_notify('Inspecting drawings and required XREFs…')
         catalog = [str(p) for p in _find_titleblock_candidates(root)]
-        scan = worker(acad, dll, seed, {'Operation': 'scan', 'Files': [str(titleblock), *map(str, drawings)], 'Catalog': catalog}, workspace)
+        scan = invoke_worker(acad, dll, seed, {'Operation': 'scan', 'Files': [str(titleblock), *map(str, drawings)], 'Catalog': catalog}, workspace)
+        _check_cancelled(cancel_event)
         if scan.get('media'):
             raise RuntimeError('Headless embedding is not supported for these attachment types. No drawings were cleaned.\n' + '\n'.join(scan['media'][:12]))
         scan = _canonicalize_scan(scan)
@@ -364,21 +602,25 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                 readable.append(record)
         scan['images'] = readable
         for record in missing_media:
-            notify(f'Missing {record["Kind"]} will be removed: {record["Path"]} ({Path(record["Owner"]).name})')
+            safe_notify(f'Missing {record["Kind"]} will be removed: {record["Path"]} ({Path(record["Owner"]).name})')
         copies = {}
         fingerprints = {}
+        source_stats = {}
         media_copies = {}
         for kind, records in (('PDF', scan.get('pdfs', [])), ('image', scan.get('images', []))):
             for record in records:
+                _check_cancelled(cancel_event)
                 source = Path(record['Resolved']).resolve(strict=True)
                 if str(source) in media_copies:
                     continue
-                notify(f'Staging {kind}: {source.name}')
+                safe_notify(f'Staging {kind}: {source.name}')
                 target = workspace / 'media' / hashlib.sha256(str(source).encode()).hexdigest()[:12] / source.name
                 target.parent.mkdir(parents=True, exist_ok=True)
+                st_before = os.stat(source)
                 shutil.copy2(source, target)
                 target.chmod(stat.S_IREAD | stat.S_IWRITE)
                 fingerprints[str(source)] = _file_hash(target)
+                source_stats[str(source)] = (st_before.st_mtime_ns, st_before.st_size)
                 if kind == 'PDF':
                     # PDFIMPORT omits annotations, so bake markups and form entries into the staged
                     # copy's page content. Layers and passwords have no faithful conversion: refuse.
@@ -387,7 +629,7 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                         if document.needs_pass or document.get_ocgs():
                             raise RuntimeError(f'PDF contains optional layers or requires a password. Flatten a working PDF before cleanup: {source}')
                         if any(page.first_annot or page.first_widget for page in document):
-                            notify(f'Flattening PDF markups and form fields in the working copy: {source.name}')
+                            safe_notify(f'Flattening PDF markups and form fields in the working copy: {source.name}')
                             document.bake()
                             document.save(baked, garbage=3, deflate=True)
                     if baked.exists():
@@ -395,109 +637,396 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                 media_copies[str(source)] = str(target)
         def asset_map(records):
             return {record['Resolved']: media_copies[str(Path(record['Resolved']).resolve(strict=True))] for record in records}
-        notify(f'Copying {len(scan["files"])} drawing dependencies to local working storage…')
-        for source in scan['files']:
+        safe_notify(f'Copying {len(scan["files"])} drawing dependencies to local working storage…')
+        def stage_dwg(_, source):
+            _check_cancelled(cancel_event)
             path = Path(source).resolve(strict=True)
             relative = path.relative_to(root) if _inside(path, root) else Path('Dependencies') / hashlib.sha256(str(path).encode()).hexdigest()[:12] / path.name
             target = workspace / 'project' / relative
             target.parent.mkdir(parents=True, exist_ok=True)
+            st_before = os.stat(path)
             shutil.copy2(path, target)
             target.chmod(stat.S_IREAD | stat.S_IWRITE)
-            fingerprints[str(path)] = _file_hash(target)
-            copies[str(path)] = str(target)
-        notify('Redirecting references to the local working copies…')
-        worker(acad, dll, seed, {'Operation': 'prepare', 'Copies': copies, 'References': scan['references'],
-                              'Pdfs': scan.get('pdfs', []), 'PdfCopies': asset_map(scan.get('pdfs', [])),
-                              'Images': scan.get('images', []), 'ImageCopies': asset_map(scan.get('images', []))}, workspace)
-        def plot_set(label, paths, layout_source=None, freeze_revision_layers=False):
-            records = []
-            for index, (source, drawing) in enumerate(paths, 1):
+            digest = _file_hash(target)
+            return str(path), str(target), digest, (st_before.st_mtime_ns, st_before.st_size)
+        staged_entries = _run_parallel(scan['files'], stage_dwg, max_workers=min(8, max(2, worker_pool_size)),
+                                       cancel_event=cancel_event, abort_event=abort_event)
+        for src_key, dst_path, digest, stat_key in staged_entries:
+            fingerprints[src_key] = digest
+            source_stats[src_key] = stat_key
+            copies[src_key] = dst_path
+
+        # Build content-addressed dependency keys so completed stages can be
+        # safely checkpointed and resumed across retries or single-sheet edits.
+        env_sig = compute_environment_signature(acad, dll) if stage_cache is not None else None
+        dep_hashes = build_dependency_hashes(scan, fingerprints) if stage_cache is not None else {}
+        outgoing_xrefs = {}
+        incoming_xrefs = {}
+        for ref in scan.get('references', []):
+            outgoing_xrefs.setdefault(ref['Owner'], []).append(ref['Resolved'])
+            incoming_xrefs.setdefault(ref['Resolved'], set()).add(ref['Owner'])
+        titleblock_key = str(titleblock)
+        tb_dep_hash = dep_hashes.get(titleblock_key, '')
+        tb_rel = str(titleblock.relative_to(root))
+        selected = {str(d) for d in drawings}
+
+        def stage_key(stage_name, payload):
+            return make_key(stage_name, dict(payload, env=env_sig))
+
+        def plot_cache_key(label, source_path, drawing, layouts):
+            if stage_cache is None:
+                return None
+            d_key = str(drawing)
+            if label == 'Original':
+                return stage_key('plot-original', {'dep': dep_hashes[d_key], 'w': width, 'h': height})
+            if label == 'Reference':
+                return stage_key('plot-reference', {'dep': dep_hashes[d_key], 'tbDep': tb_dep_hash,
+                                                    'w': width, 'h': height, 'layouts': layouts})
+            if label == 'Cleaned':
+                return stage_key('plot-cleaned', {'dwgSha': _file_hash(source_path),
+                                                  'w': width, 'h': height, 'layouts': layouts})
+            return None
+
+        # Pre-check which self-contained stage outputs are already cached so we can
+        # avoid unnecessary embed-media / mark-removal / proxy-strip work for drawings
+        # whose downstream outputs are all verified cache hits.
+        output_root = workspace / 'outputs'
+        output_root.mkdir()
+        tb_clean_key = stage_key('titleblock', {'dep': tb_dep_hash, 'w': width, 'h': height}) if stage_cache is not None else None
+        tb_marks_key = stage_key('titleblock-marks', {'dep': tb_dep_hash}) if stage_cache is not None else None
+        cleaned_titleblock = output_root / (uuid.uuid4().hex + '.dwg')
+        cached_title_result = stage_cache.get_file('titleblock', tb_clean_key, cleaned_titleblock) if stage_cache is not None else None
+
+        cached_sheet_outputs = {}
+        for drawing in drawings:
+            if stage_cache is None:
+                break
+            d_key = str(drawing)
+            s_key = stage_key('sheet', {'dep': dep_hashes[d_key], 'tbDep': tb_dep_hash,
+                                        'tbRel': tb_rel, 'w': width, 'h': height})
+            candidate_out = output_root / (uuid.uuid4().hex + '.dwg')
+            cached_val = stage_cache.get_file('sheet', s_key, candidate_out)
+            if cached_val is not None:
+                cached_sheet_outputs[d_key] = (candidate_out, cached_val)
+
+        cached_orig_by_drawing = {}
+        if stage_cache is not None and review_mode == 'full':
+            for idx, drawing in enumerate(drawings, 1):
+                d_key = str(drawing)
                 relative = str(drawing.relative_to(root))
-                notify(f'Plotting {label} {index} of {len(paths)}: {drawing.name}')
+                o_key = plot_cache_key('Original', copies[d_key], drawing, None)
+                restored = stage_cache.get_plot_pages('plot-original', o_key, workspace / f'Original-{idx}')
+                if restored is not None:
+                    for page in restored:
+                        page['drawing'] = relative
+                    cached_orig_by_drawing[d_key] = restored
+
+        cached_ref_by_drawing = {}
+        if stage_cache is not None and review_mode in ('full', 'fast'):
+            for idx, drawing in enumerate(drawings, 1):
+                d_key = str(drawing)
+                relative = str(drawing.relative_to(root))
+                if review_mode == 'full' and d_key not in cached_orig_by_drawing:
+                    continue
+                layouts = ([r['layout'] for r in cached_orig_by_drawing[d_key]]
+                           if review_mode == 'full' else None)
+                r_key = plot_cache_key('Reference', copies[d_key], drawing, layouts)
+                restored = stage_cache.get_plot_pages('plot-reference', r_key, workspace / f'Reference-{idx}')
+                if restored is not None:
+                    for page in restored:
+                        page['drawing'] = relative
+                    cached_ref_by_drawing[d_key] = restored
+
+        all_sheets_cached = len(cached_sheet_outputs) == len(drawings)
+        all_orig_cached = review_mode != 'full' or len(cached_orig_by_drawing) == len(drawings)
+        all_ref_cached = review_mode == 'none' or len(cached_ref_by_drawing) == len(drawings)
+        needs_staged_cad_work = not (cached_title_result is not None and all_sheets_cached and all_orig_cached and all_ref_cached)
+
+        if needs_staged_cad_work:
+            safe_notify('Redirecting references to the local working copies…')
+            invoke_worker(acad, dll, seed, {'Operation': 'prepare', 'Copies': copies, 'References': scan['references'],
+                                  'Pdfs': scan.get('pdfs', []), 'PdfCopies': asset_map(scan.get('pdfs', [])),
+                                  'Images': scan.get('images', []), 'ImageCopies': asset_map(scan.get('images', []))}, workspace)
+        else:
+            safe_notify('All drawing cleanup and reference plot stages matched local cache…')
+
+        def plot_set(label, paths, layout_source=None, freeze_revision_layers=False, pre_cached=None):
+            total = len(paths)
+            progress_counter = {'done': 0}
+            counter_lock = threading.Lock()
+            pre_cached = pre_cached or {}
+
+            def plot_one(idx, entry):
+                source, drawing = entry
+                index = idx + 1
+                d_key = str(drawing)
+                relative = str(drawing.relative_to(root))
+                if d_key in pre_cached:
+                    with counter_lock:
+                        progress_counter['done'] += 1
+                        completed = progress_counter['done']
+                    safe_notify(f'Reused cached {label} {completed} of {total}: {drawing.name}')
+                    return pre_cached[d_key]
+                layouts = ([r['layout'] for r in layout_source if r['drawing'] == relative]
+                           if layout_source is not None else None)
+                cache_key = plot_cache_key(label, source, drawing, layouts)
+                cache_stage = f'plot-{label.lower()}'
+                if stage_cache is not None and cache_key is not None:
+                    restored = stage_cache.get_plot_pages(cache_stage, cache_key, workspace / f'{label}-{index}')
+                    if restored is not None:
+                        for page in restored:
+                            page['drawing'] = relative
+                        with counter_lock:
+                            progress_counter['done'] += 1
+                            completed = progress_counter['done']
+                        safe_notify(f'Reused cached {label} {completed} of {total}: {drawing.name}')
+                        return restored
+                    stage_cache.record_miss()
+                safe_notify(f'Plotting {label} {index} of {total}: {drawing.name}')
                 job = {'Operation': 'plot-review', 'Output': str(workspace / f'{label}-{index}'), 'Width': width, 'Height': height}
-                if layout_source is not None:
-                    job['Layouts'] = [r['layout'] for r in layout_source if r['drawing'] == relative]
+                if layouts is not None:
+                    job['Layouts'] = layouts
                 if freeze_revision_layers:
                     job['FreezeRevisionLayers'] = True
-                plotted = worker(acad, dll, source, job, workspace)
-                for page in plotted['pages']:
-                    records.append(dict(page, drawing=relative, profile=plotted.get('profile')))
-            return records
+                plotted = invoke_worker(acad, dll, source, job, workspace)
+                pages = [dict(page, drawing=relative, profile=plotted.get('profile')) for page in plotted['pages']]
+                if stage_cache is not None and cache_key is not None:
+                    stage_cache.put_plot_pages(cache_stage, cache_key, pages)
+                with counter_lock:
+                    progress_counter['done'] += 1
+                    completed = progress_counter['done']
+                if total > 1:
+                    safe_notify(f'Plotted {label} {completed} of {total}: {drawing.name}')
+                return pages
+
+            per_drawing = _run_parallel(paths, plot_one, max_workers=worker_pool_size,
+                                        cancel_event=cancel_event, abort_event=abort_event)
+            return [record for page_list in per_drawing for record in page_list]
+
         # Convert attachments before the Original plot: headless plotting omits raster
         # images, so plotting first would show converted logos as unexpected changes.
-        media_results = []
-        owners = {record['Owner'] for record in scan.get('pdfs', []) + scan.get('images', []) + missing_media}
-        for index, owner in enumerate(sorted(owners), 1):
-            notify(f'Converting PDF/image attachments {index} of {len(owners)}: {Path(owner).name}')
+        owners = sorted({record['Owner'] for record in scan.get('pdfs', []) + scan.get('images', []) + missing_media})
+
+        def _owner_downstream_fully_cached(owner):
+            if stage_cache is None:
+                return False
+            if incoming_xrefs.get(owner):
+                return False
+            if owner not in selected:
+                return False
+            if owner not in cached_sheet_outputs:
+                return False
+            if review_mode == 'full' and owner not in cached_orig_by_drawing:
+                return False
+            if review_mode in ('full', 'fast') and owner not in cached_ref_by_drawing:
+                return False
+            return True
+
+        def convert_media_owner(idx, owner):
+            index = idx + 1
+            media_key = stage_key('embed-media', {'dep': dep_hashes[owner]}) if stage_cache is not None else None
+            # Leaf sheet whose downstream stages are already cached only needs its audit metadata.
+            if stage_cache is not None and _owner_downstream_fully_cached(owner):
+                cached_meta = stage_cache.get_json('embed-media-meta', media_key)
+                if cached_meta is not None:
+                    safe_notify(f'Reused cached media conversion {index} of {len(owners)}: {Path(owner).name}')
+                    return {'drawing': owner, 'validation': cached_meta}
             staged = Path(copies[owner])
+            # XREF-free drawings carry no workspace-specific paths and can reuse the converted DWG directly.
+            if stage_cache is not None and not outgoing_xrefs.get(owner):
+                converted = workspace / (uuid.uuid4().hex + '.dwg')
+                cached_counts = stage_cache.get_file('embed-media-dwg', media_key, converted)
+                if cached_counts is not None:
+                    shutil.copy2(converted, staged)
+                    safe_notify(f'Reused cached media conversion {index} of {len(owners)}: {Path(owner).name}')
+                    return {'drawing': owner, 'validation': cached_counts}
+                stage_cache.record_miss()
+            safe_notify(f'Converting PDF/image attachments {index} of {len(owners)}: {Path(owner).name}')
             converted = workspace / (uuid.uuid4().hex + '.dwg')
-            counts = worker(acad, dll, staged, {'Operation': 'embed-media', 'Output': str(converted),
-                                                'MissingMedia': [r for r in missing_media if r['Owner'] == owner]}, workspace)
-            notify(f'Validating embedded content: {Path(owner).name}')
-            if worker(acad, dll, converted, {'Operation': 'verify-media'}, workspace) != counts:
-                raise RuntimeError(f'Embedded content changed after saving and reopening: {owner}')
+            counts = invoke_worker(acad, dll, staged, {'Operation': 'embed-media', 'Output': str(converted),
+                                                'MissingMedia': [r for r in missing_media if r['Owner'] == owner],
+                                                'VerifyReopen': True}, workspace)
+            if isinstance(counts, dict) and counts.get('reopenVerified') is True and 'validation' in counts:
+                counts = counts['validation']
+            else:
+                safe_notify(f'Validating embedded content: {Path(owner).name}')
+                if invoke_worker(acad, dll, converted, {'Operation': 'verify-media'}, workspace) != counts:
+                    raise RuntimeError(f'Embedded content changed after saving and reopening: {owner}')
             shutil.copy2(converted, staged)
-            media_results.append({'drawing': owner, 'validation': counts})
-        original_pdfs = plot_set('Original', [(Path(copies[str(d)]), d) for d in drawings])
+            if stage_cache is not None and media_key is not None:
+                stage_cache.put_json('embed-media-meta', media_key, counts)
+                if not outgoing_xrefs.get(owner):
+                    stage_cache.put_file('embed-media-dwg', media_key, converted, counts)
+            return {'drawing': owner, 'validation': counts}
+
+        media_results = _run_parallel(owners, convert_media_owner, max_workers=worker_pool_size,
+                                      cancel_event=cancel_event, abort_event=abort_event)
+        _verify_sources_unchanged(fingerprints, source_stats, full_hash=False, cancel_event=cancel_event)
+        original_pdfs = None
+        if review_mode == 'full':
+            original_pdfs = plot_set('Original', [(Path(copies[str(d)]), d) for d in drawings],
+                                     pre_cached=cached_orig_by_drawing)
         staged_titleblock = Path(copies[str(titleblock)])
-        notify('Removing stamps and signatures from the staged titleblock…')
         unmarked = workspace / 'titleblock-without-marks.dwg'
-        mark_removal = worker(acad, dll, staged_titleblock, {'Operation': 'remove-titleblock-marks', 'Output': str(unmarked)}, workspace)
-        shutil.copy2(unmarked, staged_titleblock)
+        mark_removal = None
+        if stage_cache is not None and all_ref_cached and cached_title_result is not None:
+            mark_removal = stage_cache.get_json('titleblock-marks-meta', tb_marks_key)
+            if mark_removal is not None:
+                safe_notify('Reused cached titleblock stamp/signature removal…')
+        if mark_removal is None and stage_cache is not None and not outgoing_xrefs.get(titleblock_key):
+            cached_marks = stage_cache.get_file('titleblock-unmarked', tb_marks_key, unmarked)
+            if cached_marks is not None:
+                mark_removal = cached_marks
+                shutil.copy2(unmarked, staged_titleblock)
+                safe_notify('Reused cached titleblock stamp/signature removal…')
+        if mark_removal is None:
+            if stage_cache is not None:
+                stage_cache.record_miss()
+            safe_notify('Removing stamps and signatures from the staged titleblock…')
+            mark_removal = invoke_worker(acad, dll, staged_titleblock, {'Operation': 'remove-titleblock-marks', 'Output': str(unmarked)}, workspace)
+            shutil.copy2(unmarked, staged_titleblock)
+            if stage_cache is not None and tb_marks_key is not None:
+                stage_cache.put_json('titleblock-marks-meta', tb_marks_key, mark_removal)
+                if not outgoing_xrefs.get(titleblock_key):
+                    stage_cache.put_file('titleblock-unmarked', tb_marks_key, unmarked, mark_removal)
+        _verify_sources_unchanged(fingerprints, source_stats, full_hash=False, cancel_event=cancel_event)
         # Sheet cleanup freezes revision cloud/delta layers on purpose; so does the reference.
-        reference_pdfs = plot_set('Reference', [(Path(copies[str(d)]), d) for d in drawings], original_pdfs,
-                                  freeze_revision_layers=True)
+        reference_pdfs = None
+        if review_mode in ('full', 'fast'):
+            reference_pdfs = plot_set('Reference', [(Path(copies[str(d)]), d) for d in drawings], original_pdfs,
+                                      freeze_revision_layers=True, pre_cached=cached_ref_by_drawing)
         # Core Console cannot bind an XREF holding add-on objects it has no enabler for
         # (Express Tools ARCTEXT, Civil 3D settings). Strip them from the staged XREF copies
         # after the reference plots, so the comparison checks that nothing visible changed.
-        proxy_removal = []
-        selected = {str(d) for d in drawings}
-        for record in scan['proxies']:
-            if record['File'] in selected:
-                continue
-            staged = Path(copies[record['File']])
-            notify(f'Removing add-on proxy objects that block binding: {staged.name}')
+        proxy_targets = [record for record in scan['proxies'] if record['File'] not in selected]
+
+        def strip_proxy_xref(_, record):
+            file_key = record['File']
+            staged = Path(copies[file_key])
+            px_key = stage_key('strip-proxies', {'dep': dep_hashes[file_key]}) if stage_cache is not None else None
+            if stage_cache is not None and all_sheets_cached and cached_title_result is not None:
+                cached_removed = stage_cache.get_json('strip-proxies-meta', px_key)
+                if cached_removed is not None:
+                    safe_notify(f'Reused cached proxy removal: {staged.name}')
+                    return dict(cached_removed, drawing=file_key)
+            if stage_cache is not None and not outgoing_xrefs.get(file_key):
+                stripped = workspace / (uuid.uuid4().hex + '.dwg')
+                cached_removed = stage_cache.get_file('strip-proxies-dwg', px_key, stripped)
+                if cached_removed is not None:
+                    shutil.copy2(stripped, staged)
+                    safe_notify(f'Reused cached proxy removal: {staged.name}')
+                    return dict(cached_removed, drawing=file_key)
+                stage_cache.record_miss()
+            safe_notify(f'Removing add-on proxy objects that block binding: {staged.name}')
             stripped = workspace / (uuid.uuid4().hex + '.dwg')
-            removed = worker(acad, dll, staged, {'Operation': 'strip-proxies', 'Output': str(stripped)}, workspace)
-            if worker(acad, dll, stripped, {'Operation': 'verify-proxies'}, workspace) != {'proxyEntities': 0, 'proxyObjects': 0}:
-                raise RuntimeError(f'Proxy objects remained after saving and reopening: {record["File"]}')
+            removed = invoke_worker(acad, dll, staged, {'Operation': 'strip-proxies', 'Output': str(stripped),
+                                                        'VerifyReopen': True}, workspace)
+            if isinstance(removed, dict) and removed.get('reopenVerified') is True and 'removed' in removed:
+                removed = removed['removed']
+            else:
+                if invoke_worker(acad, dll, stripped, {'Operation': 'verify-proxies'}, workspace) != {'proxyEntities': 0, 'proxyObjects': 0}:
+                    raise RuntimeError(f'Proxy objects remained after saving and reopening: {file_key}')
             shutil.copy2(stripped, staged)
-            proxy_removal.append(dict(removed, drawing=record['File']))
-        output_root = workspace / 'outputs'
-        output_root.mkdir()
-        cleaned_titleblock = output_root / (uuid.uuid4().hex + '.dwg')
-        notify('Cleaning the titleblock…')
-        title_result = worker(acad, dll, staged_titleblock, {'Operation': 'titleblock', 'Width': width, 'Height': height, 'Output': str(cleaned_titleblock)}, workspace)
-        notify('Validating the saved titleblock…')
-        reopened = worker(acad, dll, cleaned_titleblock, {'Operation': 'verify'}, workspace)
-        if reopened != title_result:
-            raise RuntimeError('Titleblock entity counts changed after saving and reopening.')
+            if stage_cache is not None and px_key is not None:
+                stage_cache.put_json('strip-proxies-meta', px_key, removed)
+                if not outgoing_xrefs.get(file_key):
+                    stage_cache.put_file('strip-proxies-dwg', px_key, stripped, removed)
+            return dict(removed, drawing=file_key)
+
+        proxy_removal = _run_parallel(proxy_targets, strip_proxy_xref, max_workers=worker_pool_size,
+                                      cancel_event=cancel_event, abort_event=abort_event)
+        _verify_sources_unchanged(fingerprints, source_stats, full_hash=False, cancel_event=cancel_event)
+        if cached_title_result is not None:
+            safe_notify(f'Reused cached cleaned titleblock: {titleblock.name}')
+            title_result = cached_title_result
+        else:
+            if stage_cache is not None:
+                stage_cache.record_miss()
+            safe_notify('Cleaning the titleblock…')
+            title_result = invoke_worker(acad, dll, staged_titleblock, {'Operation': 'titleblock', 'Width': width, 'Height': height,
+                                                                        'Output': str(cleaned_titleblock), 'VerifyReopen': True}, workspace)
+            if isinstance(title_result, dict) and title_result.get('reopenVerified') is True and 'validation' in title_result:
+                title_result = title_result['validation']
+            else:
+                safe_notify('Validating the saved titleblock…')
+                reopened = invoke_worker(acad, dll, cleaned_titleblock, {'Operation': 'verify'}, workspace)
+                if reopened != title_result:
+                    raise RuntimeError('Titleblock entity counts changed after saving and reopening.')
+            if stage_cache is not None and tb_clean_key is not None:
+                stage_cache.put_file('titleblock', tb_clean_key, cleaned_titleblock, title_result)
         shutil.copy2(cleaned_titleblock, staged_titleblock)
-        results = []
-        outputs = [(staged_titleblock, titleblock.relative_to(root))]
-        for index, drawing in enumerate(drawings, 1):
-            notify(f'Cleaning drawing {index} of {len(drawings)}: {drawing.name}')
-            staged = Path(copies[str(drawing)])
+        sheet_counter = {'done': 0}
+        sheet_counter_lock = threading.Lock()
+        total_drawings = len(drawings)
+
+        def clean_one_sheet(idx, drawing):
+            index = idx + 1
+            d_key = str(drawing)
+            if d_key in cached_sheet_outputs:
+                output, reopened_sheet = cached_sheet_outputs[d_key]
+                with sheet_counter_lock:
+                    sheet_counter['done'] += 1
+                    completed = sheet_counter['done']
+                safe_notify(f'Reused cached cleaned drawing {completed} of {total_drawings}: {drawing.name}')
+                return (output, drawing.relative_to(root)), {'drawing': str(drawing.relative_to(root)), 'validation': reopened_sheet}
+            if stage_cache is not None:
+                stage_cache.record_miss()
+            safe_notify(f'Cleaning drawing {index} of {total_drawings}: {drawing.name}')
+            staged = Path(copies[d_key])
             output = output_root / (uuid.uuid4().hex + '.dwg')
-            counts = worker(acad, dll, staged, {'Operation': 'sheet', 'Titleblock': str(staged_titleblock),
-                                              'Width': width, 'Height': height, 'Output': str(output)}, workspace)
-            notify(f'Validating drawing {index} of {len(drawings)}: {drawing.name}')
-            reopened = worker(acad, dll, output, {'Operation': 'verify'}, workspace)
-            if reopened != counts:
-                raise RuntimeError(f'Entity counts changed after saving and reopening {drawing.name}.')
-            outputs.append((output, drawing.relative_to(root)))
-            results.append({'drawing': str(drawing.relative_to(root)), 'validation': reopened})
-        cleaned_pdfs = plot_set('Cleaned', [(path, root / relative) for path, relative in outputs[1:]], original_pdfs)
-        notify('Comparing original and cleaned PDFs, accounting for stamp/signature and revision cloud/delta removal…')
-        review_directory = workspace / 'Review'
-        comparison = compare_sets(original_pdfs, reference_pdfs, cleaned_pdfs, review_directory, notify=notify)
-        needs_review = comparison['status'] == 'review_required'
-        outputs.extend((file, Path('Review') / file.name) for file in sorted(review_directory.iterdir()) if file.is_file())
-        notify('Checking source versions and delivering validated drawings…')
-        for source, digest in fingerprints.items():
-            if _file_hash(source) != digest:
-                raise RuntimeError(f'Source changed during processing. Run again: {source}')
-        report = {'status': 'review_required' if needs_review else 'success', 'selection': selection, 'drawings': results, 'mediaConversions': media_results,
+            counts = invoke_worker(acad, dll, staged, {'Operation': 'sheet', 'Titleblock': str(staged_titleblock),
+                                              'Width': width, 'Height': height, 'Output': str(output),
+                                              'VerifyReopen': True}, workspace)
+            if isinstance(counts, dict) and counts.get('reopenVerified') is True and 'validation' in counts:
+                reopened_sheet = counts['validation']
+            else:
+                safe_notify(f'Validating drawing {index} of {total_drawings}: {drawing.name}')
+                reopened_sheet = invoke_worker(acad, dll, output, {'Operation': 'verify'}, workspace)
+                if reopened_sheet != counts:
+                    raise RuntimeError(f'Entity counts changed after saving and reopening {drawing.name}.')
+            if stage_cache is not None:
+                s_key = stage_key('sheet', {'dep': dep_hashes[d_key], 'tbDep': tb_dep_hash,
+                                            'tbRel': tb_rel, 'w': width, 'h': height})
+                stage_cache.put_file('sheet', s_key, output, reopened_sheet)
+            with sheet_counter_lock:
+                sheet_counter['done'] += 1
+                completed = sheet_counter['done']
+            if total_drawings > 1:
+                safe_notify(f'Validated drawing {completed} of {total_drawings}: {drawing.name}')
+            return (output, drawing.relative_to(root)), {'drawing': str(drawing.relative_to(root)), 'validation': reopened_sheet}
+        sheet_entries = _run_parallel(drawings, clean_one_sheet, max_workers=worker_pool_size,
+                                      cancel_event=cancel_event, abort_event=abort_event)
+        outputs = [(staged_titleblock, titleblock.relative_to(root))]
+        results = []
+        for out_pair, result_entry in sheet_entries:
+            outputs.append(out_pair)
+            results.append(result_entry)
+        _verify_sources_unchanged(fingerprints, source_stats, full_hash=False, cancel_event=cancel_event)
+        needs_review = False
+        if review_mode in ('full', 'fast'):
+            layout_baseline = original_pdfs if original_pdfs is not None else reference_pdfs
+            cleaned_pdfs = plot_set('Cleaned', [(path, root / relative) for path, relative in outputs[1:]], layout_baseline)
+            _verify_sources_unchanged(fingerprints, source_stats, full_hash=False, cancel_event=cancel_event)
+            safe_notify('Comparing original and cleaned PDFs, accounting for stamp/signature and revision cloud/delta removal…')
+            review_directory = workspace / 'Review'
+            compare_kwargs = {'notify': safe_notify}
+            if cancel_event is not None:
+                compare_kwargs['cancel_event'] = cancel_event
+            if review_mode == 'full':
+                comparison = compare_sets(original_pdfs, reference_pdfs, cleaned_pdfs, review_directory, **compare_kwargs)
+            else:
+                comparison = compare_sets(None, reference_pdfs, cleaned_pdfs, review_directory, **compare_kwargs)
+            needs_review = comparison['status'] == 'review_required'
+            outputs.extend((file, Path('Review') / file.name) for file in sorted(review_directory.iterdir()) if file.is_file())
+        else:
+            comparison = {'status': 'skipped', 'pages': [],
+                          'method': 'Visual PDF comparison was skipped (structural and reopen validation only).'}
+        safe_notify('Checking source versions and delivering validated drawings…')
+        _verify_sources_unchanged(fingerprints, source_stats, full_hash=True,
+                                  max_workers=min(8, max(2, worker_pool_size)), cancel_event=cancel_event)
+        report = {'status': 'review_required' if needs_review else 'success', 'reviewMode': review_mode,
+                  'stageCache': stage_cache.stats() if stage_cache is not None else None,
+                  'selection': selection, 'drawings': results, 'mediaConversions': media_results,
                   'missingMediaRemoved': [{'drawing': r['Owner'], 'kind': r['Kind'], 'path': r['Path'], 'handle': r['Handle']} for r in missing_media],
                   'titleblockMarkRemoval': mark_removal, 'proxyRemoval': proxy_removal, 'comparison': comparison,
                   'titleblockValidation': title_result, 'sourceHashes': fingerprints,
@@ -519,12 +1048,15 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
             stamp += '_REVIEW_REQUIRED'
         pending = destination_root / ('.incomplete-' + stamp)
         pending.mkdir()
-        for source, relative in outputs:
+        def deliver_one(_, item):
+            source, relative = item
             destination = pending / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
             if _file_hash(source) != _file_hash(destination):
                 raise RuntimeError(f'Output copy verification failed: {destination}')
+        _run_parallel(outputs, deliver_one, max_workers=min(8, max(2, worker_pool_size)),
+                      cancel_event=cancel_event, abort_event=abort_event)
         (pending / 'cleanup-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         destination = destination_root / stamp
         pending.rename(destination)
@@ -544,8 +1076,15 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
             cleanup_warning = f'Drawings delivered successfully. Temporary files could not be removed: {workspace}'
         return {'status': 'success', 'output': str(destination), 'count': len(drawings), 'cleanupWarning': cleanup_warning, 'mediaWarning': media_warning,
                 'comparisonWarning': 'Review required: plotted differences remain beyond stamp/signature and revision cloud/delta removal. Open Review/Comparison.pdf before sharing these drawings.' if needs_review else '',
-                'comparisonStatus': comparison['status']}
+                'comparisonStatus': comparison['status'], 'reviewMode': review_mode,
+                'stageCache': stage_cache.stats() if stage_cache is not None else None}
+    except (CancelledError, ComparisonCancelledError):
+        if workspace is not None:
+            shutil.rmtree(workspace, ignore_errors=True)
+        raise CancelledError('Clean Drawings cancelled.')
     except Exception as exc:
         raise RuntimeError(str(exc) + (f'\nWorking files and logs retained at: {workspace}' if workspace else '')) from exc
     finally:
+        for thread in cleanup_threads:
+            thread.join(timeout=15)
         _run_lock.release()

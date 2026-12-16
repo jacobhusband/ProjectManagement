@@ -160,7 +160,7 @@ class RepairXrefPathsToolTests(unittest.TestCase):
 
         for expected in (
             'id: "toolManageLayers"',
-            'label: "XREFs & Layers"',
+            'label: "Modify XREFs & Layers"',
             'launchType: "user-selects-files"',
             '.getElementById("toolManageLayers")',
             "run_manage_xrefs_and_layers_script(",
@@ -169,7 +169,7 @@ class RepairXrefPathsToolTests(unittest.TestCase):
             self.assertIn(expected, script_text)
 
         self.assertIn('id="toolManageLayers"', index_text)
-        self.assertIn('<div class="tool-card-header">XREFs &amp; Layers</div>', index_text)
+        self.assertIn('<div class="tool-card-header">Modify XREFs &amp; Layers</div>', index_text)
         self.assertIn(r"scripts\\ManageXrefPathsDWGs.ps1", spec_text)
         self.assertIn(r"scripts\\ManageXrefsAndLayersDWGs.ps1", spec_text)
 

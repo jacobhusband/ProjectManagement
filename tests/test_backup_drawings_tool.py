@@ -1443,15 +1443,15 @@ class BackupDrawingsUiTests(unittest.TestCase):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
 
         self.assertIn('id="toolBackupDrawings"', html)
-        # Archive backs up the drawings before a deliverable's changes, so it leads Prepare.
+        # Save Backup backs up the drawings before a deliverable's changes, so it leads Prepare.
         self.assertNotIn('tools-section-title">Close out<', html)
         self.assertLess(html.index('tools-section-title">Prepare<'), html.index('id="toolBackupDrawings"'))
         self.assertLess(html.index('id="toolBackupDrawings"'), html.index('id="toolCleanXrefs"'))
-        # XREFs & Layers (merged XREF path repair + Freeze/Thaw/Delete layers) lives under Prepare.
+        # Modify XREFs & Layers (merged XREF path repair + Freeze/Thaw/Delete layers) lives under Prepare.
         self.assertLess(html.index('id="toolCleanXrefs"'), html.index('id="toolManageLayers"'))
         self.assertLess(html.index('id="toolManageLayers"'), html.index('tools-section-title">Issue<'))
         self.assertLess(html.index('tools-section-title">Issue<'), html.index('id="toolPublishDwgs"'))
-        self.assertIn("Archive", html)
+        self.assertIn('<div class="tool-card-header">Save Backup</div>', html)
         self.assertIn("Archive\\current-datetime", html)
 
     def test_backup_drawings_script_wiring_exists(self):

@@ -34,10 +34,27 @@ function Remove-AcadIsolationProfile {
 
   if (-not $Folder) { return }
   $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-  if ((Test-Path -LiteralPath $Folder) -and
-      ([IO.Path]::GetDirectoryName($Folder) -eq $temp.TrimEnd('\')) -and
-      ([IO.Path]::GetFileName($Folder) -match '^AciesCore[0-9a-f]{32}$')) {
+  $name = [IO.Path]::GetFileName($Folder)
+  if (([IO.Path]::GetDirectoryName($Folder) -ne $temp.TrimEnd('\')) -or
+      ($name -notmatch '^AciesCore[0-9a-f]{32}$')) { return }
+  if (Test-Path -LiteralPath $Folder) {
     Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  # /isolate also creates a persistent per-launch registry tree.
+  $base = 'HKCU:\Software\AppDataLow\Software\Autodesk\AutoCAD'
+  foreach ($version in Get-ChildItem -LiteralPath $base -ErrorAction SilentlyContinue) {
+    if ($version.PSChildName -notmatch '^R\d+\.\d+$') { continue }
+    $parent = $null
+    try {
+      $parent = $version.OpenSubKey('CoreUser', $true)
+      if ($parent) { $parent.DeleteSubKeyTree($name, $false) }
+    }
+    catch {
+      Write-Warning "Could not remove temporary AutoCAD profile $name. $_"
+    }
+    finally {
+      if ($parent) { $parent.Dispose() }
+    }
   }
 }
 

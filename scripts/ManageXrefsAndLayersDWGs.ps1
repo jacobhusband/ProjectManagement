@@ -19,7 +19,7 @@ trap {
   if ([string]::IsNullOrWhiteSpace($message)) { $message = $_.ToString() }
   $lineNumber = $_.InvocationInfo.ScriptLineNumber
   if ($lineNumber) { $message += " (script line $lineNumber)" }
-  Write-Host "PROGRESS: ERROR: XREFs & Layers failed: $message"
+  Write-Host "PROGRESS: ERROR: Modify XREFs & Layers failed: $message"
   if (-not [string]::IsNullOrWhiteSpace($_.ScriptStackTrace)) {
     Write-Host "PROGRESS: TRACE stack=$($_.ScriptStackTrace -replace '[\r\n]+', ' <- ')"
   }
@@ -368,7 +368,7 @@ $freezePatternList = ConvertTo-PatternArray $FreezePatterns
 $thawPatternList = ConvertTo-PatternArray $ThawPatterns
 $deletePatternList = ConvertTo-PatternArray $DeletePatterns
 
-Write-Host "PROGRESS: Initializing XREFs & Layers..."
+Write-Host "PROGRESS: Initializing Modify XREFs & Layers..."
 
 . (Join-Path $PSScriptRoot 'AutoCadDiscovery.ps1')
 if ($AcadCore -and (Test-Path -LiteralPath $AcadCore -PathType Leaf)) {
@@ -462,7 +462,7 @@ function Show-DwgFileSelectionPrompt {
     return @()
   }
   $promptForm = New-Object System.Windows.Forms.Form
-  $promptForm.Text = "Select DWG files for XREFs & Layers"
+  $promptForm.Text = "Select DWG files for Modify XREFs & Layers"
   $promptForm.StartPosition = "CenterScreen"
   $promptForm.Size = New-Object System.Drawing.Size(580, 190)
   $promptForm.MinimumSize = $promptForm.Size
@@ -1205,7 +1205,7 @@ try {
   }
 
   $form = New-Object System.Windows.Forms.Form
-  $form.Text = "XREFs & Layers"
+  $form.Text = "Modify XREFs & Layers"
   $form.Font = $uiFont
   $form.Size = New-Object System.Drawing.Size(1280, 820)
   $form.MinimumSize = New-Object System.Drawing.Size(960, 620)
@@ -1647,13 +1647,13 @@ try {
     if ($parts.Count -eq 0) {
       $pendingSummaryLabel.Text = "No changes queued yet. Edit XREF paths or move layers to Freeze, Thaw, or Delete."
       $pendingSummaryLabel.ForeColor = [System.Drawing.Color]::DimGray
-      $form.Text = "XREFs & Layers"
+      $form.Text = "Modify XREFs & Layers"
     }
     else {
       $summaryText = (@($parts | ForEach-Object { $_ }) -join "  |  ")
       $pendingSummaryLabel.Text = "Pending: $summaryText"
       $pendingSummaryLabel.ForeColor = if ($deleteCount -gt 0) { $dangerColor } else { [System.Drawing.SystemColors]::ControlText }
-      $form.Text = "XREFs & Layers - $summaryText"
+      $form.Text = "Modify XREFs & Layers - $summaryText"
     }
   }
 
@@ -1751,7 +1751,7 @@ try {
         [System.Windows.Forms.MessageBox]::Show(
           $form,
           "An XREF path has to end in .dwg.",
-          "XREFs & Layers",
+          "Modify XREFs & Layers",
           [System.Windows.Forms.MessageBoxButtons]::OK,
           [System.Windows.Forms.MessageBoxIcon]::Warning
         ) | Out-Null
@@ -1770,7 +1770,7 @@ try {
         [System.Windows.Forms.MessageBox]::Show(
           $form,
           "Select one or more editable XREF rows first. Hold Ctrl or Shift to select several.",
-          "XREFs & Layers",
+          "Modify XREFs & Layers",
           [System.Windows.Forms.MessageBoxButtons]::OK,
           [System.Windows.Forms.MessageBoxIcon]::Information
         ) | Out-Null
@@ -1911,7 +1911,7 @@ try {
         [System.Windows.Forms.MessageBox]::Show(
           $form,
           "Protected layers (0, Defpoints, and XREF-dependent layers containing '|') cannot be deleted. You can still freeze or thaw them.",
-          "XREFs & Layers",
+          "Modify XREFs & Layers",
           [System.Windows.Forms.MessageBoxButtons]::OK,
           [System.Windows.Forms.MessageBoxIcon]::Information
         ) | Out-Null
@@ -2115,11 +2115,11 @@ try {
 
   & $refreshLayerLists
 
-  Write-Host "PROGRESS: Waiting for XREFs & Layers selections..."
-  Write-Host "PROGRESS: XREFs & Layers dialog should be visible on the primary display."
+  Write-Host "PROGRESS: Waiting for Modify XREFs & Layers selections..."
+  Write-Host "PROGRESS: Modify XREFs & Layers dialog should be visible on the primary display."
   Write-Host "PROGRESS: TRACE branch=xrefs_and_layers_dialog"
   if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-    Write-Host "PROGRESS: XREFs & Layers cancelled."
+    Write-Host "PROGRESS: Modify XREFs & Layers cancelled."
     exit 0
   }
 

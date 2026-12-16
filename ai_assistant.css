@@ -106,6 +106,7 @@
 
 /* Never animate while the user is dragging the edge. */
 body.ai-assistant-resizing .ai-assistant-drawer,
+body.ai-assistant-resizing.ai-assistant-docked .app-header,
 body.ai-assistant-resizing.ai-assistant-docked {
   transition: none;
 }
@@ -117,13 +118,20 @@ body.ai-assistant-resizing {
 
 /* ---- Docked: the page gives up the panel's width ---- */
 body.ai-assistant-docked {
+  --ai-dock-motion: 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
   padding-right: var(--ai-drawer-width);
-  transition: padding-right 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: padding-right var(--ai-dock-motion);
 }
 
-/* The sticky header keeps spanning the full window (the panel starts below it). */
+/* The margin cancels body padding on every frame. On undock both reset
+   immediately, so don't let the header's default transition animate layout. */
+body:not(.ai-assistant-docked) .app-header {
+  transition-property: background-color, border-color, box-shadow, color;
+}
+
 body.ai-assistant-docked .app-header {
   margin-right: calc(-1 * var(--ai-drawer-width));
+  transition: margin-right var(--ai-dock-motion);
 }
 
 body.ai-assistant-docked.scratchpad-open {
@@ -1279,6 +1287,42 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
   word-break: break-all;
 }
 
+.ai-email-save-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.ai-email-save-row + .ai-email-save-row {
+  border-top: 1px solid var(--glass-border-subtle);
+}
+
+.ai-email-save-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-email-save-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ai-email-save-meta,
+.ai-email-save-where {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ai-email-save-row > .btn {
+  flex-shrink: 0;
+}
+
 .ai-panel-export-result {
   font-size: 11px;
   color: var(--accent);
@@ -2218,6 +2262,7 @@ html.ai-popout-root body {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-assistant-drawer,
+  body.ai-assistant-docked .app-header,
   body.ai-assistant-docked,
   #activityTray {
     transition: none;

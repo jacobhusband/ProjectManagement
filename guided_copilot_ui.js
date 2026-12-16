@@ -34,7 +34,7 @@
       id: "mep",
       phase: "Roof, Mech & Plumb",
       headline: "Recapture mechanical, plumbing & roof scope",
-      cta: "Check New Backgrounds",
+      cta: "Prepare New Backgrounds",
       toolHint: "mep",
     },
     {

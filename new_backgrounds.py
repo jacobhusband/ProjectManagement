@@ -1,4 +1,4 @@
-"""New Backgrounds inspection, Gemini Decision 1 matching, and review-plan builder.
+"""Prepare New Backgrounds inspection, Gemini Decision 1 matching, and review-plan builder.
 
 Scans active discipline DWGs for external references, compares them against existing
 files in Xrefs/ and incoming CAD packages under Arch/ (loose DWGs and ZIP entries),
@@ -729,7 +729,7 @@ def evaluate_with_decision_1(
     except requests.exceptions.Timeout:
         return None, "gemini-decision-1 request timed out — using local filename & date rules."
     except Exception as exc:
-        logging.warning("New Backgrounds gemini-decision-1 unavailable (%s); using local rules.", type(exc).__name__)
+        logging.warning("Prepare New Backgrounds gemini-decision-1 unavailable (%s); using local rules.", type(exc).__name__)
         return None, "gemini-decision-1 unavailable — using local filename & date rules."
 
     answers = body.get("answers")
@@ -971,7 +971,7 @@ def build_new_backgrounds_preview(
     api_key="",
     use_ai=True,
 ):
-    """Builds the full interactive verification plan for New Backgrounds."""
+    """Builds the full interactive verification plan for Prepare New Backgrounds."""
     xref_items = extract_xref_inventory(scan_results, xrefs_folder, discipline_folder)
     candidates, packages = build_arch_inventory(raw_candidates, arch_folder)
     candidates_by_id = {c["id"]: c for c in candidates}

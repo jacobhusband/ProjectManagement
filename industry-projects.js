@@ -303,9 +303,9 @@ function createRegisterActions(deliverable, project) {
   return wrap;
 }
 
-function attachDeliverableRename(nameEl, deliverable) {
-  nameEl.title = "Double-click to rename";
-  nameEl.addEventListener("dblclick", (event) => {
+function attachDeliverableRename(nameEl, deliverable, trigger = nameEl) {
+  if (trigger === nameEl) nameEl.title = "Double-click to rename";
+  trigger.addEventListener(trigger === nameEl ? "dblclick" : "click", (event) => {
     event.preventDefault();
     event.stopPropagation();
     const input = el("input", {
@@ -429,7 +429,8 @@ function attachDeliverableSelection(element, deliverable, project) {
     if (event.shiftKey && !isInteractiveTarget(event.target)) event.preventDefault();
   });
   element.addEventListener("click", (event) => {
-    if (isInteractiveTarget(event.target)) return;
+    const modifiedTitle = event.target.matches(".plate-title") && (event.shiftKey || event.ctrlKey || event.metaKey);
+    if (!modifiedTitle && isInteractiveTarget(event.target)) return;
     if (event.shiftKey) {
       extendDeliverableSelectionTo(element, deliverable, project);
       return;
@@ -535,66 +536,11 @@ function createBlueprintCorners() {
   return ["tl", "tr", "bl", "br"].map((pos) => el("i", { className: `corner ${pos}` }));
 }
 
-function createPlateRuleCell(label, value, { muted = false, filled = false, strong = false, hatched = false, onClick = null, title = "" } = {}) {
-  const cell = el("div", {
-    className: `plate-rule-cell${filled ? " is-filled" : ""}${hatched ? " is-hatched" : ""}`,
-  });
-  cell.append(
-    el("div", { className: "reg-kick", textContent: label }),
-    el("div", {
-      className: `reg-val${muted ? " is-empty" : ""}${strong ? " is-strong" : ""}`,
-      textContent: value,
-    })
-  );
-  if (onClick) {
-    cell.classList.add("is-clickable");
-    cell.setAttribute("role", "button");
-    cell.tabIndex = 0;
-    if (title) cell.title = title;
-    cell.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onClick(event);
-    });
-    cell.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        onClick(event);
-      }
-    });
-  }
-  return cell;
+function plateFolderLabel(project) {
+  return isProjectWorkLocally(project) ? "Open local folder" : "Open server folder";
 }
 
-// Foot button: opens the project folder; right-click still offers the
-// server/local/edit/delete menu the project name used to carry.
-function createPlateFolderButton(project) {
-  const localMode = typeof isProjectWorkLocally === "function" && isProjectWorkLocally(project);
-  const button = el("button", {
-    type: "button",
-    className: "reg-ico plate-folder",
-    title: localMode ? "Open local project folder" : "Open project folder",
-    "aria-label": localMode ? "Open local project folder" : "Open project folder",
-  });
-  const path = String(localMode ? getProjectLocalFolderPath(project) : project?.path || "").trim();
-  if (path) {
-    button.title = localMode ? `Open local copy: ${path}` : `Open: ${path}`;
-    button.setAttribute("aria-label", `${localMode ? "Open local project folder" : "Open project folder"} ${path}`);
-  }
-  button.innerHTML =
-    '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">' +
-    '<path d="M1.75 12.75V3.25h4.1l1.4 1.7h7v7.8z" fill="none" stroke="currentColor" ' +
-    'stroke-width="1.3" stroke-linejoin="round" /></svg>';
-  button.addEventListener("click", (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    void openProjectPathFolder(project);
-  });
-  attachProjectDirectoryContextMenu(button, project);
-  return button;
-}
-
-function renderDeliverablePlateCard(deliverable, project) {
+function renderDeliverablePlateCard(deliverable, project, columnKey) {
   syncDeliverableWorkItemFields(deliverable);
   const deliverableId = String(deliverable?.id || createId("dlv")).trim();
   if (!deliverable.id) deliverable.id = deliverableId;
@@ -609,28 +555,44 @@ function renderDeliverablePlateCard(deliverable, project) {
   card.dataset.deliverableId = deliverableId;
   createBlueprintCorners().forEach((corner) => card.appendChild(corner));
 
-  // Head: deliverable title / stamp. The project number and name follow on one
-  // line; the account and nickname, which usually repeat the name, are in its tooltip.
   const head = el("div", { className: "plate-head" });
   const identity = el("div", { className: "plate-identity" });
-  const title = el("div", { className: "plate-title", textContent: deliverable.name || "Deliverable" });
-  attachDeliverableRename(title, deliverable);
-  identity.appendChild(title);
-  // The card has no column header, so the stamp carries the countdown when the
-  // deliverable has a date; otherwise the status, and nothing when neither.
-  const countdown =
-    state.kind === "late" || state.kind === "done" || state.daysAhead === null
-      ? ""
-      : industryRelativeDays(state.daysAhead);
-  const stamp = createRegisterStamp(state, deliverable, project, {
-    text: countdown || getRegisterStampText(state),
-    dateField: countdown || state.kind === "late" ? state.dueField : undefined,
+  const title = el("button", {
+    type: "button",
+    className: "plate-title", textContent: deliverable.name || "Deliverable",
+    title: [plateFolderLabel(project), getProjectActionFolderPath(project)].filter(Boolean).join(": "),
   });
+  title.addEventListener("click", event => {
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.detail > 1) return;
+    void openProjectPathFolder(project);
+  });
+  identity.appendChild(title);
   head.appendChild(identity);
-  if (stamp) head.appendChild(stamp);
+  const locationSwitch = el("div", {
+    className: "plate-location", role: "group", "aria-label": "Project folder",
+  });
+  for (const [label, local] of [["Local", true], ["Server", false]]) {
+    const button = el("button", {
+      type: "button", textContent: label[0],
+      title: `${label} folder for all deliverables in this project`,
+      "aria-label": label, "aria-pressed": isProjectWorkLocally(project) === local,
+    });
+    button.addEventListener("click", async event => {
+      event.stopPropagation();
+      if (isProjectWorkLocally(project) === local) return;
+      locationSwitch.inert = true;
+      try {
+        await toggleCommandDockWorkLocally(local, { project, deliverable });
+      } finally {
+        locationSwitch.inert = false;
+      }
+    });
+    locationSwitch.appendChild(button);
+  }
+  head.appendChild(locationSwitch);
   card.appendChild(head);
 
-  // Project number · name (label only — the folder button in the foot opens the folder)
+  // Project number and name retain the directory context menu.
   const projectId = String(project?.id || "").trim();
   const projectName = String(project?.name || "").trim();
   const clientLabel = getProjectClientLabel(project);
@@ -640,38 +602,43 @@ function renderDeliverablePlateCard(deliverable, project) {
       className: "plate-project",
       title: [projectLine, clientLabel].filter(Boolean).join("\n"),
     });
-    nameEl.appendChild(el("span", { className: "plate-project-text", textContent: projectLine }));
-    if (typeof isProjectWorkLocally === "function" && isProjectWorkLocally(project)) {
-      nameEl.appendChild(el("span", {
-        className: "work-locally-badge",
-        textContent: "LOCAL",
-        title: `Working on local copy${project?.localProjectPath ? `: ${project.localProjectPath}` : ""}`,
-      }));
+    // These two columns group work independently of its status.
+    if (columnKey === "pinned" || columnKey === "nodate") {
+      nameEl.appendChild(createRegisterStamp(state, deliverable, project, { text: state.status }));
     }
+    if (projectId) nameEl.appendChild(el("span", { className: "plate-number", textContent: projectId }));
+    const parts = projectName.split(",").map(part => part.trim());
+    const city = parts.length >= 4 ? parts.at(-2) : "";
+    const region = city ? parts.at(-1).match(/^[A-Z]{2}\b/)?.[0] : "";
+    const shortName = project.nick || (region ? parts[0] : projectName);
+    const location = region ? city + ", " + region : "";
+    nameEl.appendChild(el("span", { className: "plate-project-text",
+      textContent: [shortName, location].filter(Boolean).join(" · "),
+    }));
     attachProjectDirectoryContextMenu(nameEl, project);
     card.appendChild(nameEl);
   }
 
-  // One compact foot row: folder · due date · notes. A finished card's stamp
-  // already names its status, so there is no separate Delivered cell.
-  const dueValue = state.dueField ? String(deliverable[state.dueField] || "").trim() : "";
-  const dueCell = createPlateRuleCell("Due", dueValue ? humanDate(dueValue) || dueValue : "", {
-    muted: !dueValue,
-    strong: state.kind === "late",
-    hatched: state.kind === "late",
-    title: dueValue
-      ? `${describeDeliverableDue(deliverable)} Click to change.`
-      : "Set a due date",
-    onClick: (event) => {
-      showCalendarForDeliverableBadge(event.currentTarget, deliverable, project, state.dueField);
-    },
+  const dueValue = getEffectiveDueStr(deliverable);
+  const date = dueValue ? humanDate(dueValue) || dueValue : "";
+  const days = state.daysAhead;
+  const tone = state.kind === "done" ? "done" : state.kind === "late" ? "late"
+    : days === 0 ? "today" : days === 1 ? "tomorrow" : "later";
+  const relative = tone === "today" ? "Today" : tone === "tomorrow" ? "Tomorrow"
+    : tone === "late" ? industryRelativeDays(-state.daysLate) : "";
+  const dueCell = el("button", {
+    type: "button", className: "plate-deadline",
+    title: date ? describeDeliverableDue(deliverable) + " Click to change." : "Set a due date",
+    "aria-label": date ? "Change due date, " + date : "Set a due date",
   });
-  dueCell.classList.add("plate-due");
-
+  dueCell.dataset.tone = tone;
+  dueCell.append(createIcon(tone === "done" ? "M4 12l5 5L20 6"
+    : "M12 2a10 10 0 1 0 .01 0 M12 7v5l3 2", 14),
+    document.createTextNode([relative, date].filter(Boolean).join(" · ") || "Set date"));
+  dueCell.addEventListener("click", () =>
+    showCalendarForDeliverableBadge(dueCell, deliverable, project, state.dueField));
   const foot = el("div", { className: "plate-foot" });
-  if (project) foot.appendChild(createPlateFolderButton(project));
-  foot.appendChild(dueCell);
-  foot.appendChild(el("span", { className: "plate-spacer" }));
+  foot.append(dueCell, el("span", { className: "plate-spacer" }));
   if (project) {
     const noteCount = getProjectImportantItems(project).length;
     // With no important notes the button stays (it opens the notes) but drops
@@ -679,7 +646,7 @@ function renderDeliverablePlateCard(deliverable, project) {
     const notes = el("button", {
       type: "button",
       className: `plate-notes reg-kick${noteCount ? "" : " is-empty"}`,
-      textContent: noteCount ? industryPlural(noteCount, "note") : "",
+      textContent: noteCount ? String(noteCount) : "",
       title: noteCount
         ? `${industryPlural(noteCount, "important note")} — open project notes`
         : "Open project notes",
@@ -694,7 +661,22 @@ function renderDeliverablePlateCard(deliverable, project) {
     notes.prepend(createIcon("M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z", 15));
     foot.appendChild(notes);
   }
+  const actions = el("button", { type: "button", className: "plate-more",
+    title: "Deliverable actions", "aria-label": "Deliverable actions", "aria-haspopup": "dialog",
+    textContent: "•••" });
+  actions.addEventListener("click", () => openDeliverableQuickPopover(actions, deliverable, project));
+  foot.appendChild(actions);
   card.appendChild(foot);
+  card.addEventListener("contextmenu", event => {
+    if (event.defaultPrevented || (event.target !== title && isInteractiveTarget(event.target))) return;
+    event.preventDefault();
+    openDeliverableQuickPopover(actions, deliverable, project);
+  });
+  card.addEventListener("dblclick", event => {
+    if (isInteractiveTarget(event.target) || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    const index = db.indexOf(project);
+    if (index >= 0) openEdit(index, deliverableId);
+  });
 
   attachDeliverableSelection(card, deliverable, project);
   return card;
@@ -728,7 +710,11 @@ function ensureCommandDock() {
   const columns = el("div", { className: "cmd-body" });
   const left = el("div", { className: "cmd-col cmd-col--left" });
   const right = el("div", { className: "cmd-col cmd-col--right" });
-  columns.append(left, right);
+  const emptyNotice = el("div", { className: "cmd-no-results", role: "status" });
+  emptyNotice.hidden = true;
+  columns.append(left, right, emptyNotice);
+  const smartHint = el("div", { className: "cmd-smart-hint" });
+  smartHint.hidden = true;
   const promptView = el("div", { className: "cmd-prompt-view" });
   promptView.hidden = true;
   const foot = el("div", { className: "cmd-foot" });
@@ -742,7 +728,7 @@ function ensureCommandDock() {
     el("span", { className: "cmd-spacer" }),
     scope
   );
-  body.append(columns, promptView, foot);
+  body.append(columns, smartHint, promptView, foot);
 
   // The line itself
   const bar = el("div", { className: "cmd-dock-bar" });
@@ -790,6 +776,8 @@ function ensureCommandDock() {
     root,
     body,
     columns,
+    emptyNotice,
+    smartHint,
     promptView,
     foot,
     footShortcuts,
@@ -834,6 +822,7 @@ function ensureCommandDock() {
     }
     filterCommandDock();
   });
+  installCommandToolSuggestions(industryCommandDock);
   input.addEventListener("keydown", handleCommandDockKeydown);
   workLocallyInput.addEventListener("change", () => {
     void toggleCommandDockWorkLocally(workLocallyInput.checked);
@@ -890,6 +879,7 @@ function ensureCommandDock() {
 
 function setCommandDockExpanded(expanded) {
   const dock = ensureCommandDock();
+  if (!expanded) dock.cancelToolSearch?.();
   dock.expanded = !!expanded;
   dock.body.hidden = !dock.expanded;
   dock.root.dataset.expanded = String(dock.expanded);
@@ -1045,9 +1035,9 @@ if (typeof window !== "undefined") {
 
 // Switching needs a local copy to point at; without one the box springs back
 // and the toast says how to make it.
-async function toggleCommandDockWorkLocally(enabled) {
+async function toggleCommandDockWorkLocally(enabled, target = null) {
   const dock = ensureCommandDock();
-  const project = dock.project;
+  const { project, deliverable } = target || dock;
   if (!project) return;
   dock.workLocallyInput.disabled = true;
   try {
@@ -1059,7 +1049,7 @@ async function toggleCommandDockWorkLocally(enabled) {
         typeof buildProjectsTabToolLaunchContext === "function"
       ) {
         void runLocalProjectManager(
-          buildProjectsTabToolLaunchContext(project, dock.deliverable)
+          buildProjectsTabToolLaunchContext(project, deliverable)
         );
       }
     } else if (typeof renderProjectsPreservingExpandedDeliverables === "function") {
@@ -1379,10 +1369,11 @@ function buildCommandDockGroups(
   }));
   const allTools = toolEntries.flatMap((entry) => {
     const item = {
+      category: entry.category,
       key: `tool:${entry.id}`,
       label: entry.menuLabel || entry.label,
       tag: true,
-      scope: entry.id === "toolOpenCadFiles" ? "project" : undefined,
+      scope: entry.scope,
       run: (target) =>
         launchSharedToolCard(
           entry.id,
@@ -1431,7 +1422,8 @@ function buildCommandDockGroups(
     { key: "deliverable", column: "left", label: "Deliverable", items: deliverableItems.filter(item => item.scope !== "project") },
     { key: "hotkeys", column: "right", label: "Hotkeys", items: hotkeys, empty: "Assign numbers in Settings → Hotkeys." },
     { key: "quick-access", column: "right", label: "Quick access", items: quickActions },
-    { key: "tools-all", column: "right", label: "Tools · all", items: allTools, tags: true },
+    { key: "tools-all", column: "right", label: "Tools", items: allTools.filter(item => item.category !== "ai-review"), tags: true },
+    { key: "ai-review", column: "right", label: "AI Review", items: allTools.filter(item => item.category === "ai-review"), tags: true },
   ];
 }
 
@@ -1524,6 +1516,7 @@ function getRailForKind(kind) {
 function runCommandDockItem(item) {
   const dock = industryCommandDock;
   if (!item) return;
+  dock.cancelToolSearch?.();
   if (item.kind === "project" || item.kind === "deliverable") {
     dock.input.value = "";
     item.run?.();
@@ -1575,15 +1568,20 @@ function getVisibleCommandDockItems() {
 
 function setCommandDockActive(index) {
   const dock = industryCommandDock;
+  dock.cancelToolSearch?.();
   if (dock.activeIndex >= 0 && dock.items[dock.activeIndex]?.node) {
     dock.items[dock.activeIndex].node.classList.remove("is-active");
   }
   dock.activeIndex = -1;
   const item = dock.items[index];
-  if (!item || item.node.hidden) return;
+  if (!item || item.node.hidden) {
+    updateCommandDockSmartHint();
+    return;
+  }
   item.node.classList.add("is-active");
   dock.activeIndex = index;
   if (dock.expanded) item.node.scrollIntoView?.({ block: "nearest" });
+  updateCommandDockSmartHint();
 }
 
 function moveCommandDockActive(step) {
@@ -1751,7 +1749,489 @@ function commandDockWithinOneEdit(left, right) {
   );
 }
 
-function scoreCommandDockMatch(item, query, tokens) {
+const COMMAND_DOCK_STOPWORDS = new Set([
+  "a", "an", "the", "i", "me", "my", "we", "our", "you", "your",
+  "want", "need", "would", "like", "try", "trying", "help", "please", "just",
+  "how", "do", "does", "did", "can", "could", "should", "will",
+  "to", "for", "of", "in", "on", "at", "by", "from", "with", "into", "about",
+  "this", "that", "these", "those", "some", "any", "all", "it", "them",
+  "is", "are", "am", "be", "been", "being", "get", "go", "use", "run",
+  "make", "let", "lets", "out", "up", "there", "here", "one", "across", "their",
+]);
+
+const COMMAND_DOCK_LEMMAS = Object.freeze({
+  frozen: "freeze",
+  freezing: "freeze",
+  freezes: "freeze",
+  unfrozen: "unfreeze",
+  unfreezing: "unfreeze",
+  unfreezes: "unfreeze",
+  hidden: "hide",
+  hiding: "hide",
+  hides: "hide",
+  unhiding: "unhide",
+  unhidden: "unhide",
+  moving: "move",
+  moved: "move",
+  sizing: "size",
+  sized: "size",
+  saving: "save",
+  saved: "save",
+  using: "use",
+  used: "use",
+  closing: "close",
+  closed: "close",
+  dwgs: "dwg",
+  pdfs: "pdf",
+  xrefs: "xref",
+  rfis: "rfi",
+  tb: "titleblock",
+  tblock: "titleblock",
+  pcc: "plancheck",
+  vd: "voltagedrop",
+  dlv: "deliverable",
+  dlvs: "deliverable",
+  ts: "timesheet",
+  bgd: "background",
+  bgds: "background",
+  elec: "electrical",
+  mech: "mechanical",
+  plumb: "plumbing",
+  hrs: "hour",
+  hr: "hour",
+  hours: "hour",
+  sent: "send",
+  copies: "copy",
+  copying: "copy",
+  copied: "copy",
+  modifying: "modify",
+  modified: "modify",
+  directories: "directory",
+  entries: "entry",
+});
+
+// Intent metadata for natural-language smart search on the project action bar.
+// Tool descriptions inherit from INDUSTRY_TOOL_CAPTIONS unless overridden here.
+const COMMAND_DOCK_INTENTS = Object.freeze({
+  "tool:toolManageLayers": {
+    phrases: [
+      "freeze layer", "thaw layer", "unfreeze layer", "delete layer", "remove layer",
+      "erase layer", "purge layer", "hide layer", "unhide layer", "show layer",
+      "turn off layer", "turn on layer", "switch off layer", "switch on layer",
+      "layer off", "layer on", "layer state", "manage layer", "modify layer",
+      "batch layer", "fix xref", "repair xref", "repath xref", "remap xref",
+      "broken xref", "missing xref", "xref path", "external reference",
+    ],
+    keywords:
+      "freeze thaw unfreeze layer layers xref xrefs repath remap repair fix broken missing external reference hide unhide show turn switch off on purge erase delete modify manage batch ceiling grid furniture background dwg cad",
+  },
+  "tool:toolPublishDwgs": {
+    phrases: [
+      "plot pdf", "print pdf", "make pdf", "create pdf", "export pdf", "one pdf",
+      "combine pdf", "combine layout", "plot layout", "print layout", "plot drawing",
+      "print drawing", "plot set", "print set", "full set", "batch plot",
+      "batch print", "sheet set", "issue set", "pdf set", "publish pdf",
+    ],
+    keywords:
+      "publish plot print pdf export combine layout layouts bluebeam full set sheets batch issue drawing dwg",
+  },
+  "tool:toolPublishPartial": {
+    description: "Plots only selected sheets or layouts to PDF instead of the full drawing set.",
+    phrases: [
+      "partial print", "partial plot", "partial pdf", "selected sheet",
+      "specific sheet", "single sheet", "one sheet", "few sheet", "individual sheet",
+      "subset sheet", "selected layout", "print selected", "plot selected",
+    ],
+    keywords:
+      "partial print plot pdf selected specific single few individual subset sheet sheets layout layouts",
+  },
+  "tool:toolCleanDrawings": {
+    phrases: [
+      "clean drawing", "clean cad", "clean dwg", "cad release", "send cad",
+      "export cad", "release cad", "release dwg", "purge dwg", "purge drawing",
+      "audit dwg", "check titleblock", "clean copy", "send out cad",
+    ],
+    keywords:
+      "clean cad dwg purge audit release export send consultant contractor titleblock copy drawing",
+  },
+  "tool:toolCleanXrefs": {
+    phrases: [
+      "new background", "arch background", "architectural background",
+      "update background", "swap background", "replace background",
+      "incoming arch", "clean xref", "replace xref", "update xref",
+      "prep background", "prepare background", "old xref",
+    ],
+    keywords:
+      "background backgrounds bgd arch architectural architect incoming newest xref xrefs clean swap replace update prep prepare",
+  },
+  "tool:toolOpenCadFiles": {
+    phrases: [
+      "open sheet", "open cad", "open dwg", "open drawing", "launch autocad",
+      "open autocad", "edit dwg", "edit cad", "open plan",
+    ],
+    keywords: "open sheet sheets cad dwg autocad drawing drawings plan plans edit launch",
+  },
+  "tool:toolTitleblock": {
+    phrases: [
+      "title block", "titleblock", "update titleblock", "edit titleblock",
+      "issue date", "sheet date", "sheet title", "revision date",
+      "update border", "stamp sheet", "sheet info", "change titleblock",
+    ],
+    keywords:
+      "titleblock title block tb border stamp date issue revision attribute attributes sheet info field fields",
+  },
+  "tool:toolStartProject": {
+    phrases: [
+      "start project", "new project", "setup project", "set up project", "new project setup",
+      "initialize project", "copy template", "create folder", "project template",
+      "seed drawing", "bootstrap project", "setup electrical",
+    ],
+    keywords:
+      "start setup initialize init bootstrap template templates folder folders panel workbook seed new electrical project",
+  },
+  "tool:toolCopyProjectLocally": {
+    phrases: [
+      "work locally", "copy locally", "local copy", "sync local", "offline copy",
+      "download project", "sync server", "push local", "pull server", "sync both",
+    ],
+    keywords: "local locally copy sync offline download upload push pull server mirror",
+  },
+  "tool:toolBackupDrawings": {
+    phrases: [
+      "save backup", "backup drawing", "back up drawing", "archive project",
+      "archive drawing", "save snapshot", "create backup", "backup folder",
+      "restore point", "dated archive",
+    ],
+    keywords: "backup archive snapshot save copy dated preserve restore folder",
+  },
+  "tool:toolWireSizer": {
+    phrases: [
+      "wire size", "size wire", "conductor size", "size conductor",
+      "voltage drop", "conduit fill", "cable size", "feeder size",
+      "branch circuit", "calculate voltage", "check voltage", "size feeder",
+    ],
+    keywords:
+      "wire conductor cable size sizing voltage drop voltagedrop vd conduit fill ampacity awg kcmil nec feeder circuit breaker calc calculate",
+  },
+  "tool:toolPanelScheduleStudio": {
+    phrases: [
+      "panel schedule", "panel photo", "extract panel", "panelboard schedule",
+      "breaker schedule", "circuit schedule", "load schedule", "excel panel",
+    ],
+    keywords: "panel schedule panelboard breaker circuit load excel photo pdf extract studio ai",
+  },
+  "tool:toolSubmittal": {
+    phrases: [
+      "review submittal", "check submittal", "submittal markup", "shop drawing",
+      "cut sheet", "lighting package", "fixture submittal", "gear submittal",
+      "controls submittal", "contractor package", "propose markup",
+    ],
+    keywords:
+      "submittal review markup shop drawing cut sheet fixture lighting controls gear package pdf bluebeam contractor",
+  },
+  "tool:toolRFI": {
+    phrases: [
+      "draft rfi", "answer rfi", "respond rfi", "rfi response",
+      "contractor question", "request for information", "answer question",
+    ],
+    keywords: "rfi request information contractor question answer respond response draft",
+  },
+  "tool:toolCreateNarrativeTemplate": {
+    phrases: [
+      "revision narrative", "delta narrative", "change narrative", "sheet change",
+      "compare drawing", "compare sheet", "bulletin narrative", "draft narrative",
+      "word narrative", "summarize change",
+    ],
+    keywords:
+      "narrative revision delta change changes compare previous bulletin addendum word template",
+  },
+  "tool:toolCreatePlanCheckTemplate": {
+    phrases: [
+      "plan check", "plancheck", "permit comment", "city comment",
+      "plan check comment", "response letter", "comment response",
+      "draft response", "correction response", "permit correction",
+    ],
+    keywords:
+      "plan check plancheck pcc permit city jurisdiction comment comments correction corrections response letter word template",
+  },
+  "quick:openLatestPdf": {
+    description: "Opens the most recently issued PDF plan set for the active discipline.",
+    phrases: [
+      "latest pdf", "open pdf", "current set", "electrical set", "mechanical set",
+      "plumbing set", "latest set", "latest plan", "issued pdf", "view plan",
+    ],
+    keywords: "open latest current pdf set plan plans issued electrical mechanical plumbing view",
+  },
+  "quick:openLatestArchSet": {
+    description: "Opens the latest architectural background PDF set from the project's Arch folder.",
+    phrases: [
+      "latest arch", "arch set", "arch pdf", "architectural set",
+      "architectural plan", "architect drawing", "open arch", "view arch",
+      "background pdf",
+    ],
+    keywords: "open latest arch architectural architect pdf set plan plans background view",
+  },
+  "set-due-date": {
+    description: "Sets, shifts, or clears the due date on the selected deliverable(s).",
+    phrases: [
+      "due date", "change date", "change deadline", "set deadline",
+      "push back", "move date", "clear date", "update due", "reschedule deliverable",
+    ],
+    keywords: "due date deadline reschedule shift postpone delay move clear schedule",
+  },
+  "add-to-timesheet": {
+    description: "Logs hours for this project and deliverable on your timesheet.",
+    phrases: [
+      "log time", "log hour", "add hour", "enter time", "enter hour",
+      "record time", "record hour", "add timesheet", "time entry",
+    ],
+    keywords: "timesheet time hour hours log enter record billable day week ts",
+  },
+  "add-deliverable": {
+    description: "Creates a new deliverable with description and optional due date on this project.",
+    phrases: [
+      "add deliverable", "new deliverable", "create deliverable",
+      "new milestone", "add milestone", "new submission",
+    ],
+    keywords: "add new create deliverable dlv milestone task submission",
+  },
+  "rename-deliverable": {
+    description: "Renames the selected deliverable.",
+    phrases: ["rename deliverable", "change name", "edit name", "edit title", "retitle deliverable"],
+    keywords: "rename title name edit change retitle",
+  },
+  "duplicate-deliverable": {
+    description: "Creates a copy of the selected deliverable.",
+    phrases: ["duplicate deliverable", "copy deliverable", "clone deliverable"],
+    keywords: "duplicate copy clone repeat",
+  },
+  pin: {
+    description: "Pins or unpins the selected deliverable so it stays at the top.",
+    phrases: ["pin deliverable", "unpin deliverable", "star deliverable", "bookmark deliverable"],
+    keywords: "pin unpin star favorite bookmark highlight priority top",
+  },
+  unpin: {
+    description: "Unpins the selected deliverables.",
+    phrases: ["unpin deliverable", "remove pin", "unstar deliverable"],
+    keywords: "unpin unstar remove bookmark",
+  },
+  notes: {
+    description: "Opens the project's notes and scratchpad page.",
+    phrases: ["project note", "open note", "open scratchpad", "project memo", "project page", "project wiki"],
+    keywords: "note notes scratchpad memo page wiki doc documentation",
+  },
+  "ask-ai-assistant": {
+    description: "Opens the AI Assistant focused on this project and deliverable.",
+    phrases: ["ask ai", "ai assistant", "chat ai", "open chat", "ask claude", "ask codex", "ask antigravity"],
+    keywords: "ask ai assistant chat agent claude codex antigravity copilot prompt",
+  },
+  folder: {
+    description: "Opens the project folder in Windows File Explorer.",
+    phrases: [
+      "open folder", "project folder", "file explorer", "show explorer",
+      "browse file", "open directory", "local folder", "server folder",
+    ],
+    keywords: "open folder directory explorer files browse path windows",
+  },
+  "edit-project": {
+    description: "Edits the project's name, number, nickname, path, and metadata.",
+    phrases: ["edit project", "project setting", "project info", "change project", "update project", "project path"],
+    keywords: "edit project settings info metadata path rename number nickname",
+  },
+  delete: {
+    description: "Permanently removes the selected deliverable from the project.",
+    phrases: ["delete deliverable", "remove deliverable", "trash deliverable"],
+    keywords: "delete remove trash erase deliverable",
+  },
+  "status:In progress": {
+    description: "Sets deliverable status to In progress.",
+    phrases: ["in progress", "mark in progress", "start working"],
+    keywords: "in progress working active started wip ongoing",
+  },
+  "status:Waiting": {
+    description: "Sets deliverable status to Waiting.",
+    phrases: ["mark waiting", "waiting on", "awaiting info"],
+    keywords: "waiting blocked awaiting pending info client architect",
+  },
+  "status:Pending Review": {
+    description: "Sets deliverable status to Pending Review.",
+    phrases: ["pending review", "ready for review", "needs qc", "needs qa"],
+    keywords: "pending review qa qc check backcheck internal review",
+  },
+  "status:On hold": {
+    description: "Sets deliverable status to On hold.",
+    phrases: ["on hold", "put on hold", "pause deliverable"],
+    keywords: "on hold paused hold stopped deferred shelved",
+  },
+  "status:Complete": {
+    description: "Sets deliverable status to Complete.",
+    phrases: ["mark complete", "mark done", "all done"],
+    keywords: "complete completed done finished closed wrap",
+  },
+  "status:Completed (by others)": {
+    description: "Sets deliverable status to Completed (by others).",
+    phrases: ["completed by others", "done by others"],
+    keywords: "completed others someone else done",
+  },
+  "status:Delivered": {
+    description: "Sets deliverable status to Delivered.",
+    phrases: ["mark delivered", "sent to client", "issued to client"],
+    keywords: "delivered sent issued submitted transmitted out",
+  },
+});
+
+function normalizeCommandQueryText(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\bx[\s-]+refs?\b/g, "xref")
+    .replace(/\btitle[\s-]+blocks?\b/g, "titleblock")
+    .replace(/\bplan[\s-]+checks?\b/g, "plancheck")
+    .replace(/\bvoltage[\s-]+drops?\b/g, "voltagedrop")
+    .replace(/\bback[\s-]+ups?\b/g, "backup")
+    .replace(/\bset[\s-]+ups?\b/g, "setup");
+}
+
+function stemCommandToken(rawToken) {
+  let token = String(rawToken || "").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  if (!token) return "";
+  if (COMMAND_DOCK_LEMMAS[token]) token = COMMAND_DOCK_LEMMAS[token];
+  if (token.length > 4 && token.endsWith("ies")) {
+    token = token.slice(0, -3) + "y";
+  } else if (token.length > 5 && token.endsWith("ing")) {
+    token = token.slice(0, -3);
+    if (token.length >= 3 && token[token.length - 1] === token[token.length - 2] && /[bcdfgklmnprstz]$/.test(token)) {
+      token = token.slice(0, -1);
+    }
+  } else if (token.length > 4 && token.endsWith("ied")) {
+    token = token.slice(0, -3) + "y";
+  } else if (token.length > 4 && token.endsWith("ed")) {
+    token = token.slice(0, -2);
+    if (token.length >= 3 && token[token.length - 1] === token[token.length - 2] && /[bcdfgklmnprstz]$/.test(token)) {
+      token = token.slice(0, -1);
+    }
+  } else if (token.length > 4 && /(?:ches|shes|xes|zes|ses)$/.test(token)) {
+    token = token.slice(0, -2);
+  } else if (token.length > 3 && token.endsWith("s") && !/(?:ss|us|is)$/.test(token)) {
+    token = token.slice(0, -1);
+  }
+  if (COMMAND_DOCK_LEMMAS[token]) token = COMMAND_DOCK_LEMMAS[token];
+  if (token.length > 4 && token.endsWith("e") && !/[aeiou]e$/.test(token)) {
+    token = token.slice(0, -1);
+  }
+  return token;
+}
+
+function tokenizeCommandForSmartSearch(text) {
+  const normalized = normalizeCommandQueryText(text);
+  const words = normalized.match(/[\p{L}\p{N}]+/gu) || [];
+  const rawStems = [];
+  const contentStems = [];
+  for (const word of words) {
+    const stem = stemCommandToken(word);
+    if (!stem) continue;
+    rawStems.push(stem);
+    if (!COMMAND_DOCK_STOPWORDS.has(word) && !COMMAND_DOCK_STOPWORDS.has(stem)) {
+      contentStems.push(stem);
+    }
+  }
+  return { words, rawStems, contentStems };
+}
+
+function getCommandDockItemDescription(item) {
+  if (!item) return "";
+  const intent = COMMAND_DOCK_INTENTS[item.key];
+  if (intent?.description) return intent.description;
+  if (String(item.key || "").startsWith("tool:")) {
+    const id = item.key.slice("tool:".length);
+    if (typeof INDUSTRY_TOOL_CAPTIONS !== "undefined" && INDUSTRY_TOOL_CAPTIONS[id]) {
+      return INDUSTRY_TOOL_CAPTIONS[id];
+    }
+  }
+  return "";
+}
+
+function buildCommandDockIntentProfile(item) {
+  if (item._intentProfile) return item._intentProfile;
+  const intent = COMMAND_DOCK_INTENTS[item.key] || null;
+  const description = getCommandDockItemDescription(item);
+  const labelText = String(item.label || "");
+  const searchText = String(item.search || "");
+  const vocabSource = [labelText, searchText, description, intent?.keywords || ""].filter(Boolean).join(" ");
+  const { contentStems: vocabContent } = tokenizeCommandForSmartSearch(vocabSource);
+  const vocabSet = new Set(vocabContent);
+  const phrases = (intent?.phrases || [])
+    .map((phrase) => tokenizeCommandForSmartSearch(phrase).rawStems)
+    .filter((stems) => stems.length > 0);
+  phrases.forEach((stems) => stems.forEach((s) => {
+    if (!COMMAND_DOCK_STOPWORDS.has(s)) vocabSet.add(s);
+  }));
+  item._intentProfile = {
+    description,
+    vocabSet,
+    vocabList: Array.from(vocabSet),
+    phrases,
+  };
+  return item._intentProfile;
+}
+
+function buildCommandDockStemDocFreq(items) {
+  const docFreq = new Map();
+  for (const item of items) {
+    if (isCommandDockTargetItem(item)) continue;
+    const profile = buildCommandDockIntentProfile(item);
+    for (const stem of profile.vocabSet) {
+      docFreq.set(stem, (docFreq.get(stem) || 0) + 1);
+    }
+  }
+  return docFreq;
+}
+
+function smartStemMatchesVocab(stem, profile) {
+  if (profile.vocabSet.has(stem)) return { matched: true, exact: true, typo: 0 };
+  if (stem.length >= 4) {
+    for (const candidate of profile.vocabList) {
+      if (candidate.startsWith(stem)) {
+        return { matched: true, exact: false, typo: 0 };
+      }
+    }
+  }
+  if (stem.length >= 5 && /^\p{L}+$/u.test(stem)) {
+    for (const candidate of profile.vocabList) {
+      if (candidate.length >= 5 && /^\p{L}+$/u.test(candidate) && commandDockWithinOneEdit(stem, candidate)) {
+        return { matched: true, exact: false, typo: 1 };
+      }
+    }
+  }
+  return { matched: false, exact: false, typo: 0 };
+}
+
+function smartPhraseMatched(phraseStems, queryStems) {
+  let typos = 0;
+  for (const pStem of phraseStems) {
+    let found = false;
+    for (const qStem of queryStems) {
+      if (qStem === pStem) {
+        found = true;
+        break;
+      }
+      if (pStem.length >= 4 && qStem.length >= 4 && /^\p{L}+$/u.test(pStem) && /^\p{L}+$/u.test(qStem)) {
+        if (qStem.startsWith(pStem) || pStem.startsWith(qStem)) {
+          found = true;
+          break;
+        }
+        if (commandDockWithinOneEdit(qStem, pStem)) {
+          found = true;
+          typos++;
+          break;
+        }
+      }
+    }
+    if (!found) return null;
+  }
+  return { length: phraseStems.length, typos };
+}
+
+function scoreCommandDockTargetMatch(item, query, tokens) {
   const label = String(item.label || "").toLowerCase();
   const haystack = `${item.search || ""} ${label}`.toLowerCase();
   if (label === query) return 0;
@@ -1769,8 +2249,312 @@ function scoreCommandDockMatch(item, query, tokens) {
   return typos ? 10 + typos : 2;
 }
 
+function evaluateCommandDockSmartMatch(item, query, tokens, docFreq = null) {
+  if (isCommandDockTargetItem(item)) {
+    const score = scoreCommandDockTargetMatch(item, query, tokens);
+    return { score, kind: Number.isFinite(score) ? "direct" : "none", reason: "" };
+  }
+
+  const label = String(item.label || "").toLowerCase();
+  const search = String(item.search || "").toLowerCase();
+  const haystack = `${search} ${label}`.trim();
+
+  // Direct label / explicit search matches always rank ahead of inferred matches.
+  if (label === query) return { score: 0, kind: "direct", reason: "" };
+  if (label.startsWith(query)) return { score: 0.5, kind: "direct", reason: "" };
+  if (item.key === "add-deliverable" && /^(?:add\s+deliverable|add\s+dlv)\s+\S/i.test(query)) {
+    return { score: 0.8, kind: "direct", reason: "" };
+  }
+  if (label.includes(query)) return { score: 1, kind: "direct", reason: "" };
+  if (search && haystack.includes(query)) return { score: 1.2, kind: "direct", reason: "" };
+
+  const labelWords = label.match(/[\p{L}\p{N}]+/gu) || [];
+  const haystackWords = haystack.match(/[\p{L}\p{N}]+/gu) || [];
+  let directTypos = 0;
+  let allInLabel = tokens.length > 0;
+  let allInHaystack = tokens.length > 0;
+  for (const token of tokens) {
+    if (!label.includes(token)) {
+      if (token.length >= 3 && /^\p{L}+$/u.test(token) && labelWords.some(w =>
+        w.length >= 3 && /^\p{L}+$/u.test(w) && commandDockWithinOneEdit(token, w)
+      )) {
+        directTypos++;
+      } else {
+        allInLabel = false;
+      }
+    }
+    if (!haystack.includes(token)) {
+      if (!(token.length >= 3 && /^\p{L}+$/u.test(token) && haystackWords.some(w =>
+        w.length >= 3 && /^\p{L}+$/u.test(w) && commandDockWithinOneEdit(token, w)
+      ))) {
+        allInHaystack = false;
+      }
+    }
+  }
+  if (allInLabel) {
+    return { score: directTypos ? 2 + directTypos * 0.35 : 1.5, kind: "direct", reason: "" };
+  }
+  if (allInHaystack) {
+    return { score: 2.2, kind: "direct", reason: "" };
+  }
+
+  // Keep 1-2 character typing literal so short prefixes stay crisp,
+  // except known 2-letter CAD abbreviations (e.g. vd, tb, ts).
+  if (query.length < 3 && !COMMAND_DOCK_LEMMAS[query]) {
+    return { score: Infinity, kind: "none", reason: "" };
+  }
+
+  const profile = buildCommandDockIntentProfile(item);
+  const { rawStems, contentStems } = tokenizeCommandForSmartSearch(query);
+  if (!rawStems.length) return { score: Infinity, kind: "none", reason: "" };
+
+  // 1. Check explicit intent phrases (e.g., "freeze layer", "turn off layer", "voltage drop").
+  let bestPhrase = null;
+  for (const phraseStems of profile.phrases) {
+    const hit = smartPhraseMatched(phraseStems, rawStems);
+    if (!hit) continue;
+    if (!bestPhrase || hit.length > bestPhrase.length ||
+        (hit.length === bestPhrase.length && hit.typos < bestPhrase.typos)) {
+      bestPhrase = hit;
+    }
+  }
+
+  // 2. Score content-token coverage weighted by term specificity (IDF).
+  const activeTokens = contentStems.length ? contentStems : rawStems;
+  let matchedCount = 0;
+  let matchedExactCount = 0;
+  let matchedSpecificCount = 0;
+  let weightedMatched = 0;
+  let weightedTotal = 0;
+  let vocabTypos = 0;
+
+  for (const stem of activeTokens) {
+    const df = docFreq ? (docFreq.get(stem) || 1) : 1;
+    const idf = 1 / Math.log2(df + 1.5);
+    weightedTotal += idf;
+    const hit = smartStemMatchesVocab(stem, profile);
+    if (hit.matched) {
+      matchedCount++;
+      if (hit.exact) matchedExactCount++;
+      weightedMatched += idf;
+      vocabTypos += hit.typo;
+      if (df <= 4) matchedSpecificCount++;
+    }
+  }
+
+  const coverage = activeTokens.length ? matchedCount / activeTokens.length : 0;
+  const weightedCoverage = weightedTotal > 0 ? weightedMatched / weightedTotal : 0;
+
+  // Never infer destructive actions (like Delete deliverable) from partial/ambiguous intent.
+  if (item.danger) {
+    if (!bestPhrase) return { score: Infinity, kind: "none", reason: "" };
+    const score = 3.6 + bestPhrase.typos * 0.4 + (1 - coverage);
+    return { score, kind: "inferred", reason: profile.description };
+  }
+
+  if (bestPhrase) {
+    // High-confidence intent phrase match (e.g., "freeze a layer" -> Modify XREFs & Layers).
+    const lengthBonus = Math.min(0.45, (bestPhrase.length - 1) * 0.15);
+    const score = 3.2 - lengthBonus + (1 - weightedCoverage) * 0.8 + bestPhrase.typos * 0.35;
+    return { score, kind: "inferred", reason: profile.description };
+  }
+
+  // All content tokens matched the command's expanded vocabulary (caption + keywords).
+  if (matchedCount === activeTokens.length && (activeTokens.length >= 2 || matchedSpecificCount >= 1 || matchedExactCount >= 1)) {
+    const specificityBonus = Math.min(0.6, matchedSpecificCount * 0.25);
+    const genericPenalty = matchedSpecificCount === 0 ? 0.5 : 0;
+    const score = 4.6 - specificityBonus + genericPenalty + vocabTypos * 0.4;
+    return { score, kind: "inferred", reason: profile.description };
+  }
+
+  // Longer natural-language sentences (3+ content words): allow high-specificity partial coverage.
+  if (activeTokens.length >= 3 && matchedCount >= 2 && matchedSpecificCount >= 1 && weightedCoverage >= 0.55) {
+    const score = 6.2 + (1 - weightedCoverage) * 1.5 + vocabTypos * 0.4;
+    return { score, kind: "inferred", reason: profile.description };
+  }
+
+  return { score: Infinity, kind: "none", reason: "" };
+}
+
+function scoreCommandDockMatch(item, query, tokens, docFreq = null) {
+  return evaluateCommandDockSmartMatch(item, query, tokens, docFreq).score;
+}
+
+function updateCommandDockSmartHint() {
+  const dock = industryCommandDock;
+  if (!dock?.smartHint) return;
+  if (industryActivePrompt || !dock.expanded) {
+    dock.smartHint.hidden = true;
+    dock.smartHint.textContent = "";
+    return;
+  }
+  const active = dock.items[dock.activeIndex];
+  if (!active || active.node?.hidden || isCommandDockTargetItem(active)) {
+    dock.smartHint.hidden = true;
+    dock.smartHint.textContent = "";
+    return;
+  }
+  const description = active.matchReason || getCommandDockItemDescription(active);
+  const isRecommended = Boolean(active.isRecommended || active.matchKind === "inferred");
+  if (!description && !isRecommended) {
+    dock.smartHint.hidden = true;
+    dock.smartHint.textContent = "";
+    return;
+  }
+  dock.smartHint.innerHTML = "";
+  if (isRecommended) {
+    dock.smartHint.appendChild(el("span", {
+      className: "cmd-smart-hint-kicker",
+      textContent: "✦ Recommended",
+    }));
+  }
+  dock.smartHint.appendChild(el("span", {
+    className: "cmd-smart-hint-label",
+    textContent: active.label,
+  }));
+  if (description) {
+    dock.smartHint.appendChild(el("span", {
+      className: "cmd-smart-hint-desc",
+      textContent: `— ${description}`,
+    }));
+  }
+  dock.smartHint.hidden = false;
+}
+
+function pickSuggestedTool(tools, scores) {
+  if (!Array.isArray(scores) || scores.length !== tools.length ||
+      scores.some(score => !Number.isFinite(score) || score < 0 || score > 1)) return null;
+  // Let a strong intent match recover a missed synonym. Prefer literal matches
+  // when Gemini considers multiple tools similarly relevant.
+  const ranked = tools.map((item, i) => {
+    const local = item.matchScore <= 2 ? 1 : Number.isFinite(item.matchScore) ? 0.5 : 0;
+    return { item, confidence: scores[i], weight: 0.85 * scores[i] + 0.15 * local };
+  }).sort((a, b) => b.weight - a.weight);
+  const [best, second] = ranked;
+  if (!best || best.confidence < 0.75 || (second && best.weight - second.weight < 0.05)) return null;
+  return best.item;
+}
+
+function attachCommandDockBadge(item, text, ariaPrefix) {
+  if (!item?.node) return null;
+  item.node.querySelectorAll(".cmd-suggest-badge").forEach((n) => n.remove());
+  const badge = el("span", {
+    className: "cmd-suggest-badge",
+    textContent: text,
+    role: "status",
+    "aria-label": `${ariaPrefix}: ${item.label}`,
+  });
+  item.node.appendChild(badge);
+  return badge;
+}
+
+function installCommandToolSuggestions(dock) {
+  const toggle = el("input", { type: "checkbox" });
+  const label = el("label", {
+    className: "reg-kick",
+    title: "Send paused command searches and tool descriptions to Google Gemini for suggestions. # searches stay local.",
+  });
+  label.append(toggle, " Gemini suggestions");
+  dock.foot.insertBefore(label, dock.scope);
+  const preference = "commandGeminiSuggestions";
+  toggle.checked = true;
+  try { toggle.checked = localStorage.getItem(preference) !== "off"; } catch {}
+  let generation = 0;
+  let timer;
+  let badge;
+  let searching = false;
+  dock.isGeminiSuggestionsEnabled = () => toggle.checked;
+  dock.cancelToolSearch = () => {
+    generation++;
+    clearTimeout(timer);
+    searching = false;
+  };
+  toggle.addEventListener("keydown", event => {
+    if (event.key !== "Escape") event.stopPropagation();
+  });
+  toggle.addEventListener("change", () => {
+    try { localStorage.setItem(preference, toggle.checked ? "on" : "off"); } catch {}
+    if (!industryActivePrompt) filterCommandDock();
+    dock.input.focus();
+    if (toggle.checked) schedule();
+  });
+  dock.input.addEventListener("blur", dock.cancelToolSearch);
+  dock.input.addEventListener("input", event => {
+    if (!event.isComposing) schedule();
+  });
+  dock.body.addEventListener("pointerover", event => {
+    if (event.target.closest?.(".cmd-item")) dock.cancelToolSearch();
+  });
+  dock.clearToolSuggestion = () => {
+    dock.cancelToolSearch();
+    badge?.remove();
+    badge = null;
+    dock.items.forEach((item) => {
+      item.isRecommended = false;
+      item.node?.querySelectorAll(".cmd-suggest-badge").forEach((n) => n.remove());
+    });
+  };
+
+  function schedule() {
+    dock.cancelToolSearch();
+    const api = window.pywebview?.api;
+    const { query, targetMode } = parseCommandDockQuery(dock.input.value);
+    if (!toggle.checked || !api?.suggest_command_tool || !dock.expanded || industryActivePrompt ||
+        dock.pendingKey || targetMode || query.length < 3 || query.length > 200 ||
+        !/\p{L}/u.test(query) || dock.items.some(item => item.matchScore === 0)) return;
+    const tools = dock.items.filter(item =>
+      ["tools-all", "ai-review", "quick-access", "project", "deliverable"].includes(item.group) &&
+      !item.danger
+    );
+    if (!tools.length) return;
+    const ticket = generation;
+    const current = () => ticket === generation && dock.expanded && !industryActivePrompt &&
+      document.activeElement === dock.input && dock.input.value.trim().toLowerCase() === query;
+    const hasVisibleMatch = dock.activeIndex >= 0;
+    if (!hasVisibleMatch && dock.emptyNotice) {
+      dock.emptyNotice.textContent = "Searching for a matching action…";
+      dock.emptyNotice.hidden = false;
+    }
+    timer = setTimeout(async () => {
+      if (!current()) return;
+      searching = true;
+      const descriptions = tools.map(item => {
+        const desc = getCommandDockItemDescription(item) || item.search || item.key;
+        return [item.label, desc].join(" — ").slice(0, 400);
+      });
+      let scores;
+      try { scores = await api.suggest_command_tool(query, descriptions); }
+      catch { scores = null; }
+      searching = false;
+      if (!current()) return;
+      const item = pickSuggestedTool(tools, scores);
+      if (!item) {
+        if (dock.emptyNotice && !getVisibleCommandDockItems().length) {
+          dock.emptyNotice.textContent =
+            "No matching actions. Try describing what you want (e.g. freeze a layer, plot pdf, voltage drop) or type # to search projects.";
+          dock.emptyNotice.hidden = false;
+        }
+        return;
+      }
+      if (dock.emptyNotice) dock.emptyNotice.hidden = true;
+      item.section.hidden = false;
+      item.node.hidden = false;
+      item.isRecommended = true;
+      if (dock.left && item.section.parentNode === dock.left) dock.left.hidden = false;
+      if (dock.right && item.section.parentNode === dock.right) dock.right.hidden = false;
+      if (dock.columns) {
+        const visibleCols = [!dock.left?.hidden, !dock.right?.hidden].filter(Boolean).length;
+        dock.columns.classList.toggle("is-single-col", visibleCols === 1);
+      }
+      badge = attachCommandDockBadge(item, "✦ Suggested", "Suggested tool");
+      setCommandDockActive(item._itemIndex);
+    }, hasVisibleMatch ? 1400 : 700);
+  }
+}
+
 function filterCommandDock() {
   const dock = industryCommandDock;
+  dock.clearToolSuggestion?.();
   const { targetMode, query, tokens } = parseCommandDockQuery(dock.input.value);
   const hasQuery = targetMode || tokens.length > 0;
   const matches = (item) => {
@@ -1787,10 +2571,27 @@ function filterCommandDock() {
   };
   const current = dock.items[dock.activeIndex];
   const numericShortcut = !targetMode && /^\d+$/.test(query);
+  const docFreq = !targetMode && tokens.length && !numericShortcut
+    ? buildCommandDockStemDocFreq(dock.items)
+    : null;
   const prevOrder = dock.items.slice();
   dock.items.forEach((item, index) => {
     item.searchOrder ??= index;
-    item.matchScore = matches(item) ? (tokens.length && !numericShortcut ? scoreCommandDockMatch(item, query, tokens) : 0) : Infinity;
+    item.isRecommended = false;
+    if (!matches(item)) {
+      item.matchScore = Infinity;
+      item.matchKind = "none";
+      item.matchReason = "";
+    } else if (tokens.length && !numericShortcut) {
+      const evaluated = evaluateCommandDockSmartMatch(item, query, tokens, docFreq);
+      item.matchScore = evaluated.score;
+      item.matchKind = evaluated.kind;
+      item.matchReason = evaluated.reason;
+    } else {
+      item.matchScore = 0;
+      item.matchKind = "direct";
+      item.matchReason = "";
+    }
     item.node.hidden = !Number.isFinite(item.matchScore);
   });
   // Keep the grouped layout, ranking matches within each group before its limit.
@@ -1824,6 +2625,8 @@ function filterCommandDock() {
     bucket.push(item);
   }
   // Long target lists show only the first few until the query narrows them.
+  let leftVisible = false;
+  let rightVisible = false;
   for (let i = 0; i < sections.length; i += 1) {
     const { section, limit, more, hasEmptyNote } = sections[i];
     const sectionItems = visibleBySection.get(section) || [];
@@ -1840,16 +2643,42 @@ function filterCommandDock() {
     const anyVisible = sectionItems.length > 0;
     const emptyNote = hasEmptyNote ?? Boolean(section.querySelector(".cmd-empty"));
     section.hidden = !anyVisible && !(emptyNote && !hasQuery);
+    if (!section.hidden) {
+      if (section.parentNode === dock.left) leftVisible = true;
+      if (section.parentNode === dock.right) rightVisible = true;
+    }
+  }
+  if (dock.left) dock.left.hidden = hasQuery && !leftVisible;
+  if (dock.right) dock.right.hidden = hasQuery && !rightVisible;
+  if (dock.columns) {
+    const colCount = [!dock.left?.hidden, !dock.right?.hidden].filter(Boolean).length;
+    dock.columns.classList.toggle("is-single-col", hasQuery && colCount === 1);
   }
   const visible = getVisibleCommandDockItems();
+  if (dock.emptyNotice) {
+    if (hasQuery && !visible.length) {
+      dock.emptyNotice.textContent = targetMode
+        ? "No matching projects or deliverables."
+        : "No matching actions. Try describing what you want (e.g. freeze a layer, plot pdf, voltage drop) or type # to search projects.";
+      dock.emptyNotice.hidden = false;
+    } else {
+      dock.emptyNotice.hidden = true;
+    }
+  }
   if (hasQuery) {
     const best = visible.reduce((result, item) => !result || item.matchScore < result.matchScore ? item : result, null);
     const selected = current && !current.node.hidden && current.matchScore === best?.matchScore ? current : best;
+    if (selected && selected.matchKind === "inferred") {
+      selected.isRecommended = true;
+      attachCommandDockBadge(selected, "✦ Recommended", "Recommended action");
+    }
     setCommandDockActive(selected ? dock.items.indexOf(selected) : -1);
   } else if (current && current.node.hidden) {
     setCommandDockActive(-1);
   } else if (current) {
     setCommandDockActive(dock.items.indexOf(current));
+  } else {
+    updateCommandDockSmartHint();
   }
 }
 
@@ -1860,7 +2689,7 @@ function focusCommandDockGroup(focus) {
     index = dock.items.findIndex((item) => item.kind === "status" && item.checked);
     if (index < 0) index = dock.items.findIndex((item) => item.kind === "status");
   } else if (focus === "tools") {
-    index = dock.items.findIndex((item) => item.group === "hotkeys" || item.group === "tools-all");
+    index = dock.items.findIndex((item) => ["hotkeys", "tools-all", "ai-review"].includes(item.group));
   }
   if (index >= 0) setCommandDockActive(index);
 }
@@ -3149,7 +3978,7 @@ function getRowDetailDueText(deliverable) {
   const dueStr = getEffectiveDueStr(deliverable);
   const due = parseDueStr(dueStr);
   if (!due) return { date: "No due date", context: "" };
-  const days = industryDayDiff(due);
+  const days = isFinished(deliverable) ? null : industryDayDiff(due);
   let context = "";
   if (days !== null) {
     if (days > 1) context = `In ${industryRelativeDays(days)}`;
@@ -3222,6 +4051,10 @@ function closeDeliverableQuickPopover({ restoreFocus = true } = {}) {
   document.removeEventListener("pointerdown", state.onOutside, true);
   window.removeEventListener("resize", state.onResize);
   if (restoreFocus) {
+    if (state.anchor?.isConnected) {
+      state.anchor.focus({ preventScroll: true });
+      return;
+    }
     const id = String(state.deliverable?.id || "");
     const chip = id
       ? document.querySelector(`#pageProjectStrip [data-deliverable-id="${CSS.escape(id)}"]`)
@@ -3278,6 +4111,7 @@ function openDeliverableQuickPopover(anchor, deliverable, project) {
     industryCommandDock.input.focus({ preventScroll: true });
   });
 
+  const cardTitle = anchor.closest(".plate-card")?.querySelector(".plate-title");
   const titleId = `ddp-title-${Date.now()}`;
   const node = el("div", { className: "deliverable-quick-popover", "aria-labelledby": titleId }, [
     el("header", { className: "prd-header" }, [
@@ -3302,6 +4136,21 @@ function openDeliverableQuickPopover(anchor, deliverable, project) {
     more,
   ]);
   node.setAttribute("role", "dialog");
+  if (cardTitle) {
+    const rename = el("button", {
+      type: "button", className: "btn btn-secondary prd-action", textContent: "Rename",
+    });
+    const folder = el("button", {
+      type: "button", className: "btn btn-secondary prd-action", textContent: plateFolderLabel(project),
+    });
+    rename.addEventListener("click", () => closeDeliverableQuickPopover({ restoreFocus: false }));
+    attachDeliverableRename(cardTitle, deliverable, rename);
+    folder.addEventListener("click", () => {
+      closeDeliverableQuickPopover();
+      void openProjectPathFolder(project);
+    });
+    more.before(el("div", { className: "prd-card-actions" }, [rename, folder]));
+  }
   node.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault();
@@ -3315,17 +4164,19 @@ function openDeliverableQuickPopover(anchor, deliverable, project) {
   const width = node.offsetWidth;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   node.style.left = `${Math.round(left)}px`;
-  node.style.top = `${Math.round(rect.bottom + 6)}px`;
+  const top = rect.bottom + 6 + node.offsetHeight <= window.innerHeight - 8
+    ? rect.bottom + 6 : Math.max(8, rect.top - node.offsetHeight - 6);
+  node.style.top = `${Math.round(top)}px`;
 
   const onOutside = (event) => {
     if (node.contains(event.target)) return;
-    if (event.target.closest?.("#pageProjectStrip .pps-deliverable")) return;
+    if (anchor.contains(event.target) || event.target.closest?.("#pageProjectStrip .pps-deliverable")) return;
     closeDeliverableQuickPopover({ restoreFocus: false });
   };
   const onResize = () => closeDeliverableQuickPopover({ restoreFocus: false });
   document.addEventListener("pointerdown", onOutside, true);
   window.addEventListener("resize", onResize);
-  deliverableQuickPopover = { node, deliverable, onOutside, onResize };
+  deliverableQuickPopover = { node, anchor, deliverable, onOutside, onResize };
   node.querySelector(".prd-status.is-checked, .prd-status")?.focus({ preventScroll: true });
 }
 
@@ -3444,7 +4295,32 @@ function renderProjectsRowDetail() {
 // Chrome: footer and wiring
 // ---------------------------------------------------------------------------
 
+function refreshDeadlineShortcuts() {
+  const group = document.querySelector("#projectsFilterControls .deadline-shortcuts");
+  if (!group || projectsViewMode !== "list") return;
+  group.hidden = areProjectFiltersPausedForSearch();
+  if (group.hidden) return;
+  const buttons = Array.from(group.querySelectorAll("[data-period]"));
+  const counts = new Map(buttons.map(button => [button.dataset.period, 0]));
+  const now = new Date();
+  for (const project of db) {
+    for (const item of getProjectDeliverables(project)) {
+      if (!matchesProjectStatusFilter(item, statusFilter)) continue;
+      const due = parseDueStr(getEffectiveDueStr(item, now));
+      for (const [period, total] of counts) {
+        if (matchesDeadlinePeriod(item, period, due, now)) counts.set(period, total + 1);
+      }
+    }
+  }
+  for (const button of buttons) {
+    const period = button.dataset.period;
+    button.setAttribute("aria-pressed", String(period === dueFilter));
+    button.querySelector("span").textContent = counts.get(period);
+  }
+}
+
 function updateProjectsIndustryChrome() {
+  refreshDeadlineShortcuts();
   const footer = document.getElementById("registerFooter");
   if (footer) footer.hidden = projectsViewMode !== "list";
   // Projects and deliverables change with every render; rebuild the dock's
@@ -3472,12 +4348,26 @@ document.addEventListener("DOMContentLoaded", () => {
   const panel = document.getElementById("projects-panel");
   const toolbar = panel?.querySelector(".panel-toolbar");
   const filters = document.getElementById("projectsFilterControls");
+  filters?.querySelector(".deadline-shortcuts")?.addEventListener("click", event => {
+    const button = event.target.closest("[data-period]");
+    if (!button || areProjectFiltersPausedForSearch()) return;
+    const period = button.dataset.period;
+    setProjectsFilterValue("timeframe", dueFilter === period ? "all" : period);
+    render();
+  });
   if (toolbar && filters) {
     const search = toolbar.querySelector(".nav-search");
     const actions = toolbar.querySelector(".toolbar-actions");
     if (search) filters.prepend(search);
     if (actions) filters.appendChild(actions);
     toolbar.hidden = true;
+    // The original toolbar no longer occupies space. Recalculate after the
+    // controls move and whenever search or a wrapped filter changes height.
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(updateStickyOffsets).observe(filters);
+    } else {
+      updateStickyOffsets();
+    }
   }
 
 });

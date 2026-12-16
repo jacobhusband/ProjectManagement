@@ -26,7 +26,8 @@ const extract = name => {
     await page.addScriptTag({ content: `
       let currentTimesheetWeek = new Date(2026, 9, 5);
       let timesheetDb = { weeks: {}, expenses: {} };
-      const saves = [], openedFiles = [], messages = [], droppedUploads = [];
+      const saves = [], openedFiles = [], messages = [], droppedUploads = [], openedPhotoFolders = [];
+      let db = [{ id: '261301', name: 'Shops at Crystals', path: 'P:/Jobs/261301 Shops at Crystals' }];
       const debouncedSaveTimesheets = () => saveTimesheets({ silent: true });
       const toast = message => messages.push(message);
       const normalizeIsoTimestamp = value => value;
@@ -46,14 +47,22 @@ const extract = name => {
       }
       const receiptA = receipt('33.38', 'THE HENRY');
       const receiptB = receipt('20.99', 'UBER');
+      const fullResolutionRequests = [];
       window.pywebview = { api: {
         get_expense_image_preview: async (file, size) => {
           if (file === 'missing.png') return { status: 'error', message: 'Image file not found.' };
           if (file === 'slow.png' && size === 1800) await new Promise(resolve => { releaseSlowPreview = resolve; });
+          if (size === EXPENSE_IMAGE_FULL_MAX_SIZE) {
+            fullResolutionRequests.push(file);
+            const full = document.createElement('canvas');
+            full.width = 1200; full.height = 2400;
+            return { status: 'success', dataUrl: full.toDataURL(), width: 1200, height: 2400, path: file };
+          }
           return { ...(file === 'uber.png' ? receiptB : receiptA), path: file };
         },
         resolve_expense_attachment_path: async file => ({ status: 'success', path: file }),
         open_path: async file => { openedFiles.push(file); return { status: 'success' }; },
+        open_project_photos_folder: async project => { openedPhotoFolders.push(project); return { status: 'success', message: 'Opening Photos folder...' }; },
         select_expense_images: async () => ({ status: 'success', paths: ['new-receipt.png'] }),
         get_expense_receipt_dates: async paths => ({ status: 'success', receipts: paths.map(path => ({ path, date: '2026-10-06', dateSource: 'photo' })) }),
         save_expense_receipt: async (upload, context) => {
@@ -72,7 +81,7 @@ const extract = name => {
       } };
       let appChoiceDialogQueue = Promise.resolve();
       const createId = prefix => prefix + '-' + Math.random().toString(36).slice(2);
-      ${['el', 'chooseAction', 'confirmAction', 'getWeekStartDate', 'formatWeekKey', 'showDialog', 'closeDlg', 'getDeclarativeClickAction', 'handleDeclarativeClick', 'saveTimesheets'].map(extract).join('\n')}
+      ${['el', 'chooseAction', 'confirmAction', 'getWeekStartDate', 'formatWeekKey', 'showDialog', 'closeDlg', 'getDeclarativeClickAction', 'handleDeclarativeClick', 'saveTimesheets', 'convertPath', 'buildProjectDirectoryPayload'].map(extract).join('\n')}
       ${source.slice(source.indexOf('// ===================== EXPENSE SHEET FUNCTIONS'), source.indexOf('function createIcon('))}
       document.addEventListener('click', handleDeclarativeClick, true);
       initExpenseEntryEditor(); initImagePreviewDialog();
@@ -100,6 +109,17 @@ const extract = name => {
     const close = () => dlg.getByRole('button', { name: 'Close', exact: true }).click();
     const entries = () => page.evaluate(() => getWeekExpenses('2026-10-04')[0].entries);
     const waitImage = () => page.waitForFunction(() => !document.getElementById('expenseReceiptImg').hidden);
+
+    // A project from the project list gets a Photos button that opens its folder; a custom expense does not.
+    const photoButtons = await page.evaluate(() => [...document.querySelectorAll('.expense-project')]
+      .map(section => !!section.querySelector('.expense-photos-btn')));
+    assert.deepEqual(photoButtons, [true, false]);
+    await page.evaluate(() => document.querySelector('.expense-photos-btn').click());
+    await page.waitForFunction(() => openedPhotoFolders.length === 1);
+    const openedPhotos = await page.evaluate(() => ({ folders: openedPhotoFolders, last: messages.at(-1) }));
+    assert.equal(openedPhotos.folders[0].id, '261301');
+    assert.equal(openedPhotos.folders[0].path, 'P:/Jobs/261301 Shops at Crystals');
+    assert.equal(openedPhotos.last, 'Opening Photos folder...');
 
     // Thumbnail opens an editable receipt workspace; selecting an existing entry preserves its ID and metadata.
     await page.evaluate(() => document.querySelector('.expense-image-preview-btn').click());
@@ -175,8 +195,13 @@ const extract = name => {
     assert.equal(await page.locator('#expenseReceiptPosition').textContent(), '2 of 5');
 
     // Button and wheel zoom, drag-to-pan, fit, and viewport resizing share the established viewer behavior.
+    const fitSize = await page.evaluate(() => [imagePreviewState.baseWidth, imagePreviewState.baseHeight]);
     await page.locator('#expenseReceiptZoomInBtn').click();
     assert.ok(await page.evaluate(() => imagePreviewState.scale > 1));
+    // The first zoom swaps in a full-resolution copy at the same on-screen size, once per receipt.
+    await page.waitForFunction(() => document.getElementById('expenseReceiptImg').naturalWidth === 1200);
+    assert.deepEqual(await page.evaluate(() => fullResolutionRequests), ['uber.png']);
+    assert.deepEqual(await page.evaluate(() => [imagePreviewState.baseWidth, imagePreviewState.baseHeight]), fitSize);
     const stage = await page.locator('#expenseReceiptStage').boundingBox();
     await page.mouse.move(stage.x + stage.width / 2, stage.y + stage.height / 2);
     await page.mouse.wheel(0, -120);
@@ -185,6 +210,7 @@ const extract = name => {
     assert.ok(await page.evaluate(() => imagePreviewState.translateY > 0));
     await page.locator('#expenseReceiptFitBtn').click();
     assert.equal(await page.evaluate(() => imagePreviewState.scale), 1);
+    assert.equal(await page.evaluate(() => fullResolutionRequests.length), 1, 'full-resolution copy is fetched once');
 
     if (process.env.EXPENSE_EDITOR_SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.EXPENSE_EDITOR_SCREENSHOT_DIR, { recursive: true });

@@ -873,3 +873,162 @@ dialog.app-choice-dialog {
   background: color-mix(in srgb, var(--danger) 70%, #000);
   color: #fff;
 }
+
+/* Work Locally */
+#copyProjectLocallyDlg[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(960px, 96vw);
+  height: min(740px, 94vh);
+  max-height: 94vh;
+  padding: 0;
+  overflow: auto;
+  font-family: var(--modern-font);
+  background: var(--bg-secondary);
+  border-radius: 12px;
+}
+#copyProjectLocallyDlg [hidden] { display: none !important; }
+/* A failed path lookup takes precedence over the previous comparison. */
+#copyProjectLocallyDlg:has(#localProjectManagerServerPathFallback:not([hidden])) {
+  height: auto;
+}
+#copyProjectLocallyDlg:has(#localProjectManagerServerPathFallback:not([hidden])) :is(
+  #copyProjectLocallyFolderList, #localProjectManagerComparisonBanner,
+  .local-project-manager-footer-meta, .modal-footer button:not([data-close-dialog])
+) { display: none; }
+#copyProjectLocallyDlg :is(.modal-header, .modal-footer) {
+  flex: none;
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 22px;
+  background: var(--bg-secondary);
+  border-color: var(--modern-line);
+}
+#copyProjectLocallyDlg .local-heading { min-width: 0; }
+#copyProjectLocallyDlg .title { font: 650 20px/1.3 var(--modern-font); }
+#localManagerProject, .local-locations span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--modern-muted);
+  font-size: 13px;
+}
+#copyProjectLocallyDlg .local-close { font: 22px/1 var(--modern-font); padding: 4px 9px; }
+#copyProjectLocallyDlg .modal-body {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
+  min-height: 260px;
+  gap: 12px;
+  padding: 16px 22px;
+  background: var(--modern-ground);
+  overflow: auto;
+}
+.local-locations {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.local-locations > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 3px 10px;
+  font-size: 13px;
+}
+.local-locations svg {
+  grid-row: span 2;
+  width: 21px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.local-locations span { user-select: text; }
+.local-list-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 16px 0 0;
+  font-size: 14px;
+}
+#localManagerSize { font-size: 12px; color: var(--modern-muted); }
+#localProjectManagerActivePanel { flex: 1 0 130px; gap: 8px; }
+#copyProjectLocallyFolderList {
+  min-height: 100px;
+  max-height: none;
+  padding: 8px;
+  gap: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--modern-line);
+  border-radius: 8px;
+}
+#copyProjectLocallyFolderList > * { flex-shrink: 0; }
+#copyProjectLocallyFolderList:has(.copy-project-locally-group) { gap: 2px; }
+#copyProjectLocallyDlg .copy-project-locally-row {
+  padding: 8px;
+  align-items: center;
+  gap: 9px;
+}
+#copyProjectLocallyDlg .copy-project-locally-row:hover { background: var(--hover-overlay); border-color: var(--modern-line); }
+#copyProjectLocallyDlg .copy-project-locally-row[data-selected="true"]:not(.is-partial, .is-locked) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+#copyProjectLocallyDlg :is(.copy-project-locally-row-main, .copy-project-locally-child-row, .is-selectable) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+#copyProjectLocallyDlg .copy-project-locally-row-title { font: 550 14px/1.4 var(--modern-font); }
+#copyProjectLocallyDlg .copy-project-locally-row-size {
+  grid-column: auto;
+  font: 500 12px/1.4 var(--modern-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--modern-muted);
+}
+#copyProjectLocallyDlg .copy-project-locally-expand-btn { color: var(--accent); font-size: 16px; }
+#copyProjectLocallyDlg .local-project-manager-sync-row-meta { color: var(--modern-muted); line-height: 1.5; overflow-wrap: anywhere; }
+#copyProjectLocallyDlg .local-project-manager-review-header { padding: 5px 8px; background: var(--modern-ground); }
+#copyProjectLocallyDlg .local-project-manager-review-title { color: var(--modern-muted); }
+#copyProjectLocallyDlg .local-project-manager-filter-bar { margin: 0; }
+#copyProjectLocallyDlg .local-project-manager-filter-input { font-size: 13px; padding: 9px 12px; }
+#copyProjectLocallyDlg .local-project-manager-review-row input { accent-color: var(--accent); }
+#copyProjectLocallyDlg .local-project-manager-conflict-card { overflow-wrap: anywhere; }
+#copyProjectLocallyDlg .local-project-manager-conflict-card-header > * { min-width: 0; }
+#copyProjectLocallyDlg .btn-accent { background: var(--accent); color: var(--btn-text-on-accent); }
+#copyProjectLocallyDlg .btn-accent:hover:enabled { background: var(--accent-hover); }
+#copyProjectLocallyDlg .local-project-manager-banner { background: color-mix(in srgb, var(--accent) 8%, transparent); border-left: 3px solid var(--accent); }
+#copyProjectLocallyDlg :is(.local-project-manager-banner[data-tone="warning"], .local-project-manager-server-fallback) {
+  background: rgba(245,158,11,.1);
+  border-left: 3px solid #d98b13;
+}
+#copyProjectLocallyDlg .local-project-manager-banner[data-tone="danger"] { background: rgba(239,68,68,.1); border-color: var(--danger); }
+#localProjectManagerBlockedSection { max-height: 110px; overflow: auto; }
+#localProjectManagerFooterSummary { color: var(--text); font: 600 13px/1.4 var(--modern-font); }
+#copyProjectLocallyDlg .local-project-manager-footer-actions { margin-left: auto; justify-content: flex-end; }
+#copyProjectLocallyDlg .modal-footer button {
+  height: auto;
+  min-height: 36px;
+  padding: 8px 12px;
+  font: 600 13px/1.35 var(--modern-font);
+  border-radius: 6px;
+  white-space: normal;
+}
+#localProjectManagerSyncBtn { background: var(--accent); color: var(--btn-text-on-accent); }
+#localProjectManagerSyncBtn:hover:enabled { background: var(--accent-hover); }
+#localProjectManagerSyncBtn:disabled { opacity: .55; cursor: not-allowed; }
+#copyProjectLocallyDlg :is(button:focus-visible, .copy-project-locally-row:has(input:focus-visible)) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+@media (max-width: 680px) {
+  #copyProjectLocallyDlg :is(.modal-header, .modal-body, .modal-footer) { padding: 10px 12px; gap: 8px; }
+  .local-locations, #copyProjectLocallyDlg .local-project-manager-conflict-sides { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .local-locations > div { grid-template-columns: auto 48px minmax(0, 1fr); }
+  .local-locations svg { grid-row: auto; width: 17px; }
+  #copyProjectLocallyDlg .modal-footer button { padding: 6px 8px; font-size: 12px; }
+}

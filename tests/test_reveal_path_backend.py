@@ -330,6 +330,76 @@ class RevealPathBackendTests(unittest.TestCase):
         self.assertIn("Directory does not exist", response["message"])
         mock_startfile.assert_not_called()
 
+    def _open_photos_folder(self, project):
+        with patch.object(main_module.sys, "platform", "win32"), \
+             patch.object(main_module.os, "startfile", create=True) as mock_startfile:
+            response = self.api.open_project_photos_folder(project)
+        return response, mock_startfile
+
+    def test_open_project_photos_folder_opens_photos_subfolder_any_case(self):
+        with tempfile.TemporaryDirectory(prefix="acies-photos-") as temp_dir:
+            project_root = Path(temp_dir) / "251406 BofA - Peppertree Plaza"
+            photos = project_root / "PHOTOS"
+            photos.mkdir(parents=True)
+            (project_root / "Survey").mkdir()
+
+            response, mock_startfile = self._open_photos_folder({"path": str(project_root)})
+
+        self.assertEqual("success", response["status"])
+        self.assertEqual(str(photos), response["path"])
+        self.assertEqual("PHOTOS", response["folder"])
+        mock_startfile.assert_called_once_with(str(photos))
+
+    def test_open_project_photos_folder_falls_back_to_survey(self):
+        with tempfile.TemporaryDirectory(prefix="acies-photos-") as temp_dir:
+            project_root = Path(temp_dir) / "250452 BofA, 13244 Jamboree Rd., Irvine, CA"
+            survey = project_root / "Survey"
+            survey.mkdir(parents=True)
+
+            response, mock_startfile = self._open_photos_folder({"path": str(project_root)})
+
+        self.assertEqual("success", response["status"])
+        self.assertEqual(str(survey), response["path"])
+        mock_startfile.assert_called_once_with(str(survey))
+
+    def test_open_project_photos_folder_prefers_local_photos_over_server_root(self):
+        with tempfile.TemporaryDirectory(prefix="acies-photos-") as temp_dir:
+            server_root = Path(temp_dir) / "Server" / "260243 BofA"
+            server_root.mkdir(parents=True)
+            local_photos = Path(temp_dir) / "Local" / "260243 BofA" / "Photos"
+            local_photos.mkdir(parents=True)
+
+            response, mock_startfile = self._open_photos_folder({
+                "path": str(server_root),
+                "localProjectPath": str(local_photos.parent),
+            })
+
+        self.assertEqual("success", response["status"])
+        self.assertEqual(str(local_photos), response["path"])
+        mock_startfile.assert_called_once_with(str(local_photos))
+
+    def test_open_project_photos_folder_opens_project_root_when_no_photos(self):
+        with tempfile.TemporaryDirectory(prefix="acies-photos-") as temp_dir:
+            project_root = Path(temp_dir) / "250045 High Wire Coffee"
+            (project_root / "Arch").mkdir(parents=True)
+
+            response, mock_startfile = self._open_photos_folder({"path": str(project_root)})
+
+        self.assertEqual("success", response["status"])
+        self.assertEqual(str(project_root), response["path"])
+        self.assertEqual("", response["folder"])
+        self.assertIn("No Photos folder", response["message"])
+        mock_startfile.assert_called_once_with(str(project_root))
+
+    def test_open_project_photos_folder_errors_when_project_folder_missing(self):
+        with tempfile.TemporaryDirectory(prefix="acies-photos-") as temp_dir:
+            missing = Path(temp_dir) / "251208 AAA Elk Grove"
+
+            response, mock_startfile = self._open_photos_folder({"path": str(missing)})
+
+        self.assertEqual("error", response["status"])
+        mock_startfile.assert_not_called()
+
     def test_copy_file_to_clipboard_requires_file_path(self):
         response = self.api.copy_file_to_clipboard("")
 

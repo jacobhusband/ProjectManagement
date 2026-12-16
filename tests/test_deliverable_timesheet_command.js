@@ -19,10 +19,11 @@ function setup() {
     'createTimesheetEntryId', 'formatTimesheetProjectName', 'getDefaultPmInitials',
     'getTimesheetTaskNumberForDeliverable', 'getTimesheetEntryDescription', 'stripWfhSuffix',
     'hasWfhSuffix', 'appendWfhSuffix', 'getMissingDeliverables', 'normalizeDeliverableNames',
-    'parseDeliverableList', 'addDeliverableHoursToTimesheet', 'parseTimesheetPromptDate',
+    'timesheetTaskKey', 'appendTimesheetNames', 'groupTimesheetTasks', 'buildProjectSummaryEntry',
+    'addProjectDeliverablesToTimesheet', 'getDuplicateTimesheetProjectIds', 'parseDeliverableList', 'addDeliverableHoursToTimesheet', 'parseTimesheetPromptDate',
     'advanceTimesheetHoursPrompt'];
   names.forEach(name => {
-    const match = sources.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}`, 'm'));
+    const match = sources.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}(?!\\))`, 'm'));
     assert.ok(match, name);
     vm.runInContext(match[0], context);
   });
@@ -61,12 +62,12 @@ test('reuses project row, preserves metadata and WFH, prefers exact deliverable'
   const date = new Date(2026, 8, 11, 12);
   const key = c.formatWeekKey(date);
   c.setWeekEntries(key, [{ id: 'existing', projectId: '123', deliverableId: 'other',
-    serviceDescription: 'Survey - WFH', taskNumber: '0.SV', hours: { fri: 1, mon: 4 } }]);
+    serviceDescription: 'SD - WFH', taskNumber: '0.00', hours: { fri: 1, mon: 4 } }]);
   await c.addDeliverableHoursToTimesheet(project, deliverable, 2, date);
   let entries = c.getWeekEntries(key);
   assert.equal(entries.length, 1);
-  assert.equal(entries[0].serviceDescription, 'Survey, DD90 - WFH');
-  assert.equal(entries[0].taskNumber, '0.SV');
+  assert.equal(entries[0].serviceDescription, 'SD, DD90 - WFH');
+  assert.equal(entries[0].taskNumber, '0.00');
   assert.equal(entries[0].hours.mon, 4);
   entries.push({ id: 'exact', projectId: '123', deliverableId: 'd1', hours: { fri: 0 } });
   await c.addDeliverableHoursToTimesheet(project, deliverable, 1, date);
@@ -139,4 +140,21 @@ test('prompt validates hours, defaults date to today, and prevents double submis
   finish();
   await pending;
   assert.equal(c.industryActivePrompt, null);
+});
+
+test('five deliverables use three task rows across suggestions and direct entry', async () => {
+  const c = setup();
+  const date = new Date(2026, 11, 14, 12);
+  Object.assign(c, { currentTimesheetWeek: date, TIMESHEET_SUMMARY_DELIVERABLE_ID: 'summary', toast() {} });
+  const names = ['RFI 1', 'Punchwalk', 'Submittal 2', 'Survey', 'Punch Walk 2'];
+  await c.addDeliverableHoursToTimesheet(project, {name: 'Survey'}, 1, date);
+  c.addProjectDeliverablesToTimesheet(project, names);
+  c.addProjectDeliverablesToTimesheet(project, names);
+  await c.addDeliverableHoursToTimesheet(project, {name: 'Punchwalk'}, 2, date);
+  const rows = c.getWeekEntries(c.formatWeekKey(date));
+  assert.deepEqual(Array.from(rows, r => [r.taskNumber, r.serviceDescription, r.hours.mon]), [
+    ['0.SV', 'Survey', 1], ['0.CA', 'RFI 1, Submittal 2', 0], ['0.PL', 'Punchwalk, Punch Walk 2', 2],
+  ]);
+  assert.equal(c.getDuplicateTimesheetProjectIds(rows).length, 0);
+  assert.equal(c.getDuplicateTimesheetProjectIds([...rows, rows[0]]).length, 1);
 });

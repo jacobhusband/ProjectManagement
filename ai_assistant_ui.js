@@ -2190,19 +2190,20 @@
     const str = String(rawText || "");
     if (!str.trim()) return "";
     // Hide raw action JSON fences while streaming so .json never flashes in the chat
-    const fenceIdx = str.search(/```(?:json)?\s*\{[\s\S]*?"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport)"/i);
+    const placeholder = (json) => {
+      if (/"panelScheduleExport"/i.test(json)) return "Preparing Panel Schedule export action…";
+      if (/"emailSaves"/i.test(json)) return "Preparing emails to file…";
+      return "Staging proposals into your AI Intake inbox…";
+    };
+    const fenceIdx = str.search(/```(?:json)?\s*\{[\s\S]*?"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport|emailSaves)"/i);
     if (fenceIdx >= 0) {
       const before = str.slice(0, fenceIdx).trim();
       if (before) return before;
-      return /"panelScheduleExport"/i.test(str.slice(fenceIdx))
-        ? "Preparing Panel Schedule export action…"
-        : "Staging proposals into your AI Intake inbox…";
+      return placeholder(str.slice(fenceIdx));
     }
     const trimmed = str.trim();
-    if (trimmed.startsWith("{") && /"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport)"/i.test(trimmed)) {
-      return /"panelScheduleExport"/i.test(trimmed)
-        ? "Preparing Panel Schedule export action…"
-        : "Staging proposals into your AI Intake inbox…";
+    if (trimmed.startsWith("{") && /"(?:proposals|timesheetEntries|emailDraft|pdfEditorActions|panelScheduleExport|emailSaves)"/i.test(trimmed)) {
+      return placeholder(trimmed);
     }
     return str;
   }
@@ -2550,6 +2551,90 @@
     return el("div", { className: "ai-reply-action-card" }, [
       el("div", { className: "ai-reply-action-title", textContent: "📄 AciesPDFEditor" }),
       btns,
+    ]);
+  }
+
+  // The agent can't reach project folders, so it proposes emails to file and the
+  // engineer confirms each one; the app then saves the email and its attachments
+  // from classic Outlook. The saved folder is kept on the item (saved with the
+  // chat's actions), so a saved row stays saved when the chat is reopened.
+  function buildEmailSavesActionCard(savesInfo) {
+    const items = Array.isArray(savesInfo?.items) ? savesInfo.items : [];
+    if (!items.length) return null;
+
+    const rowsEl = el("div", { className: "ai-reply-action-list" });
+    items.forEach((item) => {
+      const saved = item.savedFolder ? { folder: item.savedFolder } : null;
+      const project = [item.projectId, item.projectName].filter(Boolean).join(" ");
+      const received = String(item.receivedAt || "").slice(0, 10);
+      const attachments = Array.isArray(item.attachments) && item.attachments.length
+        ? ` · ${item.attachments.length} attachment${item.attachments.length === 1 ? "" : "s"}`
+        : "";
+      const whereEl = el("div", {
+        className: "ai-email-save-where",
+        textContent: saved?.folder ? `Saved to ${saved.folder}` : `${project} › ${item.destination}`,
+        title: item.reason || "",
+      });
+      const saveBtn = el("button", {
+        type: "button",
+        className: saved?.folder ? "btn ghost tiny" : "btn btn-primary tiny",
+        textContent: saved?.folder ? "Open folder" : "Save",
+        title: saved?.folder || `Save this email and its attachments to ${item.destination}`,
+      });
+      saveBtn.addEventListener("click", async () => {
+        const bridge = api();
+        if (item.savedFolder) {
+          await bridge?.open_path?.(item.savedFolder);
+          return;
+        }
+        if (!bridge?.ai_agent_save_email_to_project) {
+          notify("Email filing is unavailable in this window.");
+          return;
+        }
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving…";
+        const res = await bridge.ai_agent_save_email_to_project(item);
+        if (res?.status === "success") {
+          item.savedFolder = res.folder;
+          const count = Number(res.attachmentCount || 0);
+          notify(`Saved the email${count ? ` and ${count} attachment${count === 1 ? "" : "s"}` : ""}.`);
+          renderTranscript();
+          void saveChatToHistory(getActiveChat());
+        } else {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save";
+          notify(res?.message || "Could not save the email.");
+        }
+      });
+      rowsEl.appendChild(
+        el("div", { className: "ai-email-save-row" }, [
+          el("div", { className: "ai-email-save-text" }, [
+            el("div", {
+              className: "ai-email-save-subject",
+              textContent: item.subject || item.description,
+            }),
+            el("div", {
+              className: "ai-email-save-meta",
+              textContent: [item.sender, received].filter(Boolean).join(" · ") + attachments,
+            }),
+            whereEl,
+          ]),
+          saveBtn,
+        ])
+      );
+    });
+
+    const count = items.length;
+    return el("div", { className: "ai-reply-action-card" }, [
+      el("div", {
+        className: "ai-reply-action-title",
+        textContent: `📁 ${count} email${count === 1 ? "" : "s"} to file in project folders`,
+      }),
+      el("div", {
+        className: "ai-reply-action-sub",
+        textContent: "Nothing is saved until you click Save. Each saves the email and all its attachments from classic Outlook.",
+      }),
+      rowsEl,
     ]);
   }
 
@@ -2963,6 +3048,10 @@
     if (actions.panelScheduleExport) {
       const psEl = buildPanelScheduleActionCard(actions.panelScheduleExport);
       if (psEl) card.appendChild(psEl);
+    }
+    if (actions.emailSaves) {
+      const saveEl = buildEmailSavesActionCard(actions.emailSaves);
+      if (saveEl) card.appendChild(saveEl);
     }
     if (actions.writeAccessRequest) {
       card.appendChild(buildWriteAccessCard(msg, actions.writeAccessRequest));

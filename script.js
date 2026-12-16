@@ -2683,6 +2683,7 @@ const WORKROOM_TEMPLATE_TOOL_IDS = new Set([
   "toolCreatePlanCheckTemplate",
 ]);
 const WORKROOM_LAUNCH_CONTEXT_TOOL_IDS = new Set([
+  "toolSubmittal", "toolRFI",
   ...WORKROOM_CAD_TOOL_IDS,
   ...WORKROOM_TEMPLATE_TOOL_IDS,
   "toolBackupDrawings",
@@ -2710,7 +2711,7 @@ const WORKROOM_PHASE_TOOL_MAP = {
   pre_design: ["toolStartProject", "toolManageLayers", "toolCleanXrefs"],
   design: ["toolLightingSchedule", "toolPanelScheduleManager", "toolPanelScheduleStudio", "toolCircuitBreaker"],
   preflight: ["toolManageLayers", "toolPublishDwgs"],
-  post_permit: ["toolCreateNarrativeTemplate", "toolCreatePlanCheckTemplate"],
+  post_permit: ["toolSubmittal", "toolRFI", "toolCreateNarrativeTemplate", "toolCreatePlanCheckTemplate"],
 };
 const WORKROOM_ALWAYS_AVAILABLE_TOOLS = [
   "toolCopyProjectLocally",
@@ -3060,6 +3061,7 @@ function getTimesheetEntryDescription(entry, fallback = "") {
 
 function getTimesheetTaskNumberForDeliverable(name) {
   const text = String(name || "").toLowerCase();
+  if (/\bpunch[\s_-]*walks?\b/.test(text)) return "0.PL";
   if (text.includes("rfi") || text.includes("submittal")) return "0.CA";
   if (text.includes("asr")) return "0.05";
   if (text.includes("survey")) return "0.SV";
@@ -3163,9 +3165,9 @@ function getDuplicateTimesheetProjectIds(entries) {
     const projectId = String(entry?.projectId || "").trim();
     if (!projectId) return;
 
-    const key = projectId.toLowerCase();
+    const key = JSON.stringify([projectId.toLowerCase(), timesheetTaskKey(entry)]);
     if (!projectIds.has(key)) {
-      projectIds.set(key, { displayValue: projectId, count: 0 });
+      projectIds.set(key, { displayValue: projectId + " / " + timesheetTaskKey(entry), count: 0 });
     }
 
     projectIds.get(key).count += 1;
@@ -3200,7 +3202,7 @@ function updateTimesheetsDuplicateIndicator(entries) {
 
   const duplicateLabel = duplicateIds.join(", ");
   const duplicateText =
-    duplicateIds.length === 1 ? "Duplicate project ID" : "Duplicate project IDs";
+    duplicateIds.length === 1 ? "Duplicate project/task" : "Duplicate project/tasks";
 
   timesheetsTabBtn.title = `${duplicateText} in current timesheet: ${duplicateLabel}`;
   timesheetsTabBtn.setAttribute(
@@ -3209,35 +3211,29 @@ function updateTimesheetsDuplicateIndicator(entries) {
   );
 }
 
-function isProjectSummaryEntry(entry) {
-  return (
-    entry?.deliverableId === TIMESHEET_SUMMARY_DELIVERABLE_ID ||
-    entry?.isProjectSummary
-  );
+function timesheetTaskKey(entry) {
+  return String(entry.taskNumber || "").trim().toUpperCase() || "0.00";
 }
 
-function getSummaryEntryStatus(summaryEntries, deliverableNames) {
-  const status = {
-    count: 0,
-    hasOffice: false,
-    hasWfh: false,
-    needsUpdate: false,
-  };
-  (summaryEntries || []).forEach((entry) => {
-    status.count += 1;
-    const desc = getTimesheetEntryDescription(entry);
-    const isWfh = hasWfhSuffix(desc);
-    if (isWfh) {
-      status.hasWfh = true;
-    } else {
-      status.hasOffice = true;
-    }
-    const baseDesc = stripWfhSuffix(desc);
-    if (getMissingDeliverables(baseDesc, deliverableNames).length) {
-      status.needsUpdate = true;
-    }
-  });
-  return status;
+function groupTimesheetTasks(deliverables) {
+  const groups = new Map();
+  for (const item of deliverables) {
+    const task = getTimesheetTaskNumberForDeliverable(typeof item === "string" ? item : item?.name);
+    if (!groups.has(task)) groups.set(task, []);
+    groups.get(task).push(item);
+  }
+  return groups;
+}
+
+function appendTimesheetNames(entry, names) {
+  const description = getTimesheetEntryDescription(entry);
+  const base = stripWfhSuffix(description);
+  const missing = getMissingDeliverables(base, names);
+  if (!missing.length) return false;
+  const combined = [base, ...missing].filter(Boolean).join(", ");
+  entry.serviceDescription = hasWfhSuffix(description) ? appendWfhSuffix(combined) : combined;
+  if (entry.isProjectSummary) entry.deliverableName = entry.serviceDescription;
+  return true;
 }
 
 function getProjectsForWeek(weekStart) {
@@ -4078,6 +4074,7 @@ function buildWorkroomCadLaunchContext() {
 
   return {
     source: "workroom",
+    deliverableId: deliverable?.id,
     projectPath,
     rootProjectPath,
     discipline: activeDiscipline || disciplines[0] || "Electrical",
@@ -4090,6 +4087,16 @@ function buildWorkroomCadLaunchContext() {
 
 const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   {
+    id: "toolSubmittal", label: "Submittal", menuLabel: "Submittal",
+    launchType: "review", category: "ai-review", isReady: true,
+    iconSvg: '<path d="M5 3h14v18H5z M8 8h8 M8 14l3 3 5-6"/>',
+  },
+  {
+    id: "toolRFI", label: "RFI", menuLabel: "RFI",
+    launchType: "review", category: "ai-review", isReady: true,
+    iconSvg: '<path d="M3 3h18v15H9l-6 4z M9 8a3 3 0 1 1 4 3q-1 0-1 2 M12 15h.01"/>',
+  },
+  {
     id: "toolStartProject",
     label: "Start Project",
     menuLabel: "Start Project",
@@ -4101,11 +4108,22 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolOpenCadFiles",
-    label: "Open CAD files",
-    menuLabel: "Open CAD files",
+    scope: "project",
+    label: "Open Sheets",
+    menuLabel: "Open Sheets",
     launchType: "project-manager",
     category: "general",
     iconSvg: '<path d="M3 7h7l2 2h9v11H3z"></path><path d="M3 7V4h7l2 3"></path>',
+    isReady: true,
+  },
+  {
+    id: "toolTitleblock",
+    label: "Titleblock",
+    menuLabel: "Titleblock",
+    scope: "project",
+    launchType: "project-manager",
+    category: "general",
+    iconSvg: '<path d="M2 4h20v16H2z M12 20v-7h10 M12 16h10 M17 16v4"/>',
     isReady: true,
   },
   {
@@ -4130,8 +4148,8 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolManageLayers",
-    label: "XREFs & Layers",
-    menuLabel: "XREFs & Layers",
+    label: "Modify XREFs & Layers",
+    menuLabel: "Modify XREFs & Layers",
     launchType: "user-selects-files",
     category: "general",
     iconSvg:
@@ -4149,8 +4167,8 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolCleanXrefs",
-    label: "New Backgrounds",
-    menuLabel: "New Backgrounds",
+    label: "Prepare New Backgrounds",
+    menuLabel: "Prepare New Backgrounds",
     launchType: "user-selects-files",
     category: "general",
     iconSvg:
@@ -4162,7 +4180,7 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
     label: "Narrative",
     menuLabel: "Narrative",
     launchType: "user-selects-folder",
-    category: "templates",
+    category: "ai-review",
     iconSvg:
       '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline>',
     isReady: true,
@@ -4172,7 +4190,7 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
     label: "Plan Check",
     menuLabel: "Plan Check",
     launchType: "user-selects-folder",
-    category: "templates",
+    category: "ai-review",
     iconSvg:
       '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><polyline points="9 15 11 17 15 13"></polyline>',
     isReady: true,
@@ -4219,8 +4237,8 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolBackupDrawings",
-    label: "Archive",
-    menuLabel: "Archive",
+    label: "Save Backup",
+    menuLabel: "Save Backup",
     launchType: "archive-project",
     category: "general",
     iconSvg:
@@ -4292,7 +4310,9 @@ function getReadySharedToolLaunchEntries() {
 
 function getDeliverableToolMenuEntries() {
   const deliverableMenuOrder = [
+    "toolSubmittal", "toolRFI",
     "toolOpenCadFiles",
+    "toolTitleblock",
     "toolStartProject",
     "toolCleanDrawings",
     "toolPublishDwgs",
@@ -4313,7 +4333,7 @@ function getDeliverableToolMenuEntries() {
       .filter((entry) => entry.includeInDeliverableMenu !== false)
       .filter((entry) => {
         const category = String(entry?.category || "general").trim().toLowerCase();
-        return ["general", "templates", getActiveDisciplineCategoryKey()].includes(category);
+        return ["general", "ai-review", getActiveDisciplineCategoryKey()].includes(category);
       })
       .map((entry) => [String(entry.id || "").trim(), entry])
   );
@@ -4325,7 +4345,7 @@ function getDeliverableToolMenuEntries() {
 const DELIVERABLE_TOOL_CATEGORIES = Object.freeze([
   { key: "general", label: "General" },
   { key: "electrical", label: "Electrical" },
-  { key: "templates", label: "Templates" },
+  { key: "ai-review", label: "AI Review" },
 ]);
 
 function getDeliverableToolMenuEntriesByCategory() {
@@ -4401,6 +4421,7 @@ function buildProjectsTabToolLaunchContext(project, deliverable) {
   const projectPath = getProjectActionFolderPath(project);
   return {
     source: "projects-tab",
+    deliverableId: deliverable?.id,
     projectPath,
     rootProjectPath: projectPath,
     serverProjectPath: normalizeProjectPath(project?.path || ""),
@@ -4458,6 +4479,16 @@ function queuePendingCadLaunchContext(launchContext = null) {
 function launchSharedToolCard(toolId, launchContext = null) {
   const entry = getSharedToolLaunchEntry(toolId);
   if (!entry || entry.isReady !== true) return false;
+  if (entry.launchType === "review") {
+    const project = db.find(p => String(p.id) === launchContext?.projectId);
+    const deliverable = project?.deliverables?.find(d => d.id === launchContext?.deliverableId);
+    if (!deliverable?.id) {
+      toast("Select a deliverable first, then launch " + entry.label + ".");
+      return false;
+    }
+    showSubmittalReviews(project, deliverable, entry.label);
+    return true;
+  }
   if (entry.id === "toolCopyProjectLocally") {
     void runLocalProjectManager(launchContext);
     return true;
@@ -4466,8 +4497,8 @@ function launchSharedToolCard(toolId, launchContext = null) {
     toast(WORK_LOCALLY_MISSING_COPY_MESSAGE, 6000);
     return false;
   }
-  if (entry.id === "toolOpenCadFiles") {
-    void openProjectCadFiles(launchContext);
+  if (entry.id === "toolOpenCadFiles" || entry.id === "toolTitleblock") {
+    void openProjectCadFiles(launchContext, entry.id === "toolTitleblock");
     return true;
   }
   if (entry.id === "toolStartProject" && typeof window.openStartProject === "function") {
@@ -4492,19 +4523,134 @@ function launchSharedToolCard(toolId, launchContext = null) {
 
 let openingProjectCadFiles = false;
 
-async function openProjectCadFiles(launchContext = null) {
-  if (openingProjectCadFiles) return;
+function chooseProjectDrawings(listing, context, candidates = null) {
+  return new Promise(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "clean-drawings-dialog project-drawings";
+    dialog.setAttribute("aria-labelledby", "projectDrawingsTitle");
+    dialog.innerHTML = `<form method="dialog">
+        <h2 id="projectDrawingsTitle">Open Sheets</h2>
+      <p></p>
+      <fieldset><legend></legend><div class="drawing-references" role="status">Checking titleblock references…</div></fieldset>
+      <button type="submit" value="open" class="primary" disabled>Open in AutoCAD</button>
+      <button type="submit" value="cancel">Cancel</button>
+    </form>`;
+    dialog.querySelector("p").textContent = listing.folder;
+    if (candidates) dialog.querySelector("h2").textContent = "Titleblock";
+    dialog.querySelector("legend").textContent = listing.discipline +
+      (candidates ? " · Select the titleblock to open" : " · Select one or more drawings");
+    const group = dialog.querySelector("fieldset");
+    const open = dialog.querySelector("button");
+    const rows = new Map();
+    function addDrawing(path) {
+      const label = document.createElement("label");
+      label.title = path;
+      const box = document.createElement("input");
+      box.type = candidates ? "radio" : "checkbox";
+      if (candidates) box.name = "titleblock";
+      box.value = path;
+      label.append(box, candidates ? path : path.split(/[\\/]/).pop());
+      group.append(label);
+      rows.set(path.toLowerCase(), label);
+      return label;
+    }
+    if (!candidates) listing.files.forEach(addDrawing);
+    const references = group.querySelector(".drawing-references");
+    async function loadReferences() {
+      try {
+        const result = candidates ? listing : await window.pywebview.api.list_project_titleblocks(context);
+        if (!dialog.open) return;
+        if (result.status !== "success") {
+          references.textContent = result.message;
+          return;
+        }
+        references.textContent = result.incomplete ? "Some references could not be checked." :
+          result.references.length ? "" : "No referenced titleblock found.";
+        for (const {path, titleblock} of candidates || result.references) {
+          const row = rows.get(path.toLowerCase()) || addDrawing(path);
+          row.append(titleblock ? " · Titleblock" : " · Paper space XREF");
+          references.append(row);
+        }
+      } catch {
+        references.textContent = "Could not check titleblock references.";
+      }
+    }
+    const selected = () => Array.from(group.querySelectorAll("input:checked"), box => box.value);
+    group.onchange = () => {
+      const count = selected().length;
+      open.disabled = !count;
+      open.textContent = count ? `Open in AutoCAD (${count})` : "Open in AutoCAD";
+    };
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "open" ? selected() : []);
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    void loadReferences();
+  });
+}
+
+async function openProjectCadFiles(launchContext = null, titleblockOnly = false) {
+  if (openingProjectCadFiles) return toast("Drawings or Titleblock is already running.");
   const context = launchContext || resolveCadLaunchContextForTool();
   if (!hasLaunchContextProjectPath(context)) {
     toast("Select a project with a saved folder path first.");
     return;
   }
   openingProjectCadFiles = true;
+  let activityId;
   try {
-    const result = await window.pywebview.api.open_project_cad_files(context);
+    if (titleblockOnly) {
+      activityId = beginActivity({
+        toolId: "toolTitleblock",
+        projectName: context.projectName || context.projectId || "",
+        message: `Scanning ${context.discipline || "project"} drawings for titleblock references…`,
+        progress: 5,
+        canCancel: false,
+        canRerun: false,
+      });
+      toggleActivityTrayCollapsed(false);
+    }
+    const api = window.pywebview.api;
+    const listing = titleblockOnly
+      ? await api.list_project_titleblocks(context)
+      : await api.list_project_cad_files(context);
+    if (listing?.status !== "success") throw new Error(listing?.message || "Could not list drawings.");
+    let selected;
+    if (titleblockOnly) {
+      if (!listing.references.length) {
+        throw new Error(listing.incomplete ? "No titleblock found. Some references could not be checked."
+          : "No referenced titleblock found in " + listing.folder);
+      }
+      const named = listing.references.filter(ref => ref.titleblock);
+      if (named.length === 1 && !listing.incomplete) {
+        selected = [named[0].path];
+      } else {
+        updateActivity(activityId, { message: "Waiting for titleblock selection…", progress: 60 });
+        selected = await chooseProjectDrawings(listing, context, named.length ? named : listing.references);
+        if (!selected.length) {
+          completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: "Titleblock cancelled." });
+          return;
+        }
+      }
+      updateActivity(activityId, { message: `Opening ${selected[0].split(/[\\/]/).pop()} in AutoCAD…`, progress: 85 });
+    } else {
+      selected = await chooseProjectDrawings(listing, context);
+    }
+    if (!selected.length) return;
+    const result = await api.open_project_cad_files(context, selected);
+    if (activityId) {
+      if (result?.status !== "success") throw new Error(result?.message || "Could not open the titleblock.");
+      const message = `${result.message || "Sent to AutoCAD."} ${selected[0]}`;
+      completeActivity(activityId, { message });
+      return toast(message);
+    }
     toast(result?.message || "Could not open CAD files.");
   } catch (error) {
-    toast(error?.message || "Could not open CAD files.");
+    const message = error?.message || "Could not open CAD files.";
+    if (activityId) failActivity(activityId, { message });
+    toast(message);
   } finally {
     openingProjectCadFiles = false;
   }
@@ -4734,6 +4880,17 @@ function closeToolsRunsOnPicker() {
 }
 
 function initToolsRunsOnBar() {
+  for (const id of ["toolSubmittal", "toolRFI"]) {
+    const card = document.getElementById(id);
+    const run = event => {
+      if (event.target.closest(".tool-card-help")) return;
+      if (event.type === "keydown" && !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      launchSharedToolCard(id, getToolsTabSelectionLaunchContext());
+    };
+    card?.addEventListener("click", run);
+    card?.addEventListener("keydown", run);
+  }
   document.getElementById("toolsRunsOnChange")?.addEventListener("click", () => {
     const dock = typeof ensureCommandDock === "function" ? ensureCommandDock() : null;
     if (!dock?.input) return;
@@ -5252,6 +5409,618 @@ function getTemplateToolContext(options = {}) {
   return { projectPath, projectName, deliverableName: "", source: "default" };
 }
 
+function chooseTemplateReferences(root, kind, deliverableName, extraContext = null) {
+  const api = window.pywebview.api;
+  const isNarrative = kind === "Narrative";
+  const dialog = el("dialog", { className: "submittal-review review-dialog-wide", "aria-label": kind });
+  const notes = el("textarea", {
+    rows: 4,
+    value: deliverableName || "",
+    placeholder: isNarrative
+      ? "Describe the changes, bulletins/ASIs, and affected sheets"
+      : "Paste plan check comments/questions, or select a comment PDF / Word / Excel file below",
+    "aria-label": "Review scope",
+  });
+  const status = el("p", { className: "review-status-line", role: "status" });
+  const results = el("div", { className: "reference-list" });
+  const moreCandidatesWrap = el("details", { className: "review-candidates-more", hidden: true });
+  const moreCandidatesSummary = el("summary", { textContent: "More project files" });
+  const moreCandidatesFilter = el("input", {
+    type: "search",
+    className: "review-candidate-filter",
+    placeholder: "Filter project files…",
+    "aria-label": "Filter project files",
+  });
+  const moreCandidatesList = el("div", { className: "reference-list" });
+  moreCandidatesWrap.append(moreCandidatesSummary, moreCandidatesFilter, moreCandidatesList);
+
+  let pdf = "";
+  let previousPdf = "";
+  let draft = null;
+  let activeJobId = "";
+  let pollTimer = null;
+
+  const discipline = el("select", { "aria-label": "Discipline scope" });
+  for (const [value, label] of [
+    ["All", "All disciplines"],
+    ["Electrical", "Electrical only"],
+    ["MEP", "MEP only"],
+    ["Mechanical", "Mechanical only"],
+    ["Plumbing", "Plumbing only"],
+  ]) {
+    discipline.add(new Option(label, value));
+  }
+
+  const provider = el("select", { "aria-label": "Drafting provider" });
+  for (const [value, name] of Object.entries({
+    codex: "ChatGPT via Codex",
+    claude: "Claude Code",
+    antigravity: "Gemini via Antigravity",
+  })) {
+    provider.add(new Option(name, value));
+  }
+  provider.value = window.aciesAiAssistant?._state?.chosenAgentKind || "codex";
+  if (!provider.value) provider.value = "codex";
+
+  const selected = new Set();
+  const renderedPaths = new Set();
+
+  const addFile = (file, checked = true, container = results) => {
+    if (!file?.path || file.path === pdf || file.path === previousPdf || renderedPaths.has(file.path)) return;
+    renderedPaths.add(file.path);
+    if (checked) selected.add(file.path);
+    const labelText = file.kind + " - " + file.label + (file.issueDate ? " (" + file.issueDate + ")" : "");
+    const check = el("input", {
+      type: "checkbox",
+      checked,
+      value: file.path,
+      "data-origin": file.kind === "Manual" ? "manual" : "suggested",
+      "aria-label": "Include " + file.label,
+      onchange: () => (check.checked ? selected.add(file.path) : selected.delete(file.path)),
+    });
+    const row = el("div", { className: "review-auto-open", "data-search": labelText.toLowerCase() }, [
+      check,
+      el("button", {
+        type: "button",
+        textContent: labelText,
+        title: file.path,
+        onclick: () => openActivityHistoryPath(file.path, "Could not open reference."),
+      }),
+    ]);
+    container.append(row);
+  };
+
+  moreCandidatesFilter.oninput = () => {
+    const q = moreCandidatesFilter.value.trim().toLowerCase();
+    for (const row of moreCandidatesList.children) {
+      row.hidden = Boolean(q && !(row.dataset.search || "").includes(q));
+    }
+  };
+
+  const add = el("button", {
+    type: "button",
+    textContent: "Add reference...",
+    onclick: async () => {
+      try {
+        if (api.pick_review_references) {
+          const picked = await api.pick_review_references(root);
+          for (const path of picked || []) {
+            addFile({ path, label: path.split(/[\\/]/).pop(), kind: "Manual" }, true, results);
+          }
+        } else {
+          const path = await api.pick_submittal_pdf(root);
+          if (path) addFile({ path, label: path.split(/[\\/]/).pop(), kind: "Manual" }, true, results);
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    },
+  });
+
+  const clearSourceBtn = el("button", {
+    type: "button",
+    className: "review-clear-btn",
+    textContent: "×",
+    title: "Clear source file",
+    hidden: true,
+    onclick: () => {
+      pdf = "";
+      browse.textContent = isNarrative ? "Current issue PDF..." : "Choose source file...";
+      browse.title = "";
+      clearSourceBtn.hidden = true;
+      reset();
+    },
+  });
+
+  const browse = el("button", {
+    type: "button",
+    textContent: isNarrative ? "Current issue PDF..." : "Choose source file...",
+    onclick: async () => {
+      try {
+        const path = api.pick_review_source
+          ? await api.pick_review_source(root, kind)
+          : await api.pick_submittal_pdf(root);
+        if (path) {
+          pdf = path;
+          browse.textContent = path.split(/[\\/]/).pop();
+          browse.title = path;
+          clearSourceBtn.hidden = false;
+          reset();
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    },
+  });
+
+  const clearPrevBtn = el("button", {
+    type: "button",
+    className: "review-clear-btn",
+    textContent: "×",
+    title: "Clear previous issue PDF",
+    hidden: true,
+    onclick: () => {
+      previousPdf = "";
+      browsePrev.textContent = "Previous issue PDF (optional)...";
+      browsePrev.title = "";
+      clearPrevBtn.hidden = true;
+      reset();
+    },
+  });
+
+  const browsePrev = el("button", {
+    type: "button",
+    textContent: "Previous issue PDF (optional)...",
+    onclick: async () => {
+      try {
+        const path = await api.pick_submittal_pdf(root);
+        if (path) {
+          previousPdf = path;
+          browsePrev.textContent = "Prev: " + path.split(/[\\/]/).pop();
+          browsePrev.title = path;
+          clearPrevBtn.hidden = false;
+          reset();
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    },
+  });
+
+  function reset() {
+    for (const container of [results, moreCandidatesList]) {
+      for (const box of container.querySelectorAll("input[type='checkbox']")) {
+        if (box.dataset.origin === "manual" && box.value !== pdf && box.value !== previousPdf) continue;
+        selected.delete(box.value);
+        renderedPaths.delete(box.value);
+        box.parentElement.remove();
+      }
+    }
+    moreCandidatesWrap.hidden = true;
+    moreCandidatesFilter.value = "";
+    status.textContent = "";
+  }
+
+  notes.oninput = () => {
+    status.textContent = results.childElementCount
+      ? "Scope changed. Check the references or run Find references again."
+      : "";
+  };
+
+  const find = el("button", {
+    type: "button",
+    textContent: "Find references",
+    onclick: async () => {
+      reset();
+      if (!notes.value.trim() && !pdf && !previousPdf) {
+        status.textContent = "Enter a scope or choose a source file first.";
+        return;
+      }
+      find.disabled = add.disabled = generate.disabled = browse.disabled = browsePrev.disabled = notes.disabled = true;
+      status.textContent = "Selecting references...";
+      try {
+        const found = previousPdf
+          ? await api.template_references(root, kind, notes.value.trim(), pdf, previousPdf)
+          : await api.template_references(root, kind, notes.value.trim(), pdf);
+        status.textContent = found.message;
+        (found.files || []).forEach(f => addFile(f, true, results));
+        const extra = (found.candidates || []).filter(c => !c.selected && !renderedPaths.has(c.path));
+        if (extra.length) {
+          moreCandidatesSummary.textContent = `Browse other project files (${extra.length})`;
+          extra.forEach(f => addFile(f, false, moreCandidatesList));
+          moreCandidatesWrap.hidden = false;
+        }
+      } catch (e) {
+        status.textContent = e.message;
+      } finally {
+        find.disabled = add.disabled = generate.disabled = browse.disabled = browsePrev.disabled = notes.disabled = false;
+      }
+    },
+  });
+
+  // Editable draft preview area (shown when async WordReviewQueue completes or a history draft is opened)
+  const previewWrap = el("section", { className: "word-draft-preview", hidden: true });
+  const historyWrap = el("details", { className: "word-draft-history", hidden: true });
+  const historySummary = el("summary", { textContent: "Recent drafts" });
+  const historyList = el("div", { className: "word-draft-history-list" });
+  historyWrap.append(historySummary, historyList);
+
+  function renderDraftEditor(draftData, jobId = "") {
+    draft = structuredClone(draftData);
+    activeJobId = jobId || activeJobId;
+    previewWrap.replaceChildren();
+    previewWrap.hidden = false;
+
+    const countVerify = () => {
+      let v = 0;
+      for (const item of draft.items || []) {
+        if (Object.values(item).some(val => String(val || "").toLowerCase().includes("[verify]"))) v++;
+      }
+      if (!isNarrative && String(draft.review_number || "").toLowerCase().includes("[verify]")) v++;
+      return v;
+    };
+
+    const headerSummary = el("strong", { className: "word-draft-summary" });
+    const updateBadge = () => {
+      const n = (draft.items || []).length;
+      const v = countVerify();
+      headerSummary.textContent =
+        `${kind} draft ready · ${n} item${n === 1 ? "" : "s"}` +
+        (v ? ` · ${v} marked [Verify]` : " · No [Verify] flags");
+    };
+
+    const rowsContainer = el("div", { className: "word-draft-rows" });
+
+    function renderRows() {
+      rowsContainer.replaceChildren();
+      (draft.items || []).forEach((item, index) => {
+        const hasVerify = Object.values(item).some(val => String(val || "").toLowerCase().includes("[verify]"));
+        const card = el("div", { className: "word-draft-row" + (hasVerify ? " has-verify" : "") });
+        const removeBtn = el("button", {
+          type: "button",
+          className: "word-draft-row-del",
+          textContent: "×",
+          title: "Remove item",
+          onclick: () => {
+            draft.items.splice(index, 1);
+            renderRows();
+            updateBadge();
+          },
+        });
+        if (isNarrative) {
+          const discSel = el("select", { "aria-label": "Discipline" });
+          for (const d of ["Electrical", "Mechanical", "Plumbing"]) discSel.add(new Option(d, d));
+          discSel.value = item.discipline || "Electrical";
+          discSel.onchange = () => { item.discipline = discSel.value; };
+          const sheetInp = el("input", {
+            type: "text",
+            value: item.sheet || "",
+            placeholder: "Sheet (e.g. E01.00)",
+            "aria-label": "Sheet",
+            oninput: () => { item.sheet = sheetInp.value; updateBadge(); },
+          });
+          const changeInp = el("textarea", {
+            rows: 2,
+            value: item.change || "",
+            placeholder: "Concise past-tense change description",
+            "aria-label": "Change description",
+            oninput: () => { item.change = changeInp.value; updateBadge(); },
+          });
+          card.append(el("div", { className: "review-row" }, [discSel, sheetInp, removeBtn]), changeInp);
+        } else {
+          const sheetInp = el("input", {
+            type: "text",
+            value: item.sheet || "",
+            placeholder: "Sheet",
+            "aria-label": "Sheet",
+            oninput: () => { item.sheet = sheetInp.value; updateBadge(); },
+          });
+          const commentInp = el("textarea", {
+            rows: 2,
+            value: item.comment || "",
+            placeholder: "Reviewer comment",
+            "aria-label": "Comment",
+            oninput: () => { item.comment = commentInp.value; updateBadge(); },
+          });
+          const responseInp = el("textarea", {
+            rows: 2,
+            value: item.response || "",
+            placeholder: "Engineering response",
+            "aria-label": "Response",
+            oninput: () => { item.response = responseInp.value; updateBadge(); },
+          });
+          card.append(
+            el("div", { className: "review-row" }, [sheetInp, removeBtn]),
+            el("small", { textContent: "Comment" }),
+            commentInp,
+            el("small", { textContent: "Response" }),
+            responseInp
+          );
+        }
+        rowsContainer.append(card);
+      });
+      updateBadge();
+    }
+
+    const headerBar = el("div", { className: "review-row" }, [
+      headerSummary,
+      el("button", {
+        type: "button",
+        textContent: "+ Add item",
+        onclick: () => {
+          draft.items = draft.items || [];
+          draft.items.push(
+            isNarrative
+              ? { discipline: "Electrical", sheet: "", change: "" }
+              : { sheet: "", comment: "", response: "" }
+          );
+          renderRows();
+        },
+      }),
+    ]);
+    previewWrap.append(headerBar);
+
+    if (!isNarrative) {
+      const metaGrid = el("div", { className: "word-draft-meta" });
+      for (const [field, placeholder] of [
+        ["review_number", "Plan Review Number"],
+        ["reviewer", "Reviewer Name"],
+        ["email", "Reviewer Email"],
+        ["phone", "Reviewer Phone"],
+        ["address", "Jurisdiction / Address"],
+      ]) {
+        const inp = el("input", {
+          type: "text",
+          value: draft[field] || "",
+          placeholder,
+          "aria-label": placeholder,
+          oninput: () => { draft[field] = inp.value; updateBadge(); },
+        });
+        metaGrid.append(inp);
+      }
+      previewWrap.append(metaGrid);
+    }
+
+    renderRows();
+    const saveWordBtn = el("button", {
+      type: "button",
+      className: "review-start",
+      textContent: "Save to Word (.docx)...",
+      onclick: async () => {
+        if (!draft.items?.length || draft.items.some(it => Object.values(it).some(v => !String(v || "").trim()))) {
+          status.textContent = "Fill in or remove any blank draft rows before saving to Word.";
+          return;
+        }
+        if (activeJobId && api.update_word_review_draft) {
+          try {
+            await api.update_word_review_draft(activeJobId, draft);
+          } catch (e) {
+            status.textContent = e.message;
+            return;
+          }
+        }
+        if (dialog.open) dialog.close("draft");
+      },
+    });
+    previewWrap.append(rowsContainer, el("div", { className: "review-row word-draft-export-row" }, [saveWordBtn]));
+  }
+
+  async function loadHistory() {
+    if (!api.list_word_reviews) return;
+    try {
+      const rows = await api.list_word_reviews(kind, extraContext?.projectId || "");
+      historyList.replaceChildren();
+      if (!rows?.length) {
+        historyWrap.hidden = true;
+        return;
+      }
+      historySummary.textContent = `Recent ${kind} drafts (${rows.length})`;
+      historyWrap.hidden = false;
+      for (const row of rows.slice(0, 8)) {
+        const card = el("div", { className: "word-draft-history-item" });
+        const meta = el("div", {
+          textContent: `${new Date((row.started || 0) * 1000).toLocaleString()} · ${row.provider} · ${row.discipline || "All"} · ${row.summary || row.status}`,
+        });
+        const actions = el("div", { className: "review-row" });
+        if (row.status === "ready" && row.draft) {
+          actions.append(el("button", {
+            type: "button",
+            textContent: "Preview & Export",
+            onclick: () => {
+              renderDraftEditor(row.draft, row.id);
+              status.textContent = "Loaded saved draft. Edit below and click Save to Word (.docx).";
+            },
+          }));
+        }
+        actions.append(el("button", {
+          type: "button",
+          textContent: "Load settings",
+          onclick: () => {
+            notes.value = row.notes || "";
+            discipline.value = row.discipline || "All";
+            provider.value = row.provider || "codex";
+            if (row.pdf) {
+              pdf = row.pdf;
+              browse.textContent = row.pdf.split(/[\\/]/).pop();
+              browse.title = row.pdf;
+              clearSourceBtn.hidden = false;
+            }
+            if (isNarrative && row.previousPdf) {
+              previousPdf = row.previousPdf;
+              browsePrev.textContent = "Prev: " + row.previousPdf.split(/[\\/]/).pop();
+              browsePrev.title = row.previousPdf;
+              clearPrevBtn.hidden = false;
+            }
+            reset();
+            for (const refPath of row.references || []) {
+              addFile({ path: refPath, label: refPath.split(/[\\/]/).pop(), kind: "Manual" }, true, results);
+            }
+            status.textContent = "Loaded inputs from previous run.";
+          },
+        }));
+        card.append(meta, actions);
+        historyList.append(card);
+      }
+    } catch (e) {
+      // History is optional
+    }
+  }
+
+  const cancelDraftBtn = el("button", {
+    type: "button",
+    textContent: "Cancel draft",
+    hidden: true,
+    onclick: async () => {
+      if (!activeJobId || !api.cancel_word_review) return;
+      cancelDraftBtn.disabled = true;
+      status.textContent = "Cancelling draft...";
+      try {
+        await api.cancel_word_review(activeJobId);
+      } catch (e) {
+        status.textContent = e.message;
+      }
+    },
+  });
+
+  const blank = el("button", { type: "button", textContent: "Create template", onclick: () => dialog.close("create") });
+  const generate = el("button", {
+    type: "button",
+    className: "review-start",
+    textContent: "Draft in Word",
+    onclick: async () => {
+      if (!notes.value.trim() && !pdf && !previousPdf && !selected.size) {
+        status.textContent = "Enter the changes or comments, or select a source file.";
+        return;
+      }
+      const controls = [generate, blank, find, browse, browsePrev, add, notes, provider, discipline,
+        ...results.querySelectorAll("input"), ...moreCandidatesList.querySelectorAll("input")];
+      controls.forEach(control => { control.disabled = true; });
+      status.textContent = "Reading selected files and drafting " + kind + "...";
+
+      // Async queue with live MCP progress, cancellation, and editable preview when available
+      if (api.start_word_review && api.get_word_review) {
+        try {
+          const started = await api.start_word_review(
+            kind,
+            notes.value.trim(),
+            pdf,
+            [...selected],
+            provider.value,
+            previousPdf,
+            discipline.value,
+            extraContext?.projectId || "",
+            deliverableName || ""
+          );
+          activeJobId = started.id;
+          cancelDraftBtn.hidden = false;
+          cancelDraftBtn.disabled = false;
+          const finishRun = () => {
+            clearTimeout(pollTimer);
+            pollTimer = null;
+            cancelDraftBtn.hidden = true;
+            controls.forEach(control => { control.disabled = false; });
+          };
+          const poll = async () => {
+            if (!dialog.open) {
+              finishRun();
+              return;
+            }
+            try {
+              const row = await api.get_word_review(activeJobId);
+              if (row.status === "running") {
+                const p = row.progress;
+                if (p?.lastAction) {
+                  status.textContent = `${p.lastAction} (${p.filesRead?.length || 0}/${p.totalFiles || 0} files · ${p.pagesRead || 0} pages)`;
+                }
+                pollTimer = setTimeout(poll, 1800);
+                return;
+              }
+              finishRun();
+              if (row.status === "ready" && row.draft) {
+                status.textContent = row.summary || "Draft ready. Review and edit below, then click Save to Word (.docx).";
+                renderDraftEditor(row.draft, row.id);
+                void loadHistory();
+              } else {
+                status.textContent = row.message || "Draft did not complete.";
+                void loadHistory();
+              }
+            } catch (e) {
+              finishRun();
+              status.textContent = e.message;
+            }
+          };
+          pollTimer = setTimeout(poll, 1200);
+        } catch (e) {
+          cancelDraftBtn.hidden = true;
+          controls.forEach(control => { control.disabled = false; });
+          status.textContent = e.message;
+        }
+        return;
+      }
+
+      // Synchronous fallback (preserves 5-arg draft_template contract)
+      try {
+        draft = await api.draft_template(kind, notes.value.trim(), pdf, [...selected], provider.value);
+        if (dialog.open) dialog.close("draft");
+      } catch (e) {
+        status.textContent = e.message;
+      } finally {
+        controls.forEach(control => { control.disabled = false; });
+      }
+    },
+  });
+
+  const sourceRowChildren = [browse, clearSourceBtn];
+  if (isNarrative) sourceRowChildren.push(browsePrev, clearPrevBtn);
+  const insertContextNodes = [];
+  if (extraContext?.deliverableContext) {
+    insertContextNodes.push(el("button", {
+      type: "button",
+      textContent: "Insert deliverable notes/emails",
+      onclick: () => {
+        const existing = notes.value.trim();
+        if (!existing.includes(extraContext.deliverableContext.slice(0, 40))) {
+          notes.value = (existing ? existing + "\n\n" : "") + extraContext.deliverableContext;
+        }
+      },
+    }));
+  }
+
+  dialog.append(
+    el("h2", { textContent: kind }),
+    el("strong", { textContent: root }),
+    el("p", {
+      textContent: isNarrative
+        ? "Pick the current and optional previous issue PDFs for an automated sheet pre-diff, or find references from the project. Your provider reads checked files through MCP (index, search, page, and zoom crop)."
+        : "Select the comment file (PDF, Word, or Excel) or paste comments below. Find references matches plans, schedules, and calcs from the project. Your provider reads checked files through MCP.",
+    }),
+    notes,
+    el("div", { className: "review-row review-wrap-row" }, [...sourceRowChildren, find, add, ...insertContextNodes]),
+    status,
+    results,
+    moreCandidatesWrap,
+    el("div", { className: "review-row" }, [discipline, provider]),
+    el("div", { className: "review-row" }, [
+      el("button", { type: "button", textContent: "Cancel", onclick: () => dialog.close() }),
+      cancelDraftBtn,
+      blank,
+      generate,
+    ]),
+    previewWrap,
+    historyWrap
+  );
+  document.body.append(dialog);
+  void loadHistory();
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      clearTimeout(pollTimer);
+      dialog.remove();
+      resolve(dialog.returnValue === "draft" ? { draft } : dialog.returnValue === "create");
+    };
+    dialog.showModal();
+  });
+}
+
 async function handleTemplateToolSave(templateKey, label, options = {}) {
   const launchContext = options?.launchContext || null;
   const toolId = String(
@@ -5291,6 +6060,32 @@ async function handleTemplateToolSave(templateKey, label, options = {}) {
   const context = {};
   if (projectName) context.projectName = projectName;
   if (deliverableName) context.deliverableName = deliverableName;
+  let draft;
+  if (window.pywebview.api.template_references) {
+    const kind = templateKey === "narrative" ? "Narrative" : "Plan Check";
+    let deliverableContext = "";
+    const matchedProject = launchContext?.projectId
+      ? (Array.isArray(db) ? db.find(p => String(p.id) === String(launchContext.projectId)) : null)
+      : null;
+    const matchedDeliverable = matchedProject && launchContext?.deliverableId
+      ? (matchedProject.deliverables || []).find(d => String(d.id) === String(launchContext.deliverableId))
+      : null;
+    if (matchedDeliverable && typeof buildDeliverableReviewContext === "function") {
+      deliverableContext = buildDeliverableReviewContext(matchedDeliverable);
+    }
+    const choice = await chooseTemplateReferences(
+      convertPath(projectPath || ""),
+      kind,
+      deliverableName,
+      { projectId: launchContext?.projectId || "", deliverableContext }
+    );
+    if (!choice) {
+      acceptActivity(activityId);
+      clearTemplateToolRunState(toolId);
+      return;
+    }
+    draft = choice.draft;
+  }
   const defaultFolder = projectPath || null;
   let selection = null;
   try {
@@ -5328,11 +6123,11 @@ async function handleTemplateToolSave(templateKey, label, options = {}) {
     return;
   }
 
-  const templateOptions = { templateKey };
+  const templateOptions = draft ? { templateKey, draft } : { templateKey };
 
   try {
     updateActivity(activityId, {
-      message: "Saving template...",
+      message: draft ? "Saving Word draft..." : "Saving template...",
       progress: 45,
     });
     const result = await window.pywebview.api.copy_template_to_folder(
@@ -5357,9 +6152,12 @@ async function handleTemplateToolSave(templateKey, label, options = {}) {
         });
       } else {
         completeActivity(activityId, {
-          message: "Template saved.",
+          message: draft ? "Word draft saved. Review the content and any [Verify] items before issuing." : "Template saved.",
           openFolderPath,
         });
+      }
+      if (draft && result.outputFilePath) {
+        await openActivityHistoryPath(result.outputFilePath, "Draft saved but Word could not open it.");
       }
       return result;
     } else {
@@ -5396,6 +6194,8 @@ function renderTimesheets() {
   renderWorkloadBank();
 }
 
+const collapsedTimesheetProjects = new Set();
+
 function renderTimesheetEntries(entries) {
   const tbody = document.getElementById("timesheetBody");
   if (!tbody) return;
@@ -5409,10 +6209,51 @@ function renderTimesheetEntries(entries) {
   if (emptyState) emptyState.style.display = "none";
 
   ensureTimesheetEntryIds(entries);
+  const groups = new Map();
   entries.forEach((entry, index) => {
-    const row = createTimesheetRow(entry, index);
-    tbody.appendChild(row);
+    const key = String(entry.projectId || "").trim().toLowerCase();
+    const groupKey = key || Symbol();
+    if (!groups.has(groupKey)) groups.set(groupKey, []);
+    groups.get(groupKey).push({ entry, index });
   });
+  for (const [key, group] of groups) {
+    const rows = group.map(({ entry, index }) => createTimesheetRow(entry, index));
+    if (typeof key === "string") {
+      const first = group[0].entry;
+      const header = el("tr", { className: "ts-project-header" });
+      const toggle = el("button", { type: "button" });
+      const stateKey = formatWeekKey(currentTimesheetWeek) + "/" + key;
+      const refresh = () => {
+        const open = !collapsedTimesheetProjects.has(stateKey);
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.textContent = (open ? "\u25BC " : "\u25B6 ") + first.projectId + "  " +
+          (first.projectName || "") + "  (" + group.length + (group.length === 1 ? " row)" : " rows)");
+        rows.forEach(row => { row.hidden = !open; });
+      };
+      toggle.onclick = () => {
+        if (!collapsedTimesheetProjects.delete(stateKey)) collapsedTimesheetProjects.add(stateKey);
+        refresh();
+      };
+      header.refreshLabel = refresh;
+      refresh();
+      header.appendChild(el("td", { colSpan: 7 }, [toggle]));
+      for (const day of ["mon", "tue", "wed", "thu", "fri", "sat", "sun", "week"]) {
+        header.appendChild(el("td", { "data-total": day }));
+      }
+      header.appendChild(el("td"));
+      header.updateTotals = () => {
+        for (const cell of header.querySelectorAll("[data-total]")) {
+          const day = cell.dataset.total;
+          const total = group.reduce((sum, { entry }) => sum + (day === "week"
+            ? calculateRowTotal(entry) : normalizeTimesheetHours(entry.hours?.[day])), 0);
+          cell.textContent = total ? total.toFixed(1) : "";
+        }
+      };
+      header.updateTotals();
+      tbody.appendChild(header);
+    }
+    tbody.append(...rows);
+  }
 }
 
 function createTimesheetRow(entry, index) {
@@ -5444,6 +6285,24 @@ function createTimesheetRow(entry, index) {
     );
     debouncedSaveTimesheets();
   };
+  // Finish editing the row before regrouping so Tab still reaches the task field.
+  const initialProjectId = projectIdInput.value;
+  row.addEventListener("focusout", (event) => {
+    if (row.contains(event.relatedTarget) || projectIdInput.value === initialProjectId) return;
+    setTimeout(() => {
+      if (!row.isConnected || row.contains(document.activeElement)) return;
+      const active = document.activeElement;
+      const targetRow = active?.closest("#timesheetBody .ts-entry-row");
+      const field = targetRow && Array.from(targetRow.querySelectorAll("input,button")).indexOf(active);
+      renderTimesheetEntries(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
+      renderTimesheetSuggestions();
+      if (targetRow && field >= 0) {
+        const replacement = Array.from(document.querySelectorAll("#timesheetBody .ts-entry-row"))
+          .find(item => item.dataset.entryId === targetRow.dataset.entryId);
+        replacement?.querySelectorAll("input,button")[field]?.focus();
+      }
+    }, 0);
+  });
   projectIdCell.appendChild(projectIdInput);
   row.appendChild(projectIdCell);
 
@@ -5456,8 +6315,11 @@ function createTimesheetRow(entry, index) {
   });
   taskInput.oninput = (e) => {
     entry.taskNumber = e.target.value;
+    updateTimesheetsDuplicateIndicator(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
     debouncedSaveTimesheets();
   };
+  taskInput.setAttribute("list", "timesheetTaskNumbers");
+  taskInput.onchange = () => renderTimesheetSuggestions();
   taskCell.appendChild(taskInput);
   row.appendChild(taskCell);
 
@@ -5473,6 +6335,10 @@ function createTimesheetRow(entry, index) {
     entry.projectName = e.target.value;
     nameInput.title = e.target.value;
     debouncedSaveTimesheets();
+  };
+  nameInput.onchange = () => {
+    const header = row.closest("tbody")?.querySelectorAll(".ts-project-header");
+    header?.forEach(item => item.refreshLabel());
   };
   nameCell.appendChild(nameInput);
   row.appendChild(nameCell);
@@ -5519,6 +6385,7 @@ function createTimesheetRow(entry, index) {
     descInput.title = e.target.value;
     debouncedSaveTimesheets();
   };
+  descInput.onchange = () => renderTimesheetSuggestions();
   descCell.appendChild(descInput);
   row.appendChild(descCell);
 
@@ -5710,6 +6577,7 @@ function calculateRowTotal(entry) {
 }
 
 function updateTimesheetTotals(entries) {
+  document.querySelectorAll("#timesheetBody .ts-project-header").forEach(header => header.updateTotals());
   const dayOrder = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
   const totals = { week: 0 };
 
@@ -5743,6 +6611,7 @@ function updateTimesheetTotals(entries) {
 function renderTimesheetSuggestions() {
   const container = document.getElementById("timesheetSuggestions");
   if (!container) return;
+  const expanded = new Set(Array.from(container.querySelectorAll("details[open]"), card => card.dataset.project));
   container.innerHTML = "";
 
   const suggestions = getProjectsForWeek(currentTimesheetWeek);
@@ -5758,21 +6627,6 @@ function renderTimesheetSuggestions() {
     );
     return;
   }
-
-  const projectIdsWithEntries = new Set();
-  const summaryEntriesByProject = new Map();
-  entries.forEach((entry) => {
-    const projectIdKey = String(entry?.projectId || "")
-      .trim()
-      .toLowerCase();
-    if (projectIdKey) projectIdsWithEntries.add(projectIdKey);
-    if (!isProjectSummaryEntry(entry)) return;
-    const key = getTimesheetEntryMatchKey(entry);
-    if (!key) return;
-    const list = summaryEntriesByProject.get(key) || [];
-    list.push(entry);
-    summaryEntriesByProject.set(key, list);
-  });
 
   const grouped = new Map();
   let fallbackIndex = 0;
@@ -5814,24 +6668,11 @@ function renderTimesheetSuggestions() {
   });
 
   groupedList.forEach((group) => {
-    const deliverableNames = normalizeDeliverableNames(group.deliverables);
-    const matchKey = getTimesheetProjectMatchKey(group.project);
-    const summaryEntries = matchKey
-      ? summaryEntriesByProject.get(matchKey) || []
-      : [];
-    const entryStatus = getSummaryEntryStatus(summaryEntries, deliverableNames);
-    const projectIdKey = String(group.project?.id || "")
-      .trim()
-      .toLowerCase();
-    const hasProjectEntry = projectIdKey
-      ? projectIdsWithEntries.has(projectIdKey)
-      : entryStatus.count > 0;
-    const card = createSuggestionCard(
-      group.project,
-      deliverableNames,
-      group.earliestDue,
-      { ...entryStatus, hasProjectEntry }
-    );
+    const key = getTimesheetProjectMatchKey(group.project);
+    const rows = entries.filter(entry => key && getTimesheetEntryMatchKey(entry) === key);
+    const card = createSuggestionCard(group.project, group.deliverables, group.earliestDue, rows);
+    card.dataset.project = key;
+    card.open = expanded.has(key);
     container.appendChild(card);
   });
 }
@@ -5884,84 +6725,39 @@ function createWeeklyMeetingCard() {
   return card;
 }
 
-function createSuggestionCard(
-  project,
-  deliverableNames,
-  dueDate,
-  entryStatus = {}
-) {
-  const {
-    count = 0,
-    needsUpdate = false,
-    hasProjectEntry = false,
-  } = entryStatus;
-  const showAddedStyle = hasProjectEntry;
-  const card = el("div", {
-    className: `ts-suggestion-card ${showAddedStyle ? "added" : ""}`,
-  });
-
-  card.onclick = () => {
-    addProjectDeliverablesToTimesheet(project, deliverableNames);
-  };
-  const projectLabel = [project.id, project.name || project.nick].filter(Boolean).join(" · ") || "project";
-  makeSuggestionCardOperable(
-    card,
-    `Add ${projectLabel} to this week${deliverableNames.length ? `: ${deliverableNames.join(", ")}` : ""}${
-      hasProjectEntry ? " (already added)" : ""
-    }`
+function createSuggestionCard(project, deliverables, dueDate, rows) {
+  const groups = groupTimesheetTasks(deliverables);
+  const card = el("details", { className: "ts-suggestion-card ts-project-tasks" });
+  const summary = el("summary");
+  const label = [project.id, project.nick || project.name].filter(Boolean).join(" / ");
+  summary.append(
+    el("span", { className: "ts-suggestion-id", textContent: label }),
+    el("div", { className: "ts-suggestion-due " + dueState(dueDate),
+      textContent: humanDate(dueDate) + " | " + groups.size + (groups.size === 1 ? " task" : " tasks") })
   );
-
-  const header = el("div", { className: "ts-suggestion-header" });
-  header.appendChild(
-    el("span", { className: "ts-suggestion-id", textContent: project.id || "--" })
-  );
-
-  const ds = dueState(dueDate);
-  header.appendChild(
-    el("span", {
-      className: `ts-suggestion-due ${ds}`,
-      textContent: humanDate(dueDate),
-    })
-  );
-  card.appendChild(header);
-
-  card.appendChild(
-    el("div", {
-      className: "ts-suggestion-name",
-      textContent: project.nick || project.name || "Unnamed Project",
-    })
-  );
-
-  card.appendChild(
-    (() => {
-      const deliverableEl = el("div", { className: "ts-suggestion-deliverable" });
-      if (!deliverableNames.length) {
-        deliverableEl.textContent = "No deliverables listed";
-        return deliverableEl;
-      }
-      deliverableNames.forEach((name) => {
-        deliverableEl.appendChild(el("div", { textContent: name }));
-      });
-      return deliverableEl;
-    })()
-  );
-
-  if (needsUpdate) {
-    card.appendChild(
-      el("div", {
-        className: "ts-suggestion-added",
-        textContent: "Click to add another entry",
-      })
-    );
-  } else if (hasProjectEntry) {
-    card.appendChild(
-      el("div", {
-        className: "ts-suggestion-added",
-        textContent: "Added to timesheet",
-      })
-    );
+  card.appendChild(summary);
+  let pending = 0;
+  for (const [task, items] of groups) {
+    const names = normalizeDeliverableNames(items);
+    const row = rows.find(entry => timesheetTaskKey(entry) === task);
+    const missing = !row || getMissingDeliverables(
+      stripWfhSuffix(getTimesheetEntryDescription(row)), names
+    ).length > 0;
+    if (missing) pending++;
+    const action = !row ? "Add" : missing ? "Update" : "Added";
+    card.appendChild(el("button", {
+      type: "button", disabled: !missing,
+      textContent: action + " " + task + " / " + names.join(", "),
+      onclick: () => addProjectDeliverablesToTimesheet(project, items),
+    }));
   }
-
+  if (!pending) card.classList.add("added");
+  if (groups.size > 1 && pending) {
+    card.appendChild(el("button", {
+      type: "button", textContent: "Add all missing work",
+      onclick: () => addProjectDeliverablesToTimesheet(project, deliverables),
+    }));
+  }
   return card;
 }
 
@@ -6032,49 +6828,35 @@ function addWeeklyMeetingToTimesheet() {
 function addProjectDeliverablesToTimesheet(project, deliverables) {
   const weekKey = formatWeekKey(currentTimesheetWeek);
   const entries = getWeekEntries(weekKey);
-  const deliverableNames = normalizeDeliverableNames(deliverables);
-  const projectKey = getTimesheetProjectMatchKey(project);
-
-  if (!projectKey) {
-    toast("Project is missing an ID or name.");
-    return;
-  }
-
-  const baseDescription = deliverableNames.join(", ");
-
-  if (!baseDescription) {
-    toast("No deliverables due this week.");
-    return;
-  }
-
-  const summaryEntries = entries.filter(
-    (entry) =>
-      isProjectSummaryEntry(entry) &&
-      getTimesheetEntryMatchKey(entry) === projectKey
-  );
-
-  const projectId = project.id || "";
-  const projectName = formatTimesheetProjectName(project);
-
-  const referenceEntry = summaryEntries[0];
-
-  entries.push(
-    buildProjectSummaryEntry({
-      projectId: referenceEntry?.projectId || projectId,
-      projectName: projectName || referenceEntry?.projectName || "",
-      pmInitials: referenceEntry?.pmInitials || getDefaultPmInitials(),
-      functionName: referenceEntry?.function || getDisciplineFunction(),
-      taskNumber: getTimesheetTaskNumberForDeliverable(baseDescription),
-      description: baseDescription,
+  const key = getTimesheetProjectMatchKey(project);
+  if (!key) return toast("Project is missing an ID or name.");
+  const rows = entries.filter(entry => getTimesheetEntryMatchKey(entry) === key);
+  const reference = rows[0];
+  let changed = 0;
+  for (const [taskNumber, items] of groupTimesheetTasks(deliverables)) {
+    const names = normalizeDeliverableNames(items);
+    if (!names.length) continue;
+    const existing = rows.find(entry => timesheetTaskKey(entry) === taskNumber);
+    if (existing) {
+      if (appendTimesheetNames(existing, names)) changed++;
+      continue;
+    }
+    entries.push(buildProjectSummaryEntry({
+      projectId: project.id || "",
+      projectName: formatTimesheetProjectName(project),
+      pmInitials: reference?.pmInitials || getDefaultPmInitials(),
+      functionName: reference?.function || getDisciplineFunction(),
+      taskNumber,
+      description: names.join(", "),
       isWfh: false,
-    })
-  );
-
+    }));
+    changed++;
+  }
+  if (!changed) return toast("No new deliverables to add.");
   setWeekEntries(weekKey, entries);
   saveTimesheets();
   renderTimesheets();
-
-  toast("Added timesheet entry.");
+  toast("Updated " + changed + (changed === 1 ? " task row." : " task rows."));
 }
 
 async function addDeliverableHoursToTimesheet(project, deliverable, hours, date = new Date()) {
@@ -6094,8 +6876,10 @@ async function addDeliverableHoursToTimesheet(project, deliverable, hours, date 
     throw new Error(`Only ${Math.max(0, MAX_HOURS_PER_DAY - total).toFixed(1)} hours remain for this day.`);
   }
   const entries = originalEntries.map((entry) => ({ ...entry, hours: { ...entry.hours } }));
-  const matches = entries.filter((entry) => getTimesheetEntryMatchKey(entry) === projectKey);
-  // Prefer this deliverable, then a project summary, then the first project row.
+  const taskNumber = getTimesheetTaskNumberForDeliverable(deliverable.name);
+  const matches = entries.filter(entry =>
+    getTimesheetEntryMatchKey(entry) === projectKey && timesheetTaskKey(entry) === taskNumber
+  );
   let entry = matches.find((item) => deliverable.id && item.deliverableId === deliverable.id) ||
     matches.find((item) => !item.deliverableId) || matches[0];
   if (!entry) {
@@ -6108,18 +6892,12 @@ async function addDeliverableHoursToTimesheet(project, deliverable, hours, date 
       serviceDescription: deliverable.name || "",
       pmInitials: getDefaultPmInitials(),
       function: getDisciplineFunction(),
-      taskNumber: getTimesheetTaskNumberForDeliverable(deliverable.name || ""),
+      taskNumber,
       hours: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0 },
     };
     entries.push(entry);
   }
-  const description = getTimesheetEntryDescription(entry);
-  const baseDescription = stripWfhSuffix(description);
-  const missingNames = getMissingDeliverables(baseDescription, normalizeDeliverableNames([deliverable]));
-  if (missingNames.length) {
-    const combined = [baseDescription, ...missingNames].filter(Boolean).join(", ");
-    entry.serviceDescription = hasWfhSuffix(description) ? appendWfhSuffix(combined) : combined;
-  }
+  appendTimesheetNames(entry, normalizeDeliverableNames([deliverable]));
   entry.hours[day] = Math.round((normalizeTimesheetHours(entry.hours[day]) + amount) * 10) / 10;
   const previousWeek = timesheetDb.weeks[weekKey];
   const previousTimestamp = timesheetDb.lastModified;
@@ -6294,7 +7072,268 @@ function calculateWeekTotals(entries) {
   return totals;
 }
 
+function hasExportableExpenseProjects(expenseProjects) {
+  if (!Array.isArray(expenseProjects) || !expenseProjects.length) return false;
+  return expenseProjects.some((project) => {
+    if (!project || typeof project !== "object") return false;
+    const entries = Array.isArray(project.entries) ? project.entries : [];
+    const hasEntryData = entries.some((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const mileage = Number(entry.mileage || 0);
+      const expense = Number(entry.expense || 0);
+      const description = String(entry.description || "").trim();
+      return (
+        (Number.isFinite(mileage) && mileage > 0) ||
+        (Number.isFinite(expense) && expense > 0) ||
+        Boolean(description)
+      );
+    });
+    if (hasEntryData) return true;
+    const images = Array.isArray(project.images) ? project.images : [];
+    return images.some((img) => Boolean(String(img?.path || "").trim()));
+  });
+}
+
+function joinExportPathPreview(dir, filename) {
+  const cleanDir = String(dir || "").trim().replace(/[\\/]+$/, "");
+  if (!cleanDir) return filename;
+  const sep = cleanDir.includes("/") && !cleanDir.includes("\\") ? "/" : "\\";
+  return `${cleanDir}${sep}${filename}`;
+}
+
+function getPathBasename(filePath) {
+  const parts = String(filePath || "").split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : String(filePath || "");
+}
+
+function confirmTimesheetExportFolders({
+  defaults = {},
+  hasExpenses = false,
+  notice = "",
+  userName = "",
+  weekKey = "",
+} = {}) {
+  const dlg = document.getElementById("timesheetExportFoldersDlg");
+  if (!dlg) return Promise.resolve(null);
+
+  const noticeEl = document.getElementById("timesheetExportFoldersNotice");
+  const errorEl = document.getElementById("timesheetExportFoldersError");
+  const tsDirInput = document.getElementById("timesheetExportDirInput");
+  const tsDirBrowseBtn = document.getElementById("timesheetExportDirBrowseBtn");
+  const modeRadios = Array.from(
+    dlg.querySelectorAll('input[name="timesheetExpenseDirMode"]')
+  );
+  const expDirWrap = document.getElementById("timesheetExpenseDirWrap");
+  const expDirInput = document.getElementById("timesheetExpenseDirInput");
+  const expDirBrowseBtn = document.getElementById("timesheetExpenseDirBrowseBtn");
+  const autoPdfCheckbox = document.getElementById("timesheetAutoPdfCheckbox");
+  const previewXlsxEl = document.getElementById("timesheetExportPreviewXlsx");
+  const previewPdfEl = document.getElementById("timesheetExportPreviewPdf");
+  const cancelBtn = document.getElementById("timesheetExportFoldersCancelBtn");
+  const footerCancelBtn = document.getElementById("timesheetExportFoldersFooterCancelBtn");
+  const confirmBtn = document.getElementById("timesheetExportFoldersConfirmBtn");
+
+  const suggestedDir = String(defaults.suggestedDir || "").trim();
+  const timesheetFilename = defaults.timesheetFilename || "Timesheet.xlsx";
+  const expensePdfFilename = defaults.expensePdfFilename || "Timesheet Expenses.pdf";
+
+  tsDirInput.value = String(userSettings.timesheetExportDir || "").trim() || suggestedDir;
+  const initialSeparate = userSettings.expenseReportUseSeparateDir === true;
+  modeRadios.forEach((radio) => {
+    radio.checked = radio.value === (initialSeparate ? "separate" : "same");
+  });
+  expDirInput.value =
+    String(userSettings.expenseReportExportDir || "").trim() ||
+    String(userSettings.timesheetExportDir || "").trim() ||
+    suggestedDir;
+  autoPdfCheckbox.checked = userSettings.autoPdfExpenseReport !== false;
+
+  if (notice) {
+    noticeEl.textContent = notice;
+    noticeEl.hidden = false;
+  } else {
+    noticeEl.textContent = "";
+    noticeEl.hidden = true;
+  }
+  errorEl.textContent = "";
+  errorEl.hidden = true;
+
+  const isSeparateMode = () =>
+    modeRadios.some((radio) => radio.checked && radio.value === "separate");
+
+  const updatePreview = () => {
+    const separate = isSeparateMode();
+    expDirWrap.hidden = !separate;
+    const tsDir = tsDirInput.value.trim();
+    const expDir = separate ? expDirInput.value.trim() : tsDir;
+    const autoPdf = autoPdfCheckbox.checked;
+
+    previewXlsxEl.textContent = `Timesheet: ${joinExportPathPreview(tsDir || "<choose folder>", timesheetFilename)}`;
+    if (!autoPdf) {
+      previewPdfEl.textContent = "Expense PDF: Automatic PDF export disabled";
+    } else if (hasExpenses) {
+      previewPdfEl.textContent = `Expense PDF: ${joinExportPathPreview(expDir || "<choose folder>", expensePdfFilename)}`;
+    } else {
+      previewPdfEl.textContent = `Expense PDF: No expenses this week (weeks with expenses will save to ${joinExportPathPreview(expDir || "<choose folder>", expensePdfFilename)})`;
+    }
+  };
+
+  updatePreview();
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const cleanup = () => {
+      tsDirInput.oninput = null;
+      expDirInput.oninput = null;
+      autoPdfCheckbox.onchange = null;
+      modeRadios.forEach((radio) => {
+        radio.onchange = null;
+      });
+      tsDirBrowseBtn.onclick = null;
+      expDirBrowseBtn.onclick = null;
+      cancelBtn.onclick = null;
+      footerCancelBtn.onclick = null;
+      confirmBtn.onclick = null;
+      dlg.oncancel = null;
+    };
+
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (dlg.open) dlg.close();
+      resolve(value);
+    };
+
+    const showError = (msg) => {
+      errorEl.textContent = msg;
+      errorEl.hidden = !msg;
+    };
+
+    tsDirInput.oninput = () => {
+      showError("");
+      updatePreview();
+    };
+    expDirInput.oninput = () => {
+      showError("");
+      updatePreview();
+    };
+    autoPdfCheckbox.onchange = () => {
+      showError("");
+      updatePreview();
+    };
+    modeRadios.forEach((radio) => {
+      radio.onchange = () => {
+        showError("");
+        updatePreview();
+      };
+    });
+
+    tsDirBrowseBtn.onclick = async () => {
+      try {
+        const res = await window.pywebview.api.select_folder(
+          tsDirInput.value.trim() || suggestedDir || null
+        );
+        if (res?.status === "success" && res.path) {
+          tsDirInput.value = res.path;
+          if (!expDirInput.value.trim()) {
+            expDirInput.value = res.path;
+          }
+          showError("");
+          updatePreview();
+        }
+      } catch (e) {
+        showError("Could not open folder picker: " + e.message);
+      }
+    };
+
+    expDirBrowseBtn.onclick = async () => {
+      try {
+        const res = await window.pywebview.api.select_folder(
+          expDirInput.value.trim() || tsDirInput.value.trim() || suggestedDir || null
+        );
+        if (res?.status === "success" && res.path) {
+          expDirInput.value = res.path;
+          showError("");
+          updatePreview();
+        }
+      } catch (e) {
+        showError("Could not open folder picker: " + e.message);
+      }
+    };
+
+    cancelBtn.onclick = () => finish(null);
+    footerCancelBtn.onclick = () => finish(null);
+    dlg.oncancel = (event) => {
+      event.preventDefault();
+      finish(null);
+    };
+
+    confirmBtn.onclick = async () => {
+      const tsDir = tsDirInput.value.trim();
+      const separate = isSeparateMode();
+      const expDir = separate ? expDirInput.value.trim() : "";
+      const autoPdf = autoPdfCheckbox.checked;
+
+      if (!tsDir) {
+        showError("Please choose a folder for weekly timesheets.");
+        tsDirInput.focus();
+        return;
+      }
+      if (separate && !expDir) {
+        showError("Please choose a folder for expense report PDFs, or select the same folder as timesheets.");
+        expDirInput.focus();
+        return;
+      }
+
+      confirmBtn.disabled = true;
+      try {
+        const check = await window.pywebview.api.get_timesheet_export_defaults({
+          userName,
+          weekKey,
+          timesheetExportDir: tsDir,
+          expenseReportExportDir: expDir,
+          expenseReportUseSeparateDir: separate,
+        });
+        if (check && check.timesheetDirExists === false) {
+          showError("Timesheet folder does not exist. Please browse to an existing folder.");
+          return;
+        }
+        if (separate && check && check.expenseDirExists === false) {
+          showError("Expense report folder does not exist. Please browse to an existing folder.");
+          return;
+        }
+
+        userSettings.timesheetExportDir = tsDir;
+        userSettings.expenseReportUseSeparateDir = separate;
+        userSettings.expenseReportExportDir = separate ? expDir : "";
+        userSettings.autoPdfExpenseReport = autoPdf;
+        userSettings.timesheetExportPathsConfigured = true;
+        await persistUserSettingsLocally({ silent: true });
+        syncTimesheetExportSettingsInputs();
+
+        finish({
+          timesheetExportDir: tsDir,
+          expenseReportUseSeparateDir: separate,
+          expenseReportExportDir: separate ? expDir : "",
+          autoPdfExpenseReport: autoPdf,
+        });
+      } catch (e) {
+        showError("Could not verify export folders: " + e.message);
+      } finally {
+        confirmBtn.disabled = false;
+      }
+    };
+
+    dlg.showModal();
+  });
+}
+
+let timesheetExportInProgress = false;
+
 async function exportTimesheetToExcel() {
+  if (timesheetExportInProgress) return;
   await flushPendingTimesheetSave();
   const weekKey = formatWeekKey(currentTimesheetWeek);
   const entries = getWeekEntries(weekKey);
@@ -6305,14 +7344,81 @@ async function exportTimesheetToExcel() {
     return;
   }
 
+  const userName = userSettings.userName || "Employee";
+  const hasExpenses = hasExportableExpenseProjects(expenseProjects);
+  const exportBtn = document.getElementById("exportTimesheetBtn");
+  const originalBtnHtml = exportBtn ? exportBtn.innerHTML : "";
+
+  timesheetExportInProgress = true;
   try {
-    // Export timesheet and expenses together
+    let exportDefaults = {};
+    if (typeof window.pywebview?.api?.get_timesheet_export_defaults === "function") {
+      try {
+        exportDefaults =
+          (await window.pywebview.api.get_timesheet_export_defaults({
+            userName,
+            weekKey,
+            timesheetExportDir: userSettings.timesheetExportDir || "",
+            expenseReportExportDir: userSettings.expenseReportExportDir || "",
+            expenseReportUseSeparateDir: userSettings.expenseReportUseSeparateDir === true,
+          })) || {};
+      } catch (defaultsErr) {
+        console.warn("Could not read timesheet export defaults:", defaultsErr);
+      }
+    }
+
+    const savedTsDir = String(userSettings.timesheetExportDir || "").trim();
+    const savedSeparate = userSettings.expenseReportUseSeparateDir === true;
+    const savedExpDir = String(userSettings.expenseReportExportDir || "").trim();
+    const pathsConfigured = userSettings.timesheetExportPathsConfigured === true;
+
+    let notice = "";
+    let needsConfirm = !pathsConfigured || !savedTsDir;
+    if (!needsConfirm && exportDefaults.timesheetDirExists === false) {
+      needsConfirm = true;
+      notice = "Your saved timesheet export folder was not found. Please confirm where to save your files.";
+    } else if (
+      !needsConfirm &&
+      savedSeparate &&
+      (!savedExpDir || exportDefaults.expenseDirExists === false)
+    ) {
+      needsConfirm = true;
+      notice = "Your saved expense report folder was not found. Please confirm where to save expense report PDFs.";
+    }
+
+    if (needsConfirm) {
+      const confirmed = await confirmTimesheetExportFolders({
+        defaults: exportDefaults,
+        hasExpenses,
+        notice,
+        userName,
+        weekKey,
+      });
+      if (!confirmed) {
+        toast("Export cancelled.");
+        return;
+      }
+    }
+
+    if (exportBtn) {
+      exportBtn.disabled = true;
+      exportBtn.textContent =
+        hasExpenses && userSettings.autoPdfExpenseReport !== false
+          ? "Exporting & PDFing…"
+          : "Exporting…";
+    }
+
+    // Export timesheet and expenses together (and auto-PDF expense sheet when there are expenses)
     const result = await window.pywebview.api.export_timesheet_excel({
       weekKey,
       weekDisplay: formatWeekDisplay(currentTimesheetWeek),
-      userName: userSettings.userName || "Employee",
+      userName,
       entries,
       totals: calculateWeekTotals(entries),
+      timesheetExportDir: userSettings.timesheetExportDir || "",
+      expenseReportExportDir: userSettings.expenseReportExportDir || "",
+      expenseReportUseSeparateDir: userSettings.expenseReportUseSeparateDir === true,
+      autoPdfExpenseReport: userSettings.autoPdfExpenseReport !== false,
       // Include expense data for the expense sheet tab
       expenses: {
         projects: expenseProjects,
@@ -6326,19 +7432,37 @@ async function exportTimesheetToExcel() {
     }
     if (result.status === "success") {
       const hasTimesheet = entries.length > 0;
-      const hasExpenses = expenseProjects.length > 0;
-      const message = hasTimesheet && hasExpenses
-        ? "Timesheet and project expense sheet exported successfully"
-        : hasExpenses
-          ? "Project expense sheet exported successfully"
-          : "Timesheet exported successfully";
-      toast(message);
+      if (result.expensePdfStatus === "success" && result.expensePdfPath) {
+        const pdfName = getPathBasename(result.expensePdfPath);
+        const receiptNote =
+          result.appendedPdfReceipts > 0
+            ? ` (with ${result.appendedPdfReceipts} PDF receipt${result.appendedPdfReceipts === 1 ? "" : "s"})`
+            : "";
+        toast(`Timesheet exported & expense PDF saved: ${pdfName}${receiptNote}`);
+      } else if (result.expensePdfStatus === "error") {
+        toast(
+          `Timesheet exported, but expense PDF failed: ${result.expensePdfError || "Unknown error"}`
+        );
+      } else {
+        const message = hasTimesheet && expenseProjects.length > 0
+          ? "Timesheet and project expense sheet exported successfully"
+          : expenseProjects.length > 0
+            ? "Project expense sheet exported successfully"
+            : "Timesheet exported successfully";
+        toast(message);
+      }
     } else {
       throw new Error(result.message);
     }
   } catch (e) {
     console.error("Export failed:", e);
     toast("Failed to export: " + e.message);
+  } finally {
+    timesheetExportInProgress = false;
+    if (exportBtn) {
+      exportBtn.disabled = false;
+      exportBtn.innerHTML = originalBtnHtml;
+    }
   }
 }
 
@@ -7022,7 +8146,7 @@ async function cashOutBankEntryToTimesheet({
     targetEntry =
       matches.find(
         (entry) => String(entry.taskNumber || "").trim().toLowerCase() === normalizedTask
-      ) || matches[0] || null;
+      ) || null;
   }
 
   if (targetEntry) {
@@ -7649,6 +8773,8 @@ async function confirmBankFromWeeklyDialog() {
 const MILEAGE_RATE = 0.725; // Dollars per mile
 const EXPENSE_IMAGE_THUMB_MAX_SIZE = 320;
 const EXPENSE_IMAGE_MODAL_MAX_SIZE = 1800;
+// Zooming into a receipt swaps in a full-resolution copy (phone photos are ~4000 px).
+const EXPENSE_IMAGE_FULL_MAX_SIZE = 6000;
 const expenseAttachmentPreviewCache = new Map();
 const expenseAttachmentResolvedPathCache = new Map();
 let activeExpenseImagePreviewRequestId = 0;
@@ -7713,6 +8839,52 @@ function getExpenseProjectSecondaryLabel(project) {
   const projectId = String(project?.projectId || "").trim();
   if (projectId) return `Job #: ${projectId}`;
   return isCustomExpenseProject(project) ? "Custom expense" : "Job #: --";
+}
+
+// Finds the project-list entry an expense project refers to (job # first, then name)
+// so its folder can be opened. Returns null when no match has a saved folder.
+function findProjectForExpenseProject(expenseProject) {
+  const projectId = String(expenseProject?.projectId || "").trim().toLowerCase();
+  const projectName = String(expenseProject?.projectName || "").trim().toLowerCase();
+  const withFolder = (Array.isArray(db) ? db : []).filter(
+    (project) => String(project?.path || "").trim() || String(project?.localProjectPath || "").trim()
+  );
+  if (projectId) {
+    const byId = withFolder.find(
+      (project) => String(project?.id || "").trim().toLowerCase() === projectId
+    );
+    if (byId) return byId;
+  }
+  if (projectName) {
+    const byName = withFolder.find(
+      (project) => String(project?.name || "").trim().toLowerCase() === projectName
+    );
+    if (byName) return byName;
+  }
+  return null;
+}
+
+async function openExpenseProjectPhotosFolder(expenseProject) {
+  const project = findProjectForExpenseProject(expenseProject);
+  if (!project) {
+    toast("No project folder is saved for this job.");
+    return;
+  }
+  if (!window.pywebview?.api?.open_project_photos_folder) {
+    toast("Opening folders is unavailable.");
+    return;
+  }
+  try {
+    const result = await window.pywebview.api.open_project_photos_folder(
+      buildProjectDirectoryPayload(project)
+    );
+    if (result?.status !== "success") {
+      throw new Error(result?.message || "Unable to open the photos folder.");
+    }
+    toast(result.message || "Opening photos folder...");
+  } catch (error) {
+    toast(error?.message || "Unable to open the photos folder.");
+  }
 }
 
 function hasDuplicateExpenseProject(projects, projectId, projectName) {
@@ -7808,6 +8980,15 @@ function createExpenseProjectSection(project, projectIndex) {
   header.appendChild(info);
 
   const actions = el("div", { className: "expense-project-actions" });
+  if (findProjectForExpenseProject(project)) {
+    actions.appendChild(el("button", {
+      type: "button",
+      className: "btn tiny expense-photos-btn",
+      textContent: "Photos",
+      title: "Open this project's Photos folder",
+      onclick: () => openExpenseProjectPhotosFolder(project)
+    }));
+  }
   actions.appendChild(el("button", {
     type: "button",
     className: "btn tiny",
@@ -8481,6 +9662,35 @@ function applyImagePreviewZoom(nextScale, clientX, clientY) {
   }
 
   renderImagePreviewTransform();
+  if (boundedScale > imagePreviewState.minScale && imagePreviewState.dialogId === "addExpenseEntryDlg") {
+    loadFullResolutionExpenseReceipt();
+  }
+}
+
+// Replaces the 1800 px receipt preview with a full-resolution copy the first time the
+// receipt is zoomed, so zooming shows real detail. The on-screen size is unchanged.
+// Only the current receipt's copy is kept; they are several MB each.
+async function loadFullResolutionExpenseReceipt() {
+  const state = expenseEntryEditorState;
+  const image = state?.project.images?.[state.imageIndex];
+  const rawPath = String(image?.path || "").trim();
+  if (!rawPath || state.fullResolutionPath === rawPath) return;
+  if (!window.pywebview?.api?.get_expense_image_preview) return;
+  state.fullResolutionPath = rawPath;
+  const requestId = activeExpenseImagePreviewRequestId;
+  const isCurrent = () =>
+    requestId === activeExpenseImagePreviewRequestId && state === expenseEntryEditorState;
+  try {
+    const preview = await window.pywebview.api.get_expense_image_preview(rawPath, EXPENSE_IMAGE_FULL_MAX_SIZE);
+    if (!isCurrent() || preview?.status !== "success" || !preview.dataUrl) return;
+    if ((preview.width || 0) <= imagePreviewState.naturalWidth) return;
+    const loaded = await loadImagePreviewSource(preview.dataUrl);
+    if (!isCurrent()) return;
+    const img = document.getElementById("expenseReceiptImg");
+    if (img && !img.hidden) img.src = loaded.dataUrl;
+  } catch (error) {
+    console.warn("Full-resolution receipt unavailable:", error);
+  }
 }
 
 function stopImagePreviewDrag(pointerId = null) {
@@ -9065,6 +10275,7 @@ async function showExpenseReceipt(imageIndex) {
   if (!state || state.saving || !images.length) return;
   state.imageIndex = Math.max(0, Math.min(images.length - 1, imageIndex));
   const image = images[state.imageIndex];
+  state.fullResolutionPath = "";
   resetImagePreviewDialog();
   const requestId = activeExpenseImagePreviewRequestId;
   const status = document.getElementById("expenseReceiptStatus");
@@ -12469,13 +13680,14 @@ function renderActivityTray() {
     }
     // A failed or cancelled run did not reach 100%, so it gets a word, not a percent.
     const stoppedLabel = getStoppedActivityLabel(status);
+    const reviewing = item.kind === "review" && status === ACTIVITY_STATUS.RUNNING;
     header.append(
       titleGroup,
       el("div", {
         className: "activity-card-percent",
         textContent: isQueuedActivityStatus(status)
           ? "Queued"
-          : stoppedLabel || `${clampActivityProgress(item.progress, 0)}%`,
+          : reviewing ? "Reviewing" : stoppedLabel || `${clampActivityProgress(item.progress, 0)}%`,
       })
     );
     const failureSummary =
@@ -12527,7 +13739,9 @@ function renderActivityTray() {
         "data-activity-duration-id": item.id,
       })
     );
-    const progress = el("div", { className: "activity-card-progress" }, [
+    const progress = reviewing
+      ? el("progress", { className: "activity-review-progress", "aria-label": activityTitle })
+      : el("div", { className: "activity-card-progress" }, [
       el("div", {
         className: "activity-card-progress-bar",
         style: `width:${clampActivityProgress(item.progress, 0)}%`,
@@ -12623,6 +13837,16 @@ function renderActivityTray() {
           event.preventDefault();
           event.stopPropagation();
           queuePublishDestination(item.id);
+        },
+      }));
+    }
+    if (item.kind === "review" && status === ACTIVITY_STATUS.SUCCESS) {
+      actions.appendChild(el("button", {
+        className: "activity-card-action", type: "button", textContent: "Open review",
+        onclick: async event => {
+          event.stopPropagation();
+          try { await window.pywebview.api.open_submittal_review(item.id); }
+          catch (e) { toast("Could not open review. " + e.message, 7000); }
         },
       }));
     }
@@ -13815,15 +15039,31 @@ function deriveToolActivityProgress(toolId, message, currentProgress = 5) {
     else if (/^Reading PDF/.test(text)) progress = 12;
     else if (/^Inspecting paper-space/.test(text)) progress = 16;
     else if (/^Inspecting drawings and required/.test(text)) progress = 25;
-    else if (/^Copying/.test(text)) progress = 30;
-    else if (/^Redirecting/.test(text)) progress = 35;
-    else if (/^Cleaning the titleblock/.test(text)) progress = 40;
-    else if (/^Validating the saved titleblock/.test(text)) progress = 45;
+    else if (/^Copying/.test(text)) progress = 28;
+    else if (/^Redirecting/.test(text)) progress = 31;
+    else if (/^Converting PDF\/image/.test(text)) progress = 34;
+    else if (/^Removing stamps/.test(text)) progress = 42;
+    else if (/^Removing add-on proxy/.test(text)) progress = 48;
+    else if (/^Cleaning the titleblock/.test(text)) progress = 50;
+    else if (/^Validating the saved titleblock/.test(text)) progress = 52;
+    else if (/^Comparing original and cleaned/.test(text)) progress = 88;
     else if (/^Checking source versions/.test(text)) progress = 95;
-    const drawing = text.match(/^(Cleaning|Validating) drawing (\d+) of (\d+):/);
+    const plotStage = text.match(/^(?:Plotting|Plotted|Reused cached) (Original|Reference|Cleaned) (\d+) of (\d+):/);
+    if (plotStage) {
+      const ratio = Number(plotStage[2]) / Math.max(Number(plotStage[3]), 1);
+      if (plotStage[1] === "Original") progress = 35 + 7 * ratio;
+      else if (plotStage[1] === "Reference") progress = 42 + 6 * ratio;
+      else if (plotStage[1] === "Cleaned") progress = 78 + 10 * ratio;
+    }
+    const drawing = text.match(/^(Cleaning|Validating|Validated|Reused cached cleaned) drawing (\d+) of (\d+):/);
     if (drawing) {
-      const fraction = (Number(drawing[2]) - (drawing[1] === "Cleaning" ? 1 : 0.25)) / Math.max(Number(drawing[3]), 1);
-      progress = 45 + 45 * fraction;
+      const offset = drawing[1] === "Cleaning" ? 1 : drawing[1] === "Validating" ? 0.25 : 0;
+      const fraction = (Number(drawing[2]) - offset) / Math.max(Number(drawing[3]), 1);
+      progress = 52 + 26 * fraction;
+    }
+    const compareSheet = text.match(/^Comparing plotted sheet (\d+) of (\d+):/);
+    if (compareSheet) {
+      progress = 88 + 6 * (Number(compareSheet[1]) / Math.max(Number(compareSheet[2]), 1));
     }
     // Worker heartbeat messages retain the stage's progress; never imply completion early.
     return clampActivityProgress(Math.max(Number(currentProgress) || 0, Number(progress) || 0), 2);
@@ -13854,7 +15094,7 @@ function deriveToolActivityProgress(toolId, message, currentProgress = 5) {
       normalizedToolId
     )
   ) {
-    if (/Waiting for layer selection|Waiting for XREF path selections|Waiting for XREFs & Layers selections|Waiting for user input/i.test(text)) {
+    if (/Waiting for layer selection|Waiting for XREF path selections|Waiting for Modify XREFs & Layers selections|Waiting for user input/i.test(text)) {
       return 15;
     }
     if (/Reading extracted data|Fast-scanning|Scanning \d+ of \d+|Using \d+ (?:selected )?DWG|ZIP source selected|Found \d+ DWG/i.test(text)) {
@@ -13878,7 +15118,59 @@ function deriveToolActivityProgress(toolId, message, currentProgress = 5) {
 // Resolves { refresh, files } (files is empty when no sheets were listed), or null when
 // cancelled.
 const PUBLISH_PRINT_POLL_MS = 3000;
+const PUBLISH_PAPER_SIZE_CUSTOM_VALUE = "__custom__";
+const PUBLISH_PAPER_SIZE_LABELS = {
+  "ARCH full bleed E (36.00 x 48.00 Inches)": "ARCH E (36 × 48 in)",
+  "ARCH full bleed E1 (30.00 x 42.00 Inches)": "ARCH E1 (30 × 42 in)",
+  "ARCH full bleed D (24.00 x 36.00 Inches)": "ARCH D (24 × 36 in)",
+  "ANSI full bleed D (22.00 x 34.00 Inches)": "ANSI D (22 × 34 in)",
+  "ARCH full bleed C (18.00 x 24.00 Inches)": "ARCH C (18 × 24 in)",
+  "ANSI full bleed C (17.00 x 22.00 Inches)": "ANSI C (17 × 22 in)",
+  "ANSI full bleed B (11.00 x 17.00 Inches)": "ANSI B (11 × 17 in)",
+  "ANSI full bleed A (8.50 x 11.00 Inches)": "ANSI A (8.5 × 11 in)",
+};
 let publishPrintOrderSaves = Promise.resolve();
+
+function formatPublishPaperSizeLabel(paperSize) {
+  const trimmed = String(paperSize || "").trim();
+  return PUBLISH_PAPER_SIZE_LABELS[trimmed] || trimmed;
+}
+
+function setPublishPaperSizeControl(selectEl, customInputEl, rawValue) {
+  if (!selectEl) return;
+  const value = String(rawValue || "").trim();
+  const hasPreset = Array.from(selectEl.options || []).some(
+    (opt) => opt.value === value && opt.value !== PUBLISH_PAPER_SIZE_CUSTOM_VALUE
+  );
+  if (!value) {
+    selectEl.value = "";
+    if (customInputEl) {
+      customInputEl.value = "";
+      customInputEl.hidden = true;
+    }
+  } else if (hasPreset) {
+    selectEl.value = value;
+    if (customInputEl) {
+      customInputEl.value = "";
+      customInputEl.hidden = true;
+    }
+  } else {
+    selectEl.value = PUBLISH_PAPER_SIZE_CUSTOM_VALUE;
+    if (customInputEl) {
+      customInputEl.value = value;
+      customInputEl.hidden = false;
+    }
+  }
+}
+
+function readPublishPaperSizeControl(selectEl, customInputEl) {
+  if (!selectEl) return { value: "", invalid: false };
+  if (selectEl.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE) {
+    const custom = String(customInputEl?.value || "").trim();
+    return { value: custom, invalid: !custom };
+  }
+  return { value: String(selectEl.value || "").trim(), invalid: false };
+}
 
 async function askPublishExcelRefresh(launchContext, { requireSelection = false } = {}) {
   const dialog = document.getElementById("publishExcelRefreshDlg");
@@ -13893,9 +15185,84 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
   const browse = document.getElementById("publishPrintBrowse");
   const selectAll = document.getElementById("publishPrintAll");
   const clear = document.getElementById("publishPrintNone");
+  const paperSelect = document.getElementById("publishPrintPaperSize");
+  const customPaperInput = document.getElementById("publishPrintCustomPaperSize");
+  const paperNote = document.getElementById("publishPrintPaperSizeNote");
   if (!dialog || !refresh || !quick || !cancel || !list || dialog.open) return null;
   const api = window.pywebview?.api;
   let closed = false;
+
+  const autoDetectEnabled = userSettings.publishDwgOptions?.autoDetectPaperSize !== false;
+  let detectedPaperSize = "";
+  let paperDetectionState = "idle";
+  let paperDetectionAttemptedFor = "";
+  const initialPaperSize =
+    launchContext?.publishPaperSize !== undefined
+      ? String(launchContext.publishPaperSize || "").trim()
+      : String(userSettings.publishDwgOptions?.paperSize || "").trim();
+  setPublishPaperSizeControl(paperSelect, customPaperInput, initialPaperSize);
+
+  const updatePaperUi = () => {
+    if (!paperSelect) return;
+    const autoOption = paperSelect.options?.[0];
+    if (autoOption && autoOption.value === "") {
+      autoOption.textContent = detectedPaperSize
+        ? `Auto-detect — ${formatPublishPaperSizeLabel(detectedPaperSize)}`
+        : "Auto-detect";
+    }
+    const paperState = readPublishPaperSizeControl(paperSelect, customPaperInput);
+    if (customPaperInput) {
+      customPaperInput.hidden = paperSelect.value !== PUBLISH_PAPER_SIZE_CUSTOM_VALUE;
+    }
+    if (!paperNote) return;
+    let noteText = "";
+    if (paperSelect.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE) {
+      noteText = paperState.invalid
+        ? "Enter the exact AutoCAD DWG to PDF.pc3 paper size name."
+        : `Plotting on ${paperState.value}.`;
+    } else if (!paperState.value) {
+      if (!autoDetectEnabled) {
+        noteText = "Auto-detect is off in Publish Settings — pick a page size here or at plot time.";
+      } else if (paperDetectionState === "loading") {
+        noteText = "Checking existing project PDFs for page size...";
+      } else if (detectedPaperSize) {
+        noteText = `Detected from project PDFs: ${detectedPaperSize}`;
+      } else if (paperDetectionState === "no_match") {
+        noteText = "No matching project PDF found — pick a page size above or you will be prompted when plotting.";
+      }
+    } else {
+      noteText = `Plotting on ${paperState.value}.`;
+    }
+    paperNote.textContent = noteText;
+    paperNote.hidden = !noteText;
+  };
+
+  const runPaperSizeDetection = (samplePath = "") => {
+    if (!paperSelect || !autoDetectEnabled || !api?.detect_publish_paper_size) return;
+    const targetKey = normalizeWindowsPath(samplePath || getLaunchContextProjectRoot(launchContext) || "").toLowerCase();
+    if (!targetKey || targetKey === paperDetectionAttemptedFor) return;
+    paperDetectionAttemptedFor = targetKey;
+    paperDetectionState = "loading";
+    updatePaperUi();
+    Promise.resolve(api.detect_publish_paper_size(launchContext, samplePath || ""))
+      .then((result) => {
+        if (closed || !dialog.open) return;
+        if (result?.status === "detected" && result.paperSize) {
+          detectedPaperSize = String(result.paperSize).trim();
+          paperDetectionState = "detected";
+        } else if (result?.status === "no_match") {
+          paperDetectionState = "no_match";
+        } else {
+          paperDetectionState = "unavailable";
+        }
+        updatePaperUi();
+      })
+      .catch(() => {
+        if (closed || !dialog.open) return;
+        paperDetectionState = "unavailable";
+        updatePaperUi();
+      });
+  };
 
   workbookNote.hidden = true;
   workbookNote.textContent = "";
@@ -13930,8 +15297,9 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     count.textContent = rows.length ? `${checked} of ${rows.length} selected` : "";
     selectAll.disabled = clear.disabled = !rows.length;
     if (hint) hint.hidden = !folderPath || rows.length < 2;
+    const paperInvalid = readPublishPaperSizeControl(paperSelect, customPaperInput).invalid;
     // With no sheets listed Publish finds or asks for the drawings itself, as before.
-    refresh.disabled = quick.disabled = loading || (!checked && (requireSelection || rows.length > 0));
+    refresh.disabled = quick.disabled = loading || paperInvalid || (!checked && (requireSelection || rows.length > 0));
   };
 
   const folderSheetNames = () =>
@@ -14168,6 +15536,9 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       mergeFolderFiles(paths, true);
       launchFiles.forEach(addOtherFile);
       render();
+      if (!detectedPaperSize) {
+        runPaperSizeDetection(paths[0] || launchFiles[0] || folderPath || "");
+      }
       if (folderPath) pollTimer = setInterval(poll, PUBLISH_PRINT_POLL_MS);
     });
 
@@ -14179,16 +15550,25 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       clearInterval(pollTimer);
       refresh.onclick = quick.onclick = cancel.onclick = null;
       browse.onclick = selectAll.onclick = clear.onclick = null;
+      if (paperSelect) {
+        paperSelect.onchange = null;
+        if (paperSelect.options?.[0]?.value === "") {
+          paperSelect.options[0].textContent = "Auto-detect";
+        }
+      }
+      if (customPaperInput) customPaperInput.oninput = null;
       refresh.disabled = quick.disabled = false;
       resolve(picked);
     };
     const choose = (refreshLinks) => {
       const selectedRows = rows.filter((row) => row.checked);
-      if (loading || (!selectedRows.length && (requireSelection || rows.length))) return;
+      const paperState = readPublishPaperSizeControl(paperSelect, customPaperInput);
+      if (loading || paperState.invalid || (!selectedRows.length && (requireSelection || rows.length))) return;
       picked = {
         refresh: refreshLinks,
         files: selectedRows.map((row) => row.path),
         fromDisciplineFolder: !launchFiles.length && selectedRows.some((row) => row.inFolder),
+        paperSize: paperState.value,
       };
       dialog.close();
     };
@@ -14196,6 +15576,22 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     refresh.onclick = () => choose(true);
     quick.onclick = () => choose(false);
     cancel.onclick = () => dialog.close();
+    if (paperSelect) {
+      paperSelect.onchange = () => {
+        if (paperSelect.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE && customPaperInput) {
+          customPaperInput.hidden = false;
+          customPaperInput.focus();
+        }
+        updatePaperUi();
+        sync();
+      };
+    }
+    if (customPaperInput) {
+      customPaperInput.oninput = () => {
+        updatePaperUi();
+        sync();
+      };
+    }
     selectAll.onclick = () => {
       rows.forEach((row) => { row.checked = true; });
       render();
@@ -14218,11 +15614,14 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
         });
         if (closed || !dialog.open) return;
         if (selection?.status === "success") {
-          (Array.isArray(selection.paths) ? selection.paths : [])
+          const addedPaths = (Array.isArray(selection.paths) ? selection.paths : [])
             .map((path) => String(path || "").trim())
-            .filter((path) => /\.dwg$/i.test(path))
-            .forEach(addOtherFile);
+            .filter((path) => /\.dwg$/i.test(path));
+          addedPaths.forEach(addOtherFile);
           render();
+          if (!detectedPaperSize && addedPaths[0]) {
+            runPaperSizeDetection(addedPaths[0]);
+          }
         } else if (selection && !["success", "cancelled"].includes(selection.status)) {
           toast(selection.message || "Could not select DWG files.");
         }
@@ -14232,11 +15631,13 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
         if (!closed) browse.disabled = false;
       }
     };
+    updatePaperUi();
     render();
     if (!showDialog(dialog)) {
       onClose();
       return;
     }
+    runPaperSizeDetection(launchFiles[0] || "");
     browse.disabled = false;
     browse.focus();
   });
@@ -14819,6 +16220,7 @@ const DEFAULT_CLEAN_DWG_OPTIONS = {
 const DEFAULT_PUBLISH_DWG_OPTIONS = {
   automateProjectDisciplinePublish: true,
   autoDetectPaperSize: true,
+  paperSize: "",
   shrinkPercent: 100,
   stripPdfLayers: true,
   refreshExcelOleLinks: true,
@@ -14830,6 +16232,7 @@ function normalizePublishDwgOptions(value) {
     ...DEFAULT_PUBLISH_DWG_OPTIONS,
     ...source,
   };
+  normalized.paperSize = String(normalized.paperSize || "").trim();
   if (
     !Object.prototype.hasOwnProperty.call(source, "automateProjectDisciplinePublish") &&
     Object.prototype.hasOwnProperty.call(source, "automateProjectElectricalPublish")
@@ -14923,6 +16326,11 @@ let userSettings = {
   hideEmptyProjectColumns: false,
   projectCardColumns: DEFAULT_PROJECT_CARD_COLUMNS.map((c) => ({ ...c })),
   defaultPmInitials: "",
+  timesheetExportDir: "",
+  expenseReportExportDir: "",
+  expenseReportUseSeparateDir: false,
+  timesheetExportPathsConfigured: false,
+  autoPdfExpenseReport: true,
   cleanDwgOptions: { ...DEFAULT_CLEAN_DWG_OPTIONS },
   publishDwgOptions: { ...DEFAULT_PUBLISH_DWG_OPTIONS },
   manageLayersOptions: { ...DEFAULT_MANAGE_LAYERS_OPTIONS },
@@ -16698,6 +18106,18 @@ async function loadUserSettings() {
       userSettings.minimizeEmptyProjectColumns !== false;
     userSettings.hideEmptyProjectColumns =
       userSettings.hideEmptyProjectColumns === true;
+    userSettings.timesheetExportDir = String(
+      userSettings.timesheetExportDir || ""
+    ).trim();
+    userSettings.expenseReportExportDir = String(
+      userSettings.expenseReportExportDir || ""
+    ).trim();
+    userSettings.expenseReportUseSeparateDir =
+      userSettings.expenseReportUseSeparateDir === true;
+    userSettings.timesheetExportPathsConfigured =
+      userSettings.timesheetExportPathsConfigured === true;
+    userSettings.autoPdfExpenseReport =
+      userSettings.autoPdfExpenseReport !== false;
     delete userSettings.cloudSync;
     syncProjectViewPreferencesFromSettings();
     restoreProjectsFiltersFromSettings();
@@ -16779,6 +18199,17 @@ function syncPublishOptionsInputs() {
   setRangeValue("publish_modal_shrinkPercent", normalized);
   setTextValue("settings_publish_shrinkValue", `${normalized}%`);
   setTextValue("publish_modal_shrinkValue", `${normalized}%`);
+  const paperSize = String(publishOptions.paperSize || "").trim();
+  [
+    ["settings_publish_paperSize", "settings_publish_customPaperSize"],
+    ["publish_modal_paperSize", "publish_modal_customPaperSize"],
+  ].forEach(([selectId, customId]) => {
+    setPublishPaperSizeControl(
+      document.getElementById(selectId),
+      document.getElementById(customId),
+      paperSize
+    );
+  });
 }
 
 function syncManageLayersOptionsInputs() {
@@ -16874,6 +18305,32 @@ function syncUnderConstructionToolsAvailability() {
   }
 }
 
+function syncTimesheetExportSettingsInputs() {
+  const tsDirInput = document.getElementById("settings_timesheetExportDir");
+  const autoPdfCheck = document.getElementById("settings_autoPdfExpenseReport");
+  const separateCheck = document.getElementById("settings_expenseReportUseSeparateDir");
+  const expDirWrap = document.getElementById("settings_expenseReportExportDirWrap");
+  const expDirInput = document.getElementById("settings_expenseReportExportDir");
+  const statusEl = document.getElementById("settings_timesheetExportPathsStatus");
+
+  const tsDir = String(userSettings.timesheetExportDir || "").trim();
+  const expDir = String(userSettings.expenseReportExportDir || "").trim();
+  const separate = userSettings.expenseReportUseSeparateDir === true;
+  const autoPdf = userSettings.autoPdfExpenseReport !== false;
+  const configured = userSettings.timesheetExportPathsConfigured === true && Boolean(tsDir);
+
+  if (tsDirInput) tsDirInput.value = tsDir;
+  if (autoPdfCheck) autoPdfCheck.checked = autoPdf;
+  if (separateCheck) separateCheck.checked = separate;
+  if (expDirWrap) expDirWrap.hidden = !separate;
+  if (expDirInput) expDirInput.value = expDir;
+  if (statusEl) {
+    statusEl.textContent = configured
+      ? "Folders confirmed — exports save automatically."
+      : "Will ask to confirm export folders on next export.";
+  }
+}
+
 let settingsAutocadControlsPopulated = false;
 let settingsAutocadPathExplicitlyChanged = false;
 
@@ -16913,6 +18370,7 @@ async function populateSettingsModal() {
   syncWorkroomCadRoutingInputs();
   syncUnderConstructionToolsInputs();
   syncUnderConstructionToolsAvailability();
+  syncTimesheetExportSettingsInputs();
 
   await refreshTimesheetsInfo();
 
@@ -19331,6 +20789,31 @@ async function ensureLocalProjectManagerManagedFoldersLoaded() {
 
 
 function renderCopyProjectLocallyDialog() {
+  const state = copyProjectLocallyDialogState;
+  const serverPath = getLocalProjectManagerServerPathInfo().path;
+  const labels = {
+    localManagerProject: state.projectName || serverPath.split("\\").filter(Boolean).pop() || "",
+    localManagerServerPath: serverPath || "Select a project folder",
+    localManagerLocalPath: state.localProjectPath || "Location unavailable",
+  };
+  for (const [id, value] of Object.entries(labels)) {
+    const label = document.getElementById(id);
+    label.textContent = value;
+    label.title = value;
+  }
+
+  const selectPath = shouldShowLocalProjectManagerServerPathFallback();
+  const conflicts = state.localProjectExists && state.comparisonSummary?.conflictCandidateCount > 0;
+  let step = "Choose server folders to copy locally";
+  if (selectPath) step = "Connect to the server project";
+  else if (conflicts) step = "Resolve file conflicts";
+  else if (state.replacementReview.visible) step = "Review local files before replacement";
+  else if (state.pullReviewVisible) step = "Review server changes to copy locally";
+  else if (state.syncReviewVisible) step = "Review local changes to copy to the server";
+  document.getElementById("localManagerStep").textContent = step;
+  document.getElementById("localManagerSize").hidden =
+    selectPath || conflicts || state.replacementReview.visible || state.pullReviewVisible ||
+    state.syncReviewVisible || !state.folderOptions.length;
   renderLocalProjectManagerComparisonBanner();
   renderLocalProjectManagerActivePane();
   updateLocalProjectManagerFooter();
@@ -22273,12 +23756,15 @@ function matchesProjectStatusFilter(deliverable, filter) {
 function matchesDueFilter(deliverable, filter) {
   if (filter === "all") return true;
   if (filter === "attention") return deliverableNeedsAttention(deliverable);
-  const d = parseDueStr(getEffectiveDueStr(deliverable));
+  return matchesDeadlinePeriod(deliverable, filter, parseDueStr(getEffectiveDueStr(deliverable)), new Date());
+}
+
+function matchesDeadlinePeriod(deliverable, filter, d, now) {
+  if (filter === "all") return true;
   if (!d) return false;
-  const now = new Date();
   const dayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
-  let bounds = matchesDueFilter._bounds;
-  if (!bounds || matchesDueFilter._dayKey !== dayKey) {
+  let bounds = matchesDeadlinePeriod._bounds;
+  if (!bounds || matchesDeadlinePeriod._dayKey !== dayKey) {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const startOfWeek = new Date(today);
     startOfWeek.setDate(today.getDate() - today.getDay());
@@ -22289,11 +23775,15 @@ function matchesDueFilter(deliverable, filter) {
     startOfLastWeek.setDate(startOfWeek.getDate() - 7);
     const endOfLastWeek = new Date(startOfWeek);
     endOfLastWeek.setMilliseconds(-1);
-    bounds = { startOfWeek, endOfWeek, startOfLastWeek, endOfLastWeek };
-    matchesDueFilter._dayKey = dayKey;
-    matchesDueFilter._bounds = bounds;
+    const tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+    bounds = { today, tomorrow, startOfWeek, endOfWeek, startOfLastWeek, endOfLastWeek };
+    matchesDeadlinePeriod._dayKey = dayKey;
+    matchesDeadlinePeriod._bounds = bounds;
   }
 
+  if (filter === "overdue") return d < bounds.today && !isFinished(deliverable);
+  if (filter === "today") return d >= bounds.today && d < bounds.tomorrow;
   if (filter === "lastWeek") return d >= bounds.startOfLastWeek && d <= bounds.endOfLastWeek;
   if (filter === "soon") return d >= bounds.startOfWeek && d <= bounds.endOfWeek;
   if (filter === "future") return d > bounds.endOfWeek;
@@ -22338,6 +23828,8 @@ function toggleProjectAttentionView() {
 }
 
 function getTimeframeFilterLabel(filter) {
+  if (filter === "overdue") return "overdue";
+  if (filter === "today") return "today";
   if (filter === "attention") return "unfinished work due this week or overdue";
   if (filter === "lastWeek") return "last week";
   if (filter === "soon") return "this week";
@@ -22478,7 +23970,7 @@ function getProjectListRenderContext(project) {
 
 // The Timeframe and Status filters are remembered between sessions. Needs attention
 // is a temporary view, so while it is on the filters underneath it are what is kept.
-const PROJECTS_TIMEFRAME_FILTER_VALUES = Object.freeze(["all", "lastWeek", "soon", "future"]);
+const PROJECTS_TIMEFRAME_FILTER_VALUES = Object.freeze(["all", "overdue", "today", "lastWeek", "soon", "future"]);
 const PROJECTS_STATUS_FILTER_VALUES = Object.freeze([
   "all", "incomplete", "In progress", "Waiting", "On hold", "Pending Review",
   "Complete", "Completed (by others)", "Delivered",
@@ -25029,28 +26521,31 @@ function createDeliverableToolDropdown(deliverable, project, card) {
   trigger.appendChild(createDeliverableToolTriggerIcon());
 
   const menu = el("div", { className: "deliverable-tool-menu" });
-  getDeliverableToolMenuEntries().forEach((entry) => {
-    const option = el("button", {
-      className: "deliverable-tool-option",
-      type: "button",
-      "data-shared-tool-id": entry.id,
-      "data-launch-type": entry.launchType,
-    });
-    const icon = createSharedToolIcon(entry, 14);
-    const label = el("span", {
-      className: "deliverable-tool-option-label",
-      textContent: entry.menuLabel || entry.label,
-    });
-    option.append(icon, label);
-    option.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDeliverableToolDropdownState(dropdown, false);
-      const launchContext = buildProjectsTabToolLaunchContext(project, deliverable);
-      launchSharedToolCard(entry.id, launchContext);
-    });
-    menu.appendChild(option);
-  });
+  for (const group of getDeliverableToolMenuEntriesByCategory()) {
+    menu.append(el("div", { className: "deliverable-tool-heading", textContent: group.label }));
+    for (const entry of group.entries) {
+      const option = el("button", {
+        className: "deliverable-tool-option",
+        type: "button",
+        "data-shared-tool-id": entry.id,
+        "data-launch-type": entry.launchType,
+      });
+      const icon = createSharedToolIcon(entry, 14);
+      const label = el("span", {
+        className: "deliverable-tool-option-label",
+        textContent: entry.menuLabel || entry.label,
+      });
+      option.append(icon, label);
+      option.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setDeliverableToolDropdownState(dropdown, false);
+        const launchContext = buildProjectsTabToolLaunchContext(project, deliverable);
+        launchSharedToolCard(entry.id, launchContext);
+      });
+      menu.appendChild(option);
+    }
+  }
 
   trigger.addEventListener("click", (e) => {
     e.preventDefault();
@@ -25789,6 +27284,612 @@ async function handleDeliverableActionsDrop(context, event) {
   }
 }
 
+let submittalReviews = [];
+const openWhenReady = new Set();
+let reviewPollTimer;
+let reviewRefreshVersion = 0;
+let reviewDialogRefresh;
+
+function buildDeliverableReviewContext(deliverable) {
+  if (!deliverable || typeof deliverable !== "object") return "";
+  const lines = [];
+  const rawNotes = String(deliverable.notes || "").trim();
+  if (rawNotes) lines.push("Deliverable notes:\n" + rawNotes.slice(0, 900));
+  const items = Array.isArray(deliverable.noteItems) ? deliverable.noteItems : [];
+  const seenEmails = new Set();
+  for (const item of items.slice(0, 8)) {
+    const text = String(item?.text || "").trim();
+    if (text && (!rawNotes || !rawNotes.includes(text.slice(0, 40)))) {
+      lines.push("- " + text.slice(0, 260));
+    }
+    const refs = [...(Array.isArray(item?.emailRefs) ? item.emailRefs : []), ...(item?.emailRef ? [item.emailRef] : [])];
+    for (const ref of refs) {
+      const subj = String(ref?.subject || "").trim();
+      const sender = String(ref?.sender || "").trim();
+      const key = `${subj}|${sender}`;
+      if (!subj || seenEmails.has(key)) continue;
+      seenEmails.add(key);
+      const excerpt = String(ref?.excerpt || ref?.preview || "").trim().slice(0, 240);
+      lines.push(`Email: ${subj}${sender ? " (" + sender + ")" : ""}${excerpt ? " — " + excerpt : ""}`);
+    }
+  }
+  const topEmails = [...(Array.isArray(deliverable.emailRefs) ? deliverable.emailRefs : []), ...(deliverable.emailRef ? [deliverable.emailRef] : [])];
+  for (const ref of topEmails) {
+    const subj = String(ref?.subject || "").trim();
+    const sender = String(ref?.sender || "").trim();
+    const key = `${subj}|${sender}`;
+    if (!subj || seenEmails.has(key)) continue;
+    seenEmails.add(key);
+    const excerpt = String(ref?.excerpt || ref?.preview || "").trim().slice(0, 240);
+    lines.push(`Email: ${subj}${sender ? " (" + sender + ")" : ""}${excerpt ? " — " + excerpt : ""}`);
+  }
+  return lines.join("\n").slice(0, 2000).trim();
+}
+
+function reviewKey(project, deliverable) {
+  return JSON.stringify([String(project), String(deliverable)]);
+}
+
+function updateReviewBadge(button) {
+  const latest = submittalReviews.find(r => reviewKey(r.project, r.deliverable) === button.dataset.reviewKey);
+  button.hidden = !latest || latest.status === "running" || latest.status === "cancelled";
+  button.style.display = button.hidden ? "none" : "";
+  button.textContent = button.hidden ? "" : latest.status === "ready" ? "Review ready" : "Review failed";
+}
+
+function formatReviewProgressText(row) {
+  const p = row?.progress;
+  if (!p?.lastAction) return "";
+  const countPart = p.totalFiles ? ` (${p.filesRead?.length || 0}/${p.totalFiles} files · ${p.pagesRead || 0} pages)` : "";
+  return `${p.lastAction}${countPart}`;
+}
+
+function syncReviewActivity(row, launched = false) {
+  const existing = getActivityById(row.id);
+  if (!existing && !launched && row.status !== "running") return;
+  if (existing && isTerminalActivityStatus(existing.status)) return;
+  const file = row.pdf.split(/[\\/]/).pop();
+  const liveProgress = formatReviewProgressText(row);
+  if (!existing) {
+    beginActivity({
+      activityId: row.id, kind: "review", label: (row.reviewType || "Submittal") + " review",
+      projectName: row.project, startedAt: row.started * 1000,
+      message: liveProgress ? `${file} · ${liveProgress}` : `${file} · ${row.agent}`,
+    });
+  } else if (row.status === "running" && liveProgress && typeof updateActivity === "function") {
+    updateActivity(row.id, { message: `${file} · ${liveProgress}` });
+  }
+  if (row.status === "ready") {
+    completeActivity(row.id, { message: `${file} · ${row.count || 0} proposed markup${row.count === 1 ? "" : "s"}` });
+  } else if (row.status === "failed" || row.status === "cancelled") {
+    failActivity(row.id, { message: row.message || `Review ${row.status} for ${file}` });
+  }
+  if (launched) toggleActivityTrayCollapsed(false);
+}
+
+async function refreshSubmittalReviews() {
+  const api = window.pywebview?.api;
+  if (!api?.list_submittal_reviews) return;
+  const version = ++reviewRefreshVersion;
+  clearTimeout(reviewPollTimer);
+  try {
+    const rows = await api.list_submittal_reviews();
+    if (version !== reviewRefreshVersion) return;
+    for (const row of rows) {
+      syncReviewActivity(row);
+      if (row.status !== "running" && openWhenReady.delete(row.id) && row.status === "ready") {
+        api.open_submittal_review(row.id).catch(e => toast("Could not open review. " + e.message, 7000));
+      }
+    }
+    submittalReviews = rows;
+    document.querySelectorAll("[data-review-key]").forEach(updateReviewBadge);
+    reviewDialogRefresh?.();
+  } catch (error) {
+    console.warn("Unable to refresh reviews", error);
+  }
+  clearTimeout(reviewPollTimer);
+  if (submittalReviews.some(r => r.status === "running")) {
+    reviewPollTimer = setTimeout(refreshSubmittalReviews, 3500);
+  }
+}
+
+window.addEventListener("pywebviewready", refreshSubmittalReviews);
+if (window.pywebview?.api) void refreshSubmittalReviews();
+
+function createRfiPicker(api, root, deliverable, source, refresh) {
+  const hint = el("small");
+  const status = el("div", { role: "status" });
+  const folder = el("select", { "aria-label": "RFI folder" });
+  const path = el("div", { className: "rfi-path" });
+  const browse = el("button", { type: "button", textContent: "Browse…" });
+  const confirm = el("input", { type: "checkbox", disabled: true });
+  const questionHint = el("small", { role: "status" });
+  const preview = el("img", { hidden: true, alt: "Question file preview" });
+  const inspect = el("button", { type: "button", textContent: "Preview", disabled: true });
+  const extras = el("details", { className: "rfi-extras" });
+  const files = el("div");
+  extras.append(el("summary", { textContent: "Include additional PDFs or screenshots" }), files);
+  const panel = el("div", { className: "rfi-picker" }, [
+    el("strong", { textContent: "RFI folder" }), hint, status,
+    el("div", { className: "review-row" }, [folder, browse]), path,
+    el("label", {}, [confirm, "I confirm this is the correct RFI folder"]),
+    el("small", { textContent: "Confirming lets Gemini compare up to 12 first-page, email, Word, or image previews. Pick a file manually first to skip this step." }),
+    el("strong", { textContent: "RFI question · PDF, Word, email, or screenshot" }),
+    el("div", { className: "review-row" }, [source, inspect]), questionHint, preview, extras,
+    el("small", { textContent: "Word docs, emails, screenshots, and selected files are combined into a private PDF, question first." }),
+  ]);
+  const attachments = (deliverable.attachments || []).map(a => convertPath(a.target)).filter(Boolean);
+  let version = 0;
+  let questionVersion = 0;
+  inspect.onclick = async () => {
+    if (!preview.hidden) {
+      preview.hidden = true;
+      inspect.textContent = "Preview";
+      return;
+    }
+    const file = source.value;
+    try {
+      const data = await api.preview_rfi_file(folder.value, file);
+      if (source.value !== file) return;
+      preview.src = "data:image/jpeg;base64," + data;
+      preview.hidden = false;
+      inspect.textContent = "Hide preview";
+    } catch (e) { questionHint.textContent = "Preview unavailable. Check the original file."; }
+  };
+  function updateFiles() {
+    preview.hidden = true;
+    inspect.disabled = !source.value;
+    inspect.textContent = "Preview";
+    for (const input of files.querySelectorAll("input")) {
+      input.parentElement.hidden = input.value === source.value;
+      if (input.parentElement.hidden) input.checked = false;
+    }
+    refresh();
+  }
+  async function selectFolder(value, suggestion = "", autoConfirm = false) {
+    const current = ++version;
+    ++questionVersion;
+    questionHint.textContent = status.textContent = "";
+    hint.textContent = suggestion;
+    if (value && ![...folder.options].some(o => o.value === value)) folder.add(new Option(value, value));
+    folder.value = value;
+    path.textContent = value;
+    confirm.checked = false;
+    confirm.disabled = source.disabled = true;
+    source.replaceChildren(new Option("Choose a question file…", ""));
+    extras.hidden = true;
+    files.replaceChildren();
+    updateFiles();
+    if (!value) return;
+    status.textContent = "Looking for PDFs, Word docs, emails, and screenshots…";
+    try {
+      const found = await api.list_rfi_files(value);
+      if (current !== version) return;
+      for (const file of found) {
+        const name = file.split(/[\\/]/).pop();
+        source.add(new Option(name, file));
+        files.append(el("label", {}, [el("input", { type: "checkbox", value: file }), name]));
+      }
+      status.textContent = found.length ? "" : "No supported files here. Browse to the folder containing the question.";
+      confirm.disabled = source.disabled = !found.length;
+      extras.hidden = found.length < 2;
+      if (found.length === 1) source.value = found[0];
+      if (autoConfirm && found.length) confirm.checked = true;
+      updateFiles();
+    } catch (e) {
+      if (current === version) status.textContent = e.message;
+    }
+  }
+  folder.onchange = () => selectFolder(folder.value);
+  source.onchange = () => {
+    ++questionVersion;
+    questionHint.textContent = "";
+    updateFiles();
+  };
+  confirm.onchange = async () => {
+    const current = ++questionVersion;
+    refresh();
+    if (!confirm.checked || source.value) {
+      if (!confirm.checked) questionHint.textContent = "";
+      return;
+    }
+    const candidates = [...source.options].map(o => o.value).filter(Boolean);
+    questionHint.textContent = "Checking previews for the RFI question…";
+    try {
+      const result = await api.suggest_rfi_question(
+        { folder: folder.value, confirmed: true }, deliverable.name, candidates);
+      if (current !== questionVersion) return;
+      questionHint.textContent = result.message;
+      if (candidates.includes(result.selected)) source.value = result.selected;
+      updateFiles();
+    } catch (e) {
+      if (current === questionVersion) questionHint.textContent = "Choose the question file manually.";
+    }
+  };
+  browse.onclick = async () => {
+    try {
+      const result = await api.select_folder(folder.value || root);
+      if (result.path) await selectFolder(result.path, "", true);
+      else if (result.status === "error") status.textContent = result.message;
+    } catch (e) { status.textContent = e.message; }
+  };
+  async function discover() {
+    const current = ++version;
+    folder.add(new Option("Choose a folder…", ""));
+    source.disabled = extras.hidden = true;
+    status.textContent = "Finding the RFI folder with gemini-decision-2…";
+    try {
+      const result = await api.suggest_rfi_folder(root, deliverable.name, attachments);
+      if (current !== version) return;
+      for (const value of result.folders) folder.add(new Option(value, value));
+      status.textContent = "";
+      await selectFolder(result.selected, result.message);
+    } catch (e) {
+      if (current === version) status.textContent = "Folder search failed. Browse to the RFI folder.";
+    }
+  }
+  return {
+    panel, discover,
+    ready: () => Boolean(folder.value && source.value && confirm.checked && !confirm.disabled),
+    selection: () => ({ folder: folder.value, confirmed: confirm.checked,
+      additional: [...files.querySelectorAll("input:checked")].map(input => input.value) }),
+  };
+}
+
+function createReviewReferences(api, root, type, getInput, refresh) {
+  const entries = new Map();
+  const list = el("div", { className: "reference-list" });
+  const moreWrap = el("details", { className: "review-candidates-more", hidden: true });
+  const moreSummary = el("summary", { textContent: "Browse other project files" });
+  const moreFilter = el("input", {
+    type: "search",
+    className: "review-candidate-filter",
+    placeholder: "Filter project files…",
+    "aria-label": "Filter project files",
+  });
+  const moreList = el("div", { className: "reference-list" });
+  moreWrap.append(moreSummary, moreFilter, moreList);
+  const summary = el("strong");
+  const status = el("div", { role: "status" });
+  const find = el("button", { type: "button", textContent: "Find references", onclick: discover });
+  const add = el("button", { type: "button", textContent: "Add files...", onclick: browse });
+  const panel = el("section", { "aria-label": "Supporting references" }, [
+    summary, el("div", { className: "review-row" }, [find, add]), status, list, moreWrap
+  ]);
+  let busy = false;
+  let sourceKey;
+  let version = 0;
+  const key = path => path.replaceAll("/", "\\").toLowerCase();
+  const selected = () => [...entries.values()].filter(row => row.check.checked)
+    .map(row => ({ kind: row.kind, path: row.path }));
+  function count() {
+    const n = selected().length;
+    summary.textContent = n ? "Supporting references · " + n + " selected" : "No references selected · review source only";
+  }
+  function insert(file, checked = true, container = list) {
+    const id = key(file.path);
+    const input = getInput();
+    if ([input.pdf, ...(input.selection?.additional || [])].some(path => key(path) === id)) return;
+    if (entries.has(id)) return;
+    const labelText = file.kind + " · " + file.label + (file.issueDate ? " (" + file.issueDate + ")" : "");
+    const check = el("input", { type: "checkbox", checked, onchange: count,
+      "aria-label": "Include " + file.label });
+    const open = el("button", { type: "button", textContent: labelText, title: file.path,
+      onclick: () => openActivityHistoryPath(file.path, "Could not open reference.") });
+    const node = el("div", { className: "review-auto-open", "data-search": labelText.toLowerCase() }, [check, open]);
+    container.append(node);
+    entries.set(id, { ...file, check, node });
+    count();
+  }
+  moreFilter.oninput = () => {
+    const q = moreFilter.value.trim().toLowerCase();
+    for (const row of moreList.children) {
+      row.hidden = Boolean(q && !(row.dataset.search || "").includes(q));
+    }
+  };
+  function clearSuggestions() {
+    for (const [id, row] of entries) {
+      if (row.kind === "Manual") continue;
+      row.node.remove();
+      entries.delete(id);
+    }
+    moreWrap.hidden = true;
+    moreFilter.value = "";
+    count();
+  }
+  function loadExplicit(refs) {
+    for (const [id, row] of entries) {
+      row.node.remove();
+      entries.delete(id);
+    }
+    moreWrap.hidden = true;
+    for (const ref of refs || []) {
+      if (!ref?.path) continue;
+      insert({ kind: ref.kind || "Manual", label: ref.path.split(/[\\/]/).pop(), path: ref.path }, true, list);
+    }
+    count();
+  }
+  function sync() {
+    const input = getInput();
+    const next = JSON.stringify([input.pdf, input.selection]);
+    if (next !== sourceKey) {
+      sourceKey = next;
+      version++;
+      clearSuggestions();
+      for (const path of [input.pdf, ...(input.selection?.additional || [])]) {
+        entries.get(key(path))?.node.remove();
+        entries.delete(key(path));
+      }
+      status.textContent = "";
+      count();
+    }
+    find.disabled = busy || !input.ready;
+    add.disabled = busy;
+  }
+  async function discover() {
+    const input = getInput();
+    if (!input.ready || busy) return;
+    const ticket = ++version;
+    busy = true;
+    refresh();
+    status.textContent = "Selecting project references...";
+    try {
+      const result = await api.suggest_review_references(input.pdf, root, input.focus, type, input.selection);
+      if (ticket !== version) return;
+      clearSuggestions();
+      (result.files || []).forEach(f => insert(f, true, list));
+      const extra = (result.candidates || []).filter(c => !c.selected && !entries.has(key(c.path)));
+      if (extra.length) {
+        moreSummary.textContent = `Browse other project files (${extra.length})`;
+        extra.forEach(f => insert(f, false, moreList));
+        moreWrap.hidden = false;
+      }
+      status.textContent = result.message;
+    } catch (e) { if (ticket === version) status.textContent = e.message; }
+    finally { busy = false; refresh(); }
+  }
+  async function browse() {
+    busy = true;
+    refresh();
+    try {
+      for (const path of await api.pick_review_references(root)) {
+        insert({ kind: "Manual", label: path.split(/[\\/]/).pop(), path }, true, list);
+      }
+    } catch (e) { status.textContent = e.message; }
+    finally { busy = false; refresh(); }
+  }
+  return { panel, sync, selected, loadExplicit, busy: () => busy, scopeChanged() {
+    version++;
+    status.textContent = "Instructions changed. Review your selection or find references again.";
+  } };
+}
+
+function showSubmittalReviews(project, deliverable, type = "Submittal") {
+  const api = window.pywebview?.api;
+  if (!api?.start_submittal_review) return toast("Restart the updated desktop app to request reviews.");
+  const root = convertPath(getProjectActionFolderPath(project));
+  const title = type + " review";
+  const dialog = el("dialog", { className: "submittal-review", "aria-label": title });
+  const history = el("div", { "aria-live": "polite" });
+  const error = el("div", { role: "alert" });
+  const close = el("button", { type: "button", textContent: "Close", onclick: () => dialog.close() });
+  const pdf = el("select", { "aria-label": type === "RFI" ? "RFI question file" : "Submittal PDF" });
+  const rfi = type === "RFI" ? createRfiPicker(api, root, deliverable, pdf, renderHistory) : null;
+  const addPdf = (path, label = "", selectIt = true) => {
+    if (!path) return;
+    if (![...pdf.options].some(opt => opt.value === path)) {
+      pdf.add(new Option(label || path, path));
+    }
+    if (selectIt) {
+      pdf.value = path;
+      pdf.title = path;
+    }
+  };
+  const attachments = (deliverable.attachments || []).map(a => convertPath(a.target)).filter(Boolean);
+  const submittalHint = !rfi ? el("small", { className: "review-submittal-hint" }) : null;
+  if (!rfi) {
+    for (const attachment of deliverable.attachments || []) {
+      if (/\.pdf$/i.test(attachment.target)) addPdf(convertPath(attachment.target));
+    }
+    if (pdf.length !== 1) pdf.add(new Option("Select the original PDF…", "", true, true), 0);
+    pdf.onchange = () => { pdf.title = pdf.value; };
+  }
+  const browse = el("button", { type: "button", textContent: "Browse…", onclick: async () => {
+    try { addPdf(await api.pick_submittal_pdf(root)); renderHistory(); }
+    catch (e) { error.textContent = e.message; }
+  } });
+  const preset = !rfi ? el("select", { "aria-label": "Submittal review preset" }) : null;
+  if (preset) {
+    for (const [value, label] of [
+      ["", "Preset: Auto / General Electrical"],
+      ["lighting_fixtures", "Preset: Lighting Fixtures (T24 / UL / Ordering Tables)"],
+      ["lighting_controls", "Preset: Lighting Controls (DLM / UL 924 / Seq. of Ops)"],
+      ["gear_distribution", "Preset: Switchgear & Distribution (SLD / SCCR / Panels)"],
+      ["tesla", "Preset: Tesla Standard (National / AWC / nLight / Vive)"],
+    ]) {
+      preset.add(new Option(label, value));
+    }
+  }
+  const focus = el("textarea", { rows: 3, placeholder: type === "RFI" ?
+    "Optional context, relevant sheet numbers or response instructions" : "Optional review instructions", "aria-label": "Review instructions" });
+  const deliverableCtx = buildDeliverableReviewContext(deliverable);
+  const insertNotesBtn = deliverableCtx ? el("button", {
+    type: "button",
+    textContent: "Insert deliverable notes/emails",
+    onclick: () => {
+      const cur = focus.value.trim();
+      if (!cur.includes(deliverableCtx.slice(0, 40))) {
+        focus.value = (cur ? cur + "\n\n" : "") + deliverableCtx;
+        references.scopeChanged();
+      }
+    },
+  }) : null;
+  const autoOpen = el("input", { type: "checkbox", checked: true });
+  const agent = el("select", { "aria-label": "AI provider" });
+  for (const [value, label] of Object.entries({ codex: "ChatGPT via Codex", claude: "Claude Code", antigravity: "Gemini via Antigravity" })) {
+    agent.add(new Option(label, value));
+  }
+  agent.value = window.aciesAiAssistant?._state?.chosenAgentKind || "codex";
+  if (!agent.value) agent.value = "codex";
+  const start = el("button", { type: "button", className: "review-start", textContent: "Request review" });
+  let sending = false;
+  const reviewInput = () => ({
+    pdf: pdf.value, selection: rfi?.selection() || null, ready: !!pdf.value && (!rfi || rfi.ready()),
+    focus: [`Review the ${type} for ${project.id} ${project.name} / ${deliverable.name}.`, focus.value.trim()].join("\n")
+  });
+  const references = createReviewReferences(api, root, type, reviewInput, renderHistory);
+  focus.oninput = references.scopeChanged;
+  (rfi?.panel || pdf).addEventListener("change", renderHistory);
+  function renderHistory() {
+    references.sync();
+    const rows = submittalReviews.filter(r => r.project === String(project.id) && r.deliverable === String(deliverable.id));
+    const runningRow = rows.find(r => r.status === "running");
+    const running = Boolean(runningRow);
+    start.disabled = sending || running || references.busy() || Boolean(rfi && !rfi.ready());
+    start.textContent = sending ? "Starting review..." : running ? "See Activity" : "Request review";
+    history.replaceChildren();
+    if (runningRow) {
+      const liveText = formatReviewProgressText(runningRow) || "Review running via MCP…";
+      const runningCard = el("section", { className: "review-running-card" }, [
+        el("strong", { textContent: `Running · ${(runningRow.reviewType || "Submittal")} · ${runningRow.pdf.split(/[\\/]/).pop()}` }),
+        el("p", { textContent: `${runningRow.agent} · ${liveText}` }),
+      ]);
+      if (api.cancel_submittal_review) {
+        runningCard.append(el("button", {
+          type: "button",
+          textContent: "Cancel review",
+          onclick: async () => {
+            try {
+              await api.cancel_submittal_review(runningRow.id);
+              void refreshSubmittalReviews();
+            } catch (e) { error.textContent = e.message; }
+          },
+        }));
+      }
+      history.append(runningCard);
+    }
+    for (const row of rows) {
+      if (row.status === "running") continue;
+      const entry = el("section", { title: row.pdf }, [
+        el("strong", { textContent: (row.reviewType || "Submittal") + " · " + row.pdf.split(/[\\/]/).pop() }),
+        el("div", { textContent: `${new Date(row.started * 1000).toLocaleString()} · ${row.agent}` }),
+      ]);
+      const actions = el("div", { className: "review-row" });
+      if (row.status === "ready") {
+        entry.append(el("p", { textContent: row.summary || (row.count ? "Review ready" : "Text response only. No proposed markups.") }));
+        if (row.missing?.length) entry.append(el("p", { textContent: "Missing references: " + row.missing.join(", ") }));
+        if (row.selectionMessage) entry.append(el("p", { textContent: row.selectionMessage }));
+        if (row.existingReferences?.length) {
+          const refDetails = el("details", {}, [
+            el("summary", { textContent: (row.selectionMessage ? "Project references" : "Existing condition references") + ` supplied (${row.existingReferences.length})` }),
+          ]);
+          for (const file of row.existingReferences) {
+            refDetails.append(el("div", { textContent: file.split(/[\\/]/).pop() }));
+          }
+          entry.append(refDetails);
+        }
+        for (const warning of row.referenceWarnings || []) {
+          entry.append(el("p", { textContent: warning }));
+        }
+        actions.append(el("button", { type: "button", textContent: `Open review · ${row.count} proposed markup${row.count === 1 ? "" : "s"}`, onclick: async () => {
+          try { await api.open_submittal_review(row.id); }
+          catch (e) { error.textContent = e.message; }
+        } }));
+      } else {
+        entry.append(el("p", { textContent: row.message || "Review failed." }));
+      }
+      if (!rfi && row.pdf) {
+        actions.append(el("button", {
+          type: "button",
+          textContent: "Re-run with tweaks",
+          onclick: () => {
+            addPdf(row.pdf, "", true);
+            if (preset && row.preset !== undefined) preset.value = row.preset || "";
+            if (row.agent) agent.value = row.agent;
+            const prefix = `Review the ${type} for ${project.id} ${project.name} / ${deliverable.name}.`;
+            const rawFocus = String(row.focus || "");
+            focus.value = rawFocus.startsWith(prefix) ? rawFocus.slice(prefix.length).trim() : rawFocus;
+            renderHistory();
+            if (Array.isArray(row.references) && row.references.length) {
+              references.loadExplicit(row.references);
+            }
+          },
+        }));
+      }
+      if (actions.childElementCount) entry.append(actions);
+      history.append(entry);
+    }
+  }
+  start.onclick = async () => {
+    if (rfi && !rfi.ready()) return;
+    if (!pdf.value) { error.textContent = "Choose the original PDF first."; return; }
+    error.textContent = "";
+    sending = start.disabled = true;
+    renderHistory();
+    try {
+      const input = reviewInput();
+      const args = [String(project.id), String(deliverable.id), input.pdf, root,
+        input.focus, agent.value, type, input.selection, references.selected()];
+      if (preset && preset.value) args.push(preset.value);
+      const row = await api.start_submittal_review(...args);
+      if (autoOpen.checked) openWhenReady.add(row.id);
+      submittalReviews.unshift(row);
+      syncReviewActivity(row, true);
+      dialog.close();
+      void refreshSubmittalReviews();
+    } catch (e) { error.textContent = e.message; }
+    finally { sending = false; renderHistory(); }
+  };
+  const bodyChildren = [
+    el("h2", { textContent: title }),
+    el("strong", { textContent: `${project.id} · ${project.name} / ${deliverable.name}` }),
+    el("p", { textContent: (type === "RFI" ? "Draft a response to each question" : "Check the package and propose markups") +
+      ". Find references sends notes, source previews, excerpts and filenames to Gemini. Open files to inspect them and uncheck any to exclude. All three providers read selected files through MCP (index, search, page, and zoom crop). Keep Project Management open until the review finishes." }),
+  ];
+  if (rfi) {
+    bodyChildren.push(rfi.panel);
+  } else {
+    bodyChildren.push(el("div", { className: "review-row" }, [pdf, browse]));
+    if (submittalHint) bodyChildren.push(submittalHint);
+    if (preset) bodyChildren.push(el("div", { className: "review-row" }, [preset]));
+  }
+  bodyChildren.push(focus);
+  if (insertNotesBtn) bodyChildren.push(el("div", { className: "review-row" }, [insertNotesBtn]));
+  bodyChildren.push(
+    references.panel,
+    el("label", { className: "review-auto-open" }, [autoOpen, "Open in ACIES PDF Editor when ready"]),
+    error,
+    el("div", { className: "review-row" }, [agent, close, start]),
+    history
+  );
+  dialog.append(...bodyChildren);
+  reviewDialogRefresh = renderHistory;
+  dialog.onclose = () => {
+    if (reviewDialogRefresh === renderHistory) reviewDialogRefresh = null;
+    dialog.remove();
+  };
+  document.body.append(dialog);
+  renderHistory();
+  dialog.showModal();
+  void rfi?.discover();
+  if (!rfi && root && api.suggest_submittal_files) {
+    void api.suggest_submittal_files(root, deliverable.name || "", attachments).then(found => {
+      if (!dialog.open || !found?.files?.length) return;
+      for (const item of found.files) {
+        const tag = item.issueDate ? `${item.source} · ${item.label} (${item.issueDate})` : `${item.source} · ${item.label}`;
+        addPdf(item.path, tag, false);
+      }
+      if (!pdf.value && found.selected) {
+        pdf.value = found.selected;
+        pdf.title = found.selected;
+      }
+      if (submittalHint) submittalHint.textContent = found.message || "";
+      renderHistory();
+    }).catch(() => {});
+  }
+  void refreshSubmittalReviews();
+}
+
 function createDeliverableActionsDropdown(deliverable, project, card) {
   ensureDeliverableActionsGlobalHandlers();
 
@@ -25817,6 +27918,26 @@ function createDeliverableActionsDropdown(deliverable, project, card) {
     },
   });
   menu.appendChild(pinItem);
+
+  if (project?.id && deliverable.id) {
+    const openReview = type => {
+      setDeliverableActionsDropdownState(dropdown, false);
+      showSubmittalReviews(project, deliverable, type);
+    };
+    const badge = el("button", {
+      className: "submittal-review-badge", type: "button",
+      "data-review-key": reviewKey(project.id, deliverable.id),
+      onclick: event => {
+        event.stopPropagation();
+        openReview(submittalReviews.find(r => reviewKey(r.project, r.deliverable) === badge.dataset.reviewKey)?.reviewType);
+      },
+    });
+    updateReviewBadge(badge);
+    dropdown.append(badge);
+    for (const type of ["Submittal", "RFI"]) {
+      menu.append(buildDeliverableActionsItem({ label: type, onClick: () => openReview(type) }));
+    }
+  }
 
   const projectIndex = Array.isArray(db) ? db.indexOf(project) : -1;
   if (project && projectIndex >= 0) {
@@ -28688,9 +30809,38 @@ function buildCardProjectMeta(project, projectIndex, deliverable) {
   return meta.childNodes.length ? meta : null;
 }
 
+function setupBoardColumnToggle(column, header, cards, col) {
+  const label = getProjectCardColumnLabel(col);
+  const toggle = el("button", { type: "button", className: "board-collapse" });
+  toggle.appendChild(createIcon("M15 5l-7 7 7 7"));
+  header.appendChild(toggle);
+  const collapsedKeys = () => new Set(Array.isArray(userSettings.collapsedBoardColumns)
+    ? userSettings.collapsedBoardColumns : []);
+  function apply(collapsed) {
+    column.classList.toggle("is-collapsed", collapsed);
+    cards.hidden = collapsed;
+    toggle.title = (collapsed ? "Expand " : "Collapse ") + label;
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+  }
+  apply(collapsedKeys().has(col.key));
+  toggle.addEventListener("click", () => {
+    const keys = collapsedKeys();
+    if (keys.has(col.key)) keys.delete(col.key);
+    else keys.add(col.key);
+    userSettings.collapsedBoardColumns = [...keys];
+    apply(keys.has(col.key));
+    debouncedSaveUserSettings();
+  });
+}
+
 function renderCardView(items = db, projectListContextMap = null) {
   const host = document.getElementById("projectsCardView");
   if (!host) return;
+  const density = document.getElementById("boardDensity");
+  density.value = ["compact", "minimal"].includes(userSettings.boardDensity)
+    ? userSettings.boardDensity : "comfortable";
+  host.dataset.density = density.value;
   const prevScrollLeft = host.scrollLeft || 0;
   const prevColumnScrollTops = new Map();
   host.querySelectorAll(".kanban-column").forEach((column) => {
@@ -28789,7 +30939,7 @@ function renderCardView(items = db, projectListContextMap = null) {
     return;
   }
 
-  const boardFragment = document.createDocumentFragment();
+  const lanes = el("div", { className: "board-lanes" });
   const scrollRestores = [];
 
   for (const col of renderColumns) {
@@ -28829,7 +30979,7 @@ function renderCardView(items = db, projectListContextMap = null) {
     } else {
       const cardsFragment = document.createDocumentFragment();
       for (const { project, deliverable } of bucketRows) {
-        const card = renderDeliverablePlateCard(deliverable, project);
+        const card = renderDeliverablePlateCard(deliverable, project, col.key);
         card.draggable = true;
         const projectMeta = card.classList.contains("plate-card")
           ? null
@@ -28845,14 +30995,15 @@ function renderCardView(items = db, projectListContextMap = null) {
       }
       cardsHost.appendChild(cardsFragment);
     }
+    setupBoardColumnToggle(column, header, cardsHost, col);
     column.appendChild(cardsHost);
-    boardFragment.appendChild(column);
+    lanes.appendChild(column);
     if (prevColumnScrollTops.has(col.key)) {
       scrollRestores.push([cardsHost, prevColumnScrollTops.get(col.key)]);
     }
   }
 
-  host.appendChild(boardFragment);
+  host.appendChild(lanes);
   for (const [cardsHost, scrollTop] of scrollRestores) {
     cardsHost.scrollTop = scrollTop;
   }
@@ -29821,7 +31972,7 @@ async function confirmDiscardEditDlgChanges({ dirty = isEditDlgDirty() } = {}) {
   });
 }
 
-function openEdit(i) {
+function openEdit(i, deliverableId = "") {
   editIndex = i;
   beginModalEmailSession();
   const p = db[i];
@@ -29835,6 +31986,15 @@ function openEdit(i) {
   captureEditDlgSnapshot();
   dlg.showModal();
   setTimeout(() => {
+    if (deliverableId && dlg.open) {
+      const card = dlg.querySelector(`.deliverable-card[data-deliverable-id="${CSS.escape(deliverableId)}"]`);
+      if (card) {
+        toggleModalDeliverableCard(card, true);
+        card.querySelector(".d-name")?.focus({ preventScroll: true });
+        card.scrollIntoView({ block: "nearest" });
+        return;
+      }
+    }
     const target = val("f_id") ? document.getElementById("f_name") : document.getElementById("f_id");
     target?.focus();
   }, 0);
@@ -39041,7 +41201,8 @@ function updateProjectTutorialSelection() {
 }
 
 function showMainApp() {
-  document.querySelector("main").style.display = "block";
+  // Restore the active view's layout, including the board's scroll container.
+  document.querySelector("main").style.removeProperty("display");
   document.querySelector(".app-header").style.display = "flex";
   refreshActiveDisciplineDependentUi();
   const activeTab = document.body.dataset.activeTab || "projects";
@@ -40560,8 +42721,9 @@ function initTabbedInterfaces() {
     document.querySelector(".main-tab-btn.active")?.dataset.tab || "projects";
 
   mainTabContainer.addEventListener("click", async (e) => {
-    if (!e.target.matches(".main-tab-btn")) return;
-    const tab = e.target.dataset.tab;
+    const button = e.target.closest(".main-tab-btn");
+    if (!button) return;
+    const tab = button.dataset.tab;
     if (document.body.dataset.pageOpen === "1") await closePageView();
     document.body.dataset.activeTab = tab;
 
@@ -40846,7 +43008,7 @@ function getCommandHotkeyOptions() {
     ...getDeliverableToolMenuEntries().map((entry) => ({
       value: `tool:${entry.id}`,
       label: entry.menuLabel || entry.label,
-      scope: entry.id === "toolOpenCadFiles" ? "project" : undefined,
+      scope: entry.scope,
       run: (target) => launchSharedToolCard(entry.id, buildProjectsTabToolLaunchContext(target.project, target.deliverable)),
     })),
     ...getUserWorkflows().map((workflow) => ({
@@ -41171,6 +43333,32 @@ function buildStepParamControl(stepIndex, spec, paramsObj) {
       );
     });
     wrap.appendChild(input);
+  } else if (spec.type === "select") {
+    wrap.appendChild(label);
+    const select = document.createElement("select");
+    const options = Array.isArray(spec.options) ? spec.options : [];
+    const current = paramsObj[spec.key] == null ? String(spec.default ?? "") : String(paramsObj[spec.key]);
+    let hasCurrent = false;
+    options.forEach((opt) => {
+      const optionEl = document.createElement("option");
+      const val = typeof opt === "object" && opt !== null ? String(opt.value ?? "") : String(opt ?? "");
+      const text = typeof opt === "object" && opt !== null ? String(opt.label ?? val) : val;
+      optionEl.value = val;
+      optionEl.textContent = text;
+      if (val === current) hasCurrent = true;
+      select.appendChild(optionEl);
+    });
+    if (current && !hasCurrent) {
+      const customOpt = document.createElement("option");
+      customOpt.value = current;
+      customOpt.textContent = current;
+      select.appendChild(customOpt);
+    }
+    select.value = current;
+    select.addEventListener("change", () => {
+      updateWorkflowStepParam(stepIndex, spec.key, select.value);
+    });
+    wrap.appendChild(select);
   } else if (spec.type === "patternList") {
     wrap.appendChild(label);
     const input = document.createElement("input");
@@ -42331,6 +44519,11 @@ function initEventListeners() {
     }
   });
   document.getElementById("statsBtn").onclick = () => showStatsModal();
+  document.getElementById("boardDensity")?.addEventListener("change", (event) => {
+    userSettings.boardDensity = event.target.value;
+    document.getElementById("projectsCardView").dataset.density = event.target.value;
+    debouncedSaveUserSettings();
+  });
   document.getElementById("projectsAttentionBtn")?.addEventListener("click", toggleProjectAttentionView);
   document.getElementById("projectsClearFilters")?.addEventListener("click", clearProjectsFilters);
   document.getElementById("projectsClearSearch")?.addEventListener("click", () => {
@@ -42673,12 +44866,21 @@ function initEventListeners() {
         const excelChoice = await askPublishExcelRefresh(launchContext, { requireSelection: partialPrint });
         if (!excelChoice) return;
         publishParams = { refreshExcelOleLinks: excelChoice.refresh };
+        if (excelChoice.paperSize !== undefined) {
+          publishParams.paperSize = excelChoice.paperSize;
+        }
         if (excelChoice.files.length) {
           launchContext = {
             ...launchContext,
             cadFilePaths: excelChoice.files,
             workflowPreselectedDwgFiles: true,
             publishPrintList: !partialPrint && excelChoice.fromDisciplineFolder,
+          };
+        }
+        if (excelChoice.paperSize || userSettings.publishDwgOptions?.paperSize) {
+          launchContext = {
+            ...launchContext,
+            publishPaperSize: excelChoice.paperSize,
           };
         }
       }
@@ -42725,7 +44927,7 @@ function initEventListeners() {
         toast(error?.message || "Could not select DWG files.");
         return;
       }
-      console.debug("CAD launch context (XREFs & Layers):", launchContext);
+      console.debug("CAD launch context (Modify XREFs & Layers):", launchContext);
       const activityId = beginActivity({
         toolId: "toolManageLayers",
         message: "Initializing...",
@@ -42743,14 +44945,14 @@ function initEventListeners() {
           : await window.pywebview.api.run_manage_xrefs_and_layers_script(null, activityId);
         if (result?.status === "error") {
           failActivity(activityId, {
-            message: result.message || "Failed to start XREFs & Layers.",
+            message: result.message || "Failed to start Modify XREFs & Layers.",
           });
         } else if (result?.status === "cancelled") {
           acceptActivity(activityId);
         }
       } catch (error) {
         failActivity(activityId, {
-          message: error?.message || "Failed to start XREFs & Layers.",
+          message: error?.message || "Failed to start Modify XREFs & Layers.",
         });
       }
     });
@@ -42837,7 +45039,7 @@ function initEventListeners() {
           );
           if (preview?.status === "error") {
             failActivity(activityId, {
-              message: preview.message || "Could not analyze drawings for New Backgrounds.",
+              message: preview.message || "Could not analyze drawings for Prepare New Backgrounds.",
             });
             return;
           }
@@ -42884,7 +45086,7 @@ function initEventListeners() {
           }
           if (selection?.status === "error") {
             failActivity(activityId, {
-              message: selection.message || "Could not select drawings for New Backgrounds.",
+              message: selection.message || "Could not select drawings for Prepare New Backgrounds.",
             });
             return;
           }
@@ -42894,7 +45096,7 @@ function initEventListeners() {
         }
       } catch (error) {
         failActivity(activityId, {
-          message: error?.message || "Could not prepare plan for New Backgrounds.",
+          message: error?.message || "Could not prepare plan for Prepare New Backgrounds.",
         });
         return;
       } finally {
@@ -42921,12 +45123,12 @@ function initEventListeners() {
             );
         if (result?.status === "error") {
           failActivity(activityId, {
-            message: result.message || "Failed to start New Backgrounds.",
+            message: result.message || "Failed to start Prepare New Backgrounds.",
           });
         }
       } catch (error) {
         failActivity(activityId, {
-          message: error?.message || "Failed to start New Backgrounds.",
+          message: error?.message || "Failed to start Prepare New Backgrounds.",
         });
       }
     });
@@ -42946,9 +45148,13 @@ function initEventListeners() {
     if (status) status.textContent = "Inspecting project drawings…";
     try {
       activityId = beginActivity({ toolId: "toolCleanDrawings", message: "Inspecting project drawings…", progress: 2,
-        canCancel: false, rerunLaunchContext: launchContext,
+        canCancel: true, rerunLaunchContext: launchContext,
         rerunDefaultPath: getLaunchContextProjectRoot(launchContext) });
       const preview = await window.pywebview.api.preview_clean_drawings(launchContext, activityId);
+      if (preview.status === "cancelled") {
+        completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: preview.message || "Clean Drawings cancelled." });
+        return;
+      }
       if (preview.status !== "success") throw new Error(preview.message);
       if (!preview.titleblocks.length || !preview.drawings.length) {
         throw new Error("No titleblock candidates in XREF/Xrefs or drawings in Electrical were found.");
@@ -42968,10 +45174,19 @@ function initEventListeners() {
       }
       updateActivity(activityId, { message: "Inspecting selected drawings…", progress: 22 });
       const result = await window.pywebview.api.run_clean_drawings(selection, launchContext, activityId);
+      if (result.status === "cancelled") {
+        completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: result.message || "Clean Drawings cancelled." });
+        return;
+      }
       if (result.status !== "success") throw new Error(result.message);
       const warning = [result.comparisonWarning, result.mediaWarning, result.cleanupWarning].filter(Boolean).join(" ");
+      const defaultSuccessMessage = result.reviewMode === "none"
+        ? `Cleaned ${result.count} drawing(s), removed titleblock stamps/signatures, and verified reopened entity counts (visual PDF comparison skipped).`
+        : result.reviewMode === "fast"
+          ? `Cleaned ${result.count} drawing(s), removed titleblock stamps/signatures, and compared Reference vs. Cleaned PDFs. No differences above the comparison tolerance.`
+          : `Cleaned ${result.count} drawing(s), removed titleblock stamps/signatures, and compared plotted PDFs. No differences above the comparison tolerance.`;
       completeActivity(activityId, { status: warning ? ACTIVITY_STATUS.WARNING : ACTIVITY_STATUS.SUCCESS,
-        message: warning || `Cleaned ${result.count} drawing(s), removed titleblock stamps/signatures, and compared plotted PDFs. No differences above the comparison tolerance.`,
+        message: warning || defaultSuccessMessage,
         openFolderPath: result.output, openFolderLabel: "Open Cleaned CAD" });
     } catch (error) {
       if (activityId) failActivity(activityId, { message: error.message });
@@ -43017,7 +45232,7 @@ function initEventListeners() {
     "Plan Check Comments"
   );
   const backupDrawingsBtn = document.getElementById("toolBackupDrawings");
-  // Tool cards are ordered by job stage (Prepare, Issue) in index.html. Archive leads Prepare
+  // Tool cards are ordered by job stage (Prepare, Issue) in index.html. Save Backup leads Prepare
   // (a backup before a deliverable's changes); Freeze / Thaw leads Issue (stamps and deltas).
   if (backupDrawingsBtn) {
     const handler = async () => {
@@ -44043,6 +46258,124 @@ function initEventListeners() {
     userSettings.defaultPmInitials = e.target.value.toUpperCase();
     debouncedSaveUserSettings();
   };
+
+  const settingsTsExportDir = document.getElementById("settings_timesheetExportDir");
+  if (settingsTsExportDir) {
+    settingsTsExportDir.oninput = (e) => {
+      const value = e.target.value.trim();
+      userSettings.timesheetExportDir = value;
+      userSettings.timesheetExportPathsConfigured = Boolean(value);
+      syncTimesheetExportSettingsInputs();
+      debouncedSaveUserSettings();
+    };
+  }
+  const settingsBrowseTsExportDir = document.getElementById("settings_browseTimesheetExportDir");
+  if (settingsBrowseTsExportDir) {
+    settingsBrowseTsExportDir.onclick = async () => {
+      try {
+        const res = await window.pywebview.api.select_folder(
+          userSettings.timesheetExportDir || null
+        );
+        if (res?.status === "success" && res.path) {
+          userSettings.timesheetExportDir = res.path;
+          userSettings.timesheetExportPathsConfigured = true;
+          syncTimesheetExportSettingsInputs();
+          await persistUserSettingsLocally({ silent: true });
+          toast("Timesheet export folder saved.");
+        }
+      } catch (e) {
+        toast("Could not select timesheet folder: " + e.message);
+      }
+    };
+  }
+  const settingsOpenTsExportDir = document.getElementById("settings_openTimesheetExportDir");
+  if (settingsOpenTsExportDir) {
+    settingsOpenTsExportDir.onclick = async () => {
+      const target = String(userSettings.timesheetExportDir || "").trim();
+      if (!target) {
+        toast("No timesheet export folder configured yet.");
+        return;
+      }
+      try {
+        const res = await window.pywebview.api.open_path(target);
+        if (res && res.status !== "success") {
+          throw new Error(res.message || "Could not open folder.");
+        }
+      } catch (e) {
+        toast("Could not open timesheet folder: " + e.message);
+      }
+    };
+  }
+  const settingsAutoPdfExpense = document.getElementById("settings_autoPdfExpenseReport");
+  if (settingsAutoPdfExpense) {
+    settingsAutoPdfExpense.onchange = (e) => {
+      userSettings.autoPdfExpenseReport = e.target.checked;
+      debouncedSaveUserSettings();
+    };
+  }
+  const settingsExpenseUseSeparate = document.getElementById("settings_expenseReportUseSeparateDir");
+  if (settingsExpenseUseSeparate) {
+    settingsExpenseUseSeparate.onchange = (e) => {
+      userSettings.expenseReportUseSeparateDir = e.target.checked;
+      syncTimesheetExportSettingsInputs();
+      debouncedSaveUserSettings();
+    };
+  }
+  const settingsExpExportDir = document.getElementById("settings_expenseReportExportDir");
+  if (settingsExpExportDir) {
+    settingsExpExportDir.oninput = (e) => {
+      userSettings.expenseReportExportDir = e.target.value.trim();
+      debouncedSaveUserSettings();
+    };
+  }
+  const settingsBrowseExpExportDir = document.getElementById("settings_browseExpenseReportExportDir");
+  if (settingsBrowseExpExportDir) {
+    settingsBrowseExpExportDir.onclick = async () => {
+      try {
+        const res = await window.pywebview.api.select_folder(
+          userSettings.expenseReportExportDir || userSettings.timesheetExportDir || null
+        );
+        if (res?.status === "success" && res.path) {
+          userSettings.expenseReportExportDir = res.path;
+          userSettings.expenseReportUseSeparateDir = true;
+          syncTimesheetExportSettingsInputs();
+          await persistUserSettingsLocally({ silent: true });
+          toast("Expense report PDF folder saved.");
+        }
+      } catch (e) {
+        toast("Could not select expense report folder: " + e.message);
+      }
+    };
+  }
+  const settingsOpenExpExportDir = document.getElementById("settings_openExpenseReportExportDir");
+  if (settingsOpenExpExportDir) {
+    settingsOpenExpExportDir.onclick = async () => {
+      const target =
+        String(userSettings.expenseReportExportDir || "").trim() ||
+        String(userSettings.timesheetExportDir || "").trim();
+      if (!target) {
+        toast("No expense report folder configured yet.");
+        return;
+      }
+      try {
+        const res = await window.pywebview.api.open_path(target);
+        if (res && res.status !== "success") {
+          throw new Error(res.message || "Could not open folder.");
+        }
+      } catch (e) {
+        toast("Could not open expense report folder: " + e.message);
+      }
+    };
+  }
+  const settingsResetTsExportPaths = document.getElementById("settings_resetTimesheetExportPaths");
+  if (settingsResetTsExportPaths) {
+    settingsResetTsExportPaths.onclick = async () => {
+      userSettings.timesheetExportPathsConfigured = false;
+      syncTimesheetExportSettingsInputs();
+      await persistUserSettingsLocally({ silent: true });
+      toast("You'll be asked to confirm export folders on your next export.");
+    };
+  }
   const separateCompletionGroupsSetting = document.getElementById(
     "settings_separateDeliverableCompletionGroups"
   );
@@ -44158,6 +46491,57 @@ function initEventListeners() {
       debouncedSaveUserSettings();
     };
     updateLabel();
+  });
+
+  [
+    ["settings_publish_paperSize", "settings_publish_customPaperSize"],
+    ["publish_modal_paperSize", "publish_modal_customPaperSize"],
+  ].forEach(([selectId, customId]) => {
+    const select = document.getElementById(selectId);
+    const customInput = document.getElementById(customId);
+    if (!select) return;
+    select.onchange = () => {
+      if (!userSettings.publishDwgOptions) {
+        userSettings.publishDwgOptions = { ...DEFAULT_PUBLISH_DWG_OPTIONS };
+      }
+      if (select.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE) {
+        if (customInput) {
+          customInput.hidden = false;
+          customInput.focus();
+        }
+        const customValue = String(customInput?.value || "").trim();
+        if (customValue) {
+          userSettings.publishDwgOptions.paperSize = customValue;
+          debouncedSaveUserSettings();
+        }
+        return;
+      }
+      userSettings.publishDwgOptions.paperSize = String(select.value || "").trim();
+      syncPublishOptionsInputs();
+      debouncedSaveUserSettings();
+    };
+    if (customInput) {
+      customInput.oninput = () => {
+        if (!userSettings.publishDwgOptions) {
+          userSettings.publishDwgOptions = { ...DEFAULT_PUBLISH_DWG_OPTIONS };
+        }
+        const customValue = String(customInput.value || "").trim();
+        userSettings.publishDwgOptions.paperSize = customValue;
+        // Keep the sibling settings control synced without collapsing this input while clearing it.
+        [
+          ["settings_publish_paperSize", "settings_publish_customPaperSize"],
+          ["publish_modal_paperSize", "publish_modal_customPaperSize"],
+        ].forEach(([otherSelectId, otherCustomId]) => {
+          if (otherSelectId === selectId) return;
+          setPublishPaperSizeControl(
+            document.getElementById(otherSelectId),
+            document.getElementById(otherCustomId),
+            customValue
+          );
+        });
+        debouncedSaveUserSettings();
+      };
+    }
   });
 
   [
@@ -46967,7 +49351,7 @@ function renderPageProjectStrip() {
   }
 
   const actions = el("div", { className: "pps-actions" });
-  [["toolOpenCadFiles", "Open CAD files"], ["toolPublishDwgs", "Publish"]].forEach(([toolId, label]) => {
+  [["toolOpenCadFiles", "Open Sheets"], ["toolTitleblock", "Titleblock"], ["toolPublishDwgs", "Publish"]].forEach(([toolId, label]) => {
     const button = el("button", { type: "button", className: "btn btn-secondary pps-action", textContent: label });
     button.addEventListener("click", () => launchPageStripTool(toolId, project));
     actions.appendChild(button);
@@ -48767,6 +51151,20 @@ function confirmCleanDrawingSelection(preview) {
     if (preview.sizes.length) { pdf.value = "0"; pdf.dispatchEvent(new Event("change")); }
     const unitNote = document.createElement("p");
     unitNote.textContent = "PDF dimensions are inches. Confirm the CAD dimensions; for a 36 x 24 inch titleblock use 36 and 24."; form.append(unitNote);
+    const reviewMode = field("Visual QA / PDF comparison", document.createElement("select"));
+    reviewMode.add(new Option("Full 3-way PDF comparison (Original, Reference & Cleaned)", "full"));
+    reviewMode.add(new Option("Fast 2-way PDF comparison (Reference & Cleaned — skips Original plots)", "fast"));
+    reviewMode.add(new Option("Skip PDF comparison (fastest — structural & reopen checks only)", "none"));
+    reviewMode.value = "full";
+    const cacheLabel = document.createElement("label");
+    cacheLabel.style.display = "flex";
+    cacheLabel.style.alignItems = "center";
+    cacheLabel.style.gap = "8px";
+    const useStageCache = document.createElement("input");
+    useStageCache.type = "checkbox";
+    useStageCache.checked = true;
+    cacheLabel.append(useStageCache, document.createTextNode("Reuse cached unchanged stages (auto-resumes after failures or single-sheet edits)"));
+    form.append(cacheLabel);
     const files = document.createElement("fieldset");
     const legend = document.createElement("legend"); legend.textContent = "Electrical drawings"; files.append(legend);
     const checks = preview.drawings.map(path => {
@@ -48785,7 +51183,7 @@ function confirmCleanDrawingSelection(preview) {
       event.preventDefault(); const drawings = checks.filter(check => check.checked).map(check => check.value);
       if (!titleblock.value) { error.textContent = "Select the border/titleblock XREF."; return; }
       if (!drawings.length) { error.textContent = "Select at least one electrical drawing."; return; }
-      selection = { titleblock: titleblock.value, drawings, width: Number(width.value), height: Number(height.value), pdfSource: pdf.value === "" ? null : preview.sizes[Number(pdf.value)] };
+      selection = { titleblock: titleblock.value, drawings, width: Number(width.value), height: Number(height.value), reviewMode: reviewMode.value, useStageCache: useStageCache.checked, pdfSource: pdf.value === "" ? null : preview.sizes[Number(pdf.value)] };
       dialog.close();
     });
     dialog.addEventListener("close", () => { dialog.remove(); resolve(selection); }, { once: true });
@@ -48825,7 +51223,7 @@ function confirmNewBackgroundsPlan(preview) {
     const header = el("header", "nbg-header");
     const titleWrap = el("div", "nbg-header-title");
     const headingRow = el("div", "nbg-heading-row");
-    const heading = el("h2", "", "New Backgrounds");
+    const heading = el("h2", "", "Prepare New Backgrounds");
     heading.id = "nbg-dialog-title";
     const badge = el("span", `nbg-engine-badge ${isAi ? "ai" : "fallback"}`);
     badge.append(el("span", "nbg-engine-dot"), document.createTextNode(isAi ? "Gemini decision-1" : "Local rules fallback"));

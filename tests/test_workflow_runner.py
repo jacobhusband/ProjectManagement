@@ -766,6 +766,68 @@ class WorkflowCleanXrefsSourceManifestTests(unittest.TestCase):
             finally:
                 manifest_path.unlink(missing_ok=True)
 
+    def _run_with_sources(self, sources):
+        captured = []
+        with patch.object(
+            self.api,
+            "get_user_settings",
+            return_value={
+                "autocadPath": r"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe",
+                "cleanDwgOptions": {},
+            },
+        ), patch.object(
+            self.api,
+            "_resolve_workroom_context",
+            return_value={"source": "projects-tab", "discipline": "Electrical"},
+        ), patch.object(
+            self.api,
+            "_run_script_with_progress",
+            side_effect=lambda command, tool_id, **kwargs: captured.append(command),
+        ), patch.object(self.api, "_notify_tool_status") as notify_mock:
+            result = self.api.run_clean_xrefs_script(
+                {"source": "projects-tab", "dwgFileSources": sources}, "act-1")
+        return result, captured, notify_mock
+
+    def test_missing_approved_source_fails_instead_of_opening_the_picker(self):
+        # A background approved in the review dialog was deleted before the run
+        # (e.g. its ZIP was removed after extracting it). Without a manifest the
+        # script would fall back to its own file picker.
+        with tempfile.TemporaryDirectory(prefix="acies-clean-missing-") as temp_dir:
+            arch = Path(temp_dir) / "260868 Example" / "Arch" / "2026-12-14 Latest RCP"
+            arch.mkdir(parents=True)
+            deleted_zip = arch / "CS_Geneva RCP.zip"
+
+            result, captured, notify_mock = self._run_with_sources([
+                {"kind": "zipEntry", "zipPath": str(deleted_zip),
+                 "entryName": "CS_Geneva RCP/252-49 A1.1 CL.dwg",
+                 "targetName": "252-49 A1.1 CL (E)"},
+            ])
+
+        self.assertEqual("error", result["status"])
+        self.assertIn("CS_Geneva RCP.zip::CS_Geneva RCP/252-49 A1.1 CL.dwg", result["message"])
+        self.assertIn("no longer exists", result["message"])
+        self.assertEqual([], captured)
+        notify_mock.assert_called_once()
+        self.assertTrue(notify_mock.call_args.args[1].startswith("ERROR:"))
+
+    def test_one_missing_source_stops_the_whole_run(self):
+        # Running only the files that remain would silently skip an approved background.
+        with tempfile.TemporaryDirectory(prefix="acies-clean-partial-") as temp_dir:
+            arch = Path(temp_dir) / "260869 Example" / "Arch"
+            arch.mkdir(parents=True)
+            present = arch / "A01-01.dwg"
+            present.write_text("arch", encoding="utf-8")
+
+            result, captured, _ = self._run_with_sources([
+                {"kind": "file", "path": str(present)},
+                {"kind": "file", "path": str(arch / "A02-01.dwg")},
+            ])
+
+        self.assertEqual("error", result["status"])
+        self.assertIn("A02-01.dwg", result["message"])
+        self.assertNotIn("A01-01.dwg", result["message"])
+        self.assertEqual([], captured)
+
 
 class CleanXrefsSelectBeforeQueueTests(unittest.TestCase):
     """XREF asks for its drawings before it waits for its turn in the queue."""

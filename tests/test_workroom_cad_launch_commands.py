@@ -9,7 +9,7 @@ import types
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 
 def _ensure_google_genai_stub():
@@ -230,7 +230,42 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
                 trace_result["entries"][1]["file_paths"],
             )
 
-    def test_open_project_cad_files_only_opens_working_drawings(self):
+    def test_open_project_cad_files_existing_session_and_titleblock(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            sheet = root / 'Mechanical' / 'M1.dwg'
+            border = root / 'Xrefs' / 'X-TB.dwg'
+            for path in (sheet, border):
+                path.parent.mkdir()
+                path.touch()
+            context = {'projectPath': temp_dir, 'discipline': 'Mechanical'}
+            doc = MagicMock(FullName=str(sheet).upper())
+            app = MagicMock()
+            app.Documents.__iter__.return_value = [doc]
+            ref = {'path': r'..\Xrefs\X-TB.dwg', 'space': 'paper'}
+            rows = [{'sourceDwg': str(sheet), 'references': [ref, ref, {'path': 'floor.dwg', 'space': 'model'}]}]
+            with patch.object(self.api, '_read_workflow_xref_scan_results', return_value=rows), \
+                    patch.object(self.api, 'get_user_settings', return_value={}), \
+                    patch.object(self.api, '_active_autocad', return_value=app) as active, \
+                    patch.object(self.api, '_is_autocad_running', return_value=True), \
+                    patch('main.subprocess.Popen') as launch, patch('main.os.startfile') as start:
+                listing = self.api.list_project_titleblocks(context)
+                self.assertEqual([{'path': str(border), 'titleblock': True, 'source': str(sheet)}],
+                                 listing['references'])
+                result = self.api.open_project_cad_files(context, [str(sheet), str(border)])
+                self.assertEqual('success', result['status'])
+                doc.Activate.assert_called_once_with()
+                app.Documents.Open.assert_called_once_with(str(border))
+                active.side_effect = RuntimeError('busy')
+                self.assertEqual('error', self.api.open_project_cad_files(context, [str(sheet)])['status'])
+                border.unlink()
+                self.assertEqual('error', self.api.open_project_cad_files(context, [str(border)])['status'])
+                self.assertEqual(2, active.call_count)
+                launch.assert_not_called()
+                start.assert_not_called()
+
+    @patch.object(Api, '_open_in_running_autocad', return_value=None)
+    def test_open_project_cad_files_only_opens_working_drawings(self, running):
         with tempfile.TemporaryDirectory() as temp_dir:
             project = Path(temp_dir) / "123456 Test Project"
             electrical = project / "Electrical"
@@ -241,19 +276,36 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
             drawings = [electrical / "E01 power.dwg", electrical / "E02.DWG"]
             for drawing in drawings:
                 drawing.touch()
-            with patch('main.os.startfile') as startfile:
-                result = self.api.open_project_cad_files({'projectPath': str(project)})
+            context = {'projectPath': str(project), 'discipline': 'Electrical'}
+            paths = list(map(str, drawings))
+            self.assertEqual(paths, self.api.list_project_cad_files(context)['files'])
+            with patch.object(self.api, 'get_user_settings', return_value={'autocadPath': 'acad.exe'}), \
+                    patch.object(self.api, '_resolve_autocad_desktop_executable', return_value='acad.exe'), \
+                    patch('main.subprocess.Popen') as launch:
+                self.assertEqual('error', self.api.open_project_cad_files(context, [])['status'])
+                self.assertEqual('error', self.api.open_project_cad_files(context, paths + ['old.dwg'])['status'])
+                launch.assert_not_called()
+                result = self.api.open_project_cad_files(context, paths[1:])
+                launch.assert_called_once_with(['acad.exe', paths[1]])
+                self.api.open_project_cad_files(context, paths)
+                launch.assert_called_with(['acad.exe', *paths])
+                drawings[0].unlink()
+                self.assertEqual('error', self.api.open_project_cad_files(context, paths)['status'])
+                self.assertEqual(2, launch.call_count)
             self.assertEqual('success', result['status'])
-            self.assertEqual([call(str(path)) for path in drawings], startfile.call_args_list)
+            self.assertEqual(paths[1:], result['opened'])
 
-    def test_open_project_cad_files_reports_partial_failure(self):
+    @patch.object(Api, '_open_in_running_autocad', return_value=None)
+    def test_open_project_cad_files_reports_partial_failure(self, running):
         with tempfile.TemporaryDirectory() as temp_dir:
             electrical = Path(temp_dir) / 'Electrical'
             electrical.mkdir()
             for name in ('one.dwg', 'two.dwg'):
                 (electrical / name).touch()
-            with patch('main.os.startfile', side_effect=[OSError('No association'), None]):
-                result = self.api.open_project_cad_files({'projectPath': str(electrical)})
+            with patch.object(self.api, 'get_user_settings', return_value={}), \
+                    patch('main.os.startfile', side_effect=[OSError('No association'), None]):
+                result = self.api.open_project_cad_files({'projectPath': str(electrical)},
+                    [str(electrical / name) for name in ('one.dwg', 'two.dwg')])
             self.assertEqual('error', result['status'])
             self.assertEqual([str(electrical / 'two.dwg')], result['opened'])
             self.assertEqual(str(electrical / 'one.dwg'), result['failed'][0]['path'])
@@ -262,7 +314,7 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
         with patch('main.os.startfile') as startfile:
             self.assertEqual('error', self.api.open_project_cad_files()['status'])
             with tempfile.TemporaryDirectory() as temp_dir:
-                context = {'projectPath': temp_dir}
+                context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
                 self.assertEqual('error', self.api.open_project_cad_files(context)['status'])
                 (Path(temp_dir) / 'Electrical').mkdir()
                 result = self.api.open_project_cad_files(context)

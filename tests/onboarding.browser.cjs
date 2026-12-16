@@ -106,7 +106,7 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
     await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.getElementById('onboardingDlg').open);
     assert.deepEqual(await page.evaluate(() => ({ name: saves[0].userName, done: saves[0].onboardingComplete,
-      help: saves[0].showSetupHelp, newUser: isNewUser(), visible: document.querySelector('main').style.display })),
+      help: saves[0].showSetupHelp, newUser: isNewUser(), visible: getComputedStyle(document.querySelector('main')).display })),
     { name: 'Partial Profile', done: true, help: false, newUser: false, visible: 'block' });
     // Startup renders the open tab (Projects) only; other tabs render when opened.
     assert.deepEqual(await page.evaluate(() => renders), ['discipline', 'projects']);
