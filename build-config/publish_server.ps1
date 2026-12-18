@@ -139,9 +139,9 @@ try {
 
     if ($Build) {
         Write-Host "Building portable archive first..." -ForegroundColor Cyan
-        $buildArgs = @("-PortableOnly")
+        $buildArgs = @{ PortableOnly = $true }
         if ($ForDistribution) {
-            $buildArgs += "-ForDistribution"
+            $buildArgs["ForDistribution"] = $true
         }
         Invoke-CheckedCommand -Description "build.ps1 -PortableOnly" -Command {
             & (Join-Path $PSScriptRoot "build.ps1") @buildArgs
