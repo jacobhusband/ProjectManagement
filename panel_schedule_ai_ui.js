@@ -518,7 +518,7 @@
   }
 
   // ------------------------------------------------------------------
-  // Fast Photo Auto-Sorting with gemini-decision-1
+  // Fast Photo Auto-Sorting with gemini-decision-2
   // ------------------------------------------------------------------
 
   async function autoSortInspectedItems(items) {
@@ -532,7 +532,7 @@
     const splitPanels = Boolean(byId("psaAutoSortSplitCb")?.checked);
     setBusy(
       true,
-      "Auto-sorting photos with gemini-decision-1...",
+      "Auto-sorting photos with gemini-decision-2...",
       `Classifying ${items.length} photo(s) into Nameplate, Breakers, Directory, Main Breaker, and Ignored...`
     );
     try {
@@ -605,7 +605,7 @@
       const ignNote = ignoredCount ? `, ${ignoredCount} ignored` : "";
       const lowNote = lowConfCount ? `, ${lowConfCount} low-confidence (highlighted)` : "";
       setStatus(
-        `Sorted ${assignments.length} photo(s) with gemini-decision-1${elapsed}${splitNote}${ignNote}${lowNote}.`,
+        `Sorted ${assignments.length} photo(s) with gemini-decision-2${elapsed}${splitNote}${ignNote}${lowNote}.`,
         "success"
       );
       renderAll();
@@ -640,7 +640,7 @@
     if (!files.length) return;
     const bridge = api();
     if (!bridge?.panel_studio_inspect_sources) return;
-    setBusy(true, "Loading dropped photos...", "Preparing images for gemini-decision-1...");
+    setBusy(true, "Loading dropped photos...", "Preparing images for gemini-decision-2...");
     try {
       const uploads = [];
       for (const file of files) {
@@ -725,7 +725,7 @@
         if (assign.suggestedHint && !item.hint) item.hint = assign.suggestedHint;
         if (assign.bucket === "ignore") {
           item.role = "ignore";
-          item.dropReason = `gemini-decision-1: ignored (${Math.round((assign.confidence || 0) * 100)}%)`;
+          item.dropReason = `gemini-decision-2: ignored (${Math.round((assign.confidence || 0) * 100)}%)`;
           targetGroup.ignored.push(item);
         } else {
           const destBucket = FIELD_BUCKETS.includes(assign.bucket) ? assign.bucket : "breakers";
@@ -1648,9 +1648,17 @@
       if (!state.hasApiKey) {
         pill.classList.add("is-warn");
         pillText.textContent = "API Key Needed (Settings)";
+        pill.setAttribute("role", "button");
+        pill.setAttribute("tabindex", "0");
+        pill.title = "Open Settings to add your Gemini API key";
+        pill.style.cursor = "pointer";
       } else {
         pill.classList.remove("is-warn");
         pillText.textContent = "Gemini 4 Hydrogen • Free Tier";
+        pill.removeAttribute("role");
+        pill.removeAttribute("tabindex");
+        pill.title = "";
+        pill.style.cursor = "";
       }
     }
 
@@ -1782,7 +1790,7 @@
           `psa-conf-badge${item.sortLowConfidence ? " is-low" : ""}`,
           item.sortLowConfidence ? `${pct}% check` : `${pct}%`
         );
-        badge.title = "gemini-decision-1 classification confidence";
+        badge.title = "gemini-decision-2 classification confidence";
         thumb.appendChild(badge);
       }
       if (isDupe) {
@@ -2835,8 +2843,12 @@
     document.body.classList.toggle("psa-modal-open", Boolean(locked));
   }
 
-  function openPanelScheduleStudio(launchContext = null) {
-    if (launchContext) state.launchContext = launchContext;
+  function openPanelScheduleStudio(launchContext = null, { clearContextIfMissing = false } = {}) {
+    if (launchContext) {
+      state.launchContext = launchContext;
+    } else if (clearContextIfMissing) {
+      state.launchContext = null;
+    }
     hideReadyToast();
     const dlg = byId("panelStudioDlg");
     if (!dlg) return;
@@ -2903,12 +2915,39 @@
   function bindEvents() {
     const card = byId("toolPanelScheduleStudio");
     if (card) {
-      const handler = () => openPanelScheduleStudio();
+      const handler = () => {
+        const ctx =
+          typeof resolveCadLaunchContextForTool === "function"
+            ? resolveCadLaunchContextForTool()
+            : null;
+        openPanelScheduleStudio(ctx, { clearContextIfMissing: true });
+      };
       card.addEventListener("click", handler);
       card.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           handler();
+        }
+      });
+    }
+
+    const modelPill = byId("psaModelPill");
+    if (modelPill) {
+      const openApiKeySettings = () => {
+        if (state.hasApiKey) return;
+        closePanelScheduleStudio();
+        const settingsBtn = byId("openSettingsBtn") || byId("settingsBtn");
+        if (settingsBtn) {
+          settingsBtn.click();
+        } else if (typeof openSettingsModal === "function") {
+          void openSettingsModal();
+        }
+      };
+      modelPill.addEventListener("click", openApiKeySettings);
+      modelPill.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openApiKeySettings();
         }
       });
     }
@@ -3011,7 +3050,7 @@
       grp.condition = e.target.value === "NEW" ? "NEW" : "EXISTING";
     });
 
-    // Smart Survey Intake Bar (Local ONNX Pre-Filter + gemini-decision-1)
+    // Smart Survey Intake Bar (Local ONNX Pre-Filter + gemini-decision-2)
     byId("psaPrefilterFolderBtn")?.addEventListener("click", () => void scanSurveyFolderWithLocalPrefilter());
     byId("psaAutoSortBrowseBtn")?.addEventListener("click", () => void browseForAutoSort());
     byId("psaClearIgnoredBtn")?.addEventListener("click", () => {

@@ -228,7 +228,10 @@ else {
   Write-Host "PROGRESS: TRACE branch=manual_picker"
   Write-Host "PROGRESS: Waiting for user input..."
   $files = @(Show-DwgFileSelectionPrompt)
-  if ($files.Count -eq 0) { exit 0 }
+  if ($files.Count -eq 0) {
+    Write-Host "PROGRESS: CANCELLED: No files selected."
+    exit 2
+  }
 }
 
 $inputFolder = Get-ParentDirectory -Path ([string]$files[0])
@@ -1205,8 +1208,8 @@ try {
   Write-Host "PROGRESS: XREF path dialog should be visible on the primary display."
   Write-Host "PROGRESS: TRACE branch=xref_path_selection_dialog"
   if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-    Write-Host "PROGRESS: XREF path repair cancelled."
-    exit 0
+    Write-Host "PROGRESS: CANCELLED: XREF path repair cancelled."
+    exit 2
   }
 
   $changedOccurrences = @($sortedRows | Where-Object { $_.Editable -and -not [string]::IsNullOrWhiteSpace($_.NewPath) })

@@ -58,10 +58,10 @@ function Resolve-DialogInitialDirectory {
 
   if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $FallbackPath }
   $resolvedPath = $CandidatePath.Trim()
-  if (Test-Path -Path $resolvedPath -PathType Leaf) {
+  if (Test-Path -LiteralPath $resolvedPath -PathType Leaf) {
     $resolvedPath = Split-Path -Path $resolvedPath -Parent
   }
-  if (-not [string]::IsNullOrWhiteSpace($resolvedPath) -and (Test-Path -Path $resolvedPath -PathType Container)) {
+  if (-not [string]::IsNullOrWhiteSpace($resolvedPath) -and (Test-Path -LiteralPath $resolvedPath -PathType Container)) {
     return $resolvedPath
   }
   return $FallbackPath
@@ -338,7 +338,7 @@ function Resolve-CombinedPdfName {
 # --- SCRIPT CONFIGURATION ---
 . (Join-Path $PSScriptRoot 'AutoCadDiscovery.ps1')
 # Logic to find AutoCAD Core Console
-if ($AcadCore -and (Test-Path -Path $AcadCore)) {
+if ($AcadCore -and (Test-Path -LiteralPath $AcadCore)) {
   $acadCore = $AcadCore
   Write-Host "PROGRESS: Using specified AutoCAD Core Console: $AcadCore"
 }
@@ -452,7 +452,7 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   exit $child.ExitCode
 }
 # Validate that accoreconsole.exe exists
-if ([string]::IsNullOrEmpty($acadCore) -or -not (Test-Path $acadCore)) {
+if ([string]::IsNullOrEmpty($acadCore) -or -not (Test-Path -LiteralPath $acadCore)) {
   Write-Host "PROGRESS: ERROR: AutoCAD Core Console (2020 or newer) was not found."
   Write-Host "Choose your AutoCAD installation in the app's Settings."
   exit 1
@@ -775,7 +775,7 @@ if (-not $files -or $files.Count -eq 0) {
 
   $selectedDwgFiles = Show-DwgFileSelectionPrompt
   if (-not $selectedDwgFiles -or $selectedDwgFiles.Count -eq 0) {
-    Write-Host "PROGRESS: ERROR: No files selected."; exit
+    Write-Host "PROGRESS: CANCELLED: No files selected."; exit 2
   }
   $files = $selectedDwgFiles
 }
@@ -799,7 +799,7 @@ if (-not [string]::IsNullOrWhiteSpace($explicitPaperSize)) {
   $detectionStatus = "selected"
 }
 elseif ($AutoDetectPaperSize) {
-  if (Test-Path $detectSizeScriptPath) {
+  if (Test-Path -LiteralPath $detectSizeScriptPath) {
     Write-Host "PROGRESS: Detecting paper size from existing PDFs..."
     try {
       # PowerShell passes a string argument with spaces intact. Adding literal
@@ -862,6 +862,11 @@ if ($AutoAcceptDetectedPaperSize) {
 }
 
 # --- Let the user select/confirm a paper size ---
+if ($env:ACIES_NONINTERACTIVE -eq '1') {
+  Write-Host "PROGRESS: ERROR: Paper size could not be detected in non-interactive mode."
+  exit 1
+}
+
 $form = New-Object System.Windows.Forms.Form
 $form.Text = "Select Paper Size"
 $form.Size = New-Object System.Drawing.Size(450, 200)
@@ -932,18 +937,26 @@ foreach ($size in $paperSizes) {
   }
   $index++
 }
-if ($AutoDetectPaperSize -and $comboBox.Items.Count -gt 0) {
+if ($comboBox.Items.Count -gt 0) {
   $comboBox.SelectedIndex = $selectedIndex
 }
 $form.Controls.Add($comboBox)
 
 $okButton = New-Object System.Windows.Forms.Button
-$okButton.Location = New-Object System.Drawing.Point(175, 110)
-$okButton.Size = New-Object System.Drawing.Size(75, 23)
+$okButton.Location = New-Object System.Drawing.Point(255, 110)
+$okButton.Size = New-Object System.Drawing.Size(75, 25)
 $okButton.Text = "OK"
 $okButton.DialogResult = [System.Windows.Forms.DialogResult]::OK
 $form.AcceptButton = $okButton
 $form.Controls.Add($okButton)
+
+$cancelButton = New-Object System.Windows.Forms.Button
+$cancelButton.Location = New-Object System.Drawing.Point(340, 110)
+$cancelButton.Size = New-Object System.Drawing.Size(80, 25)
+$cancelButton.Text = "Cancel"
+$cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+$form.CancelButton = $cancelButton
+$form.Controls.Add($cancelButton)
 
 $form.add_Shown({
     Show-FormWindow $form
@@ -970,7 +983,7 @@ Write-Host "PROGRESS: TRACE branch=paper_size_dialog"
 $result = $form.ShowDialog()
 
 if ($result -ne [System.Windows.Forms.DialogResult]::OK) {
-  Write-Host "PROGRESS: ERROR: Operation cancelled by user."; exit
+  Write-Host "PROGRESS: CANCELLED: Operation cancelled by user."; exit 2
 }
 
 # Remove the " [Detected]" suffix if present to get the actual paper size
@@ -1013,6 +1026,7 @@ $logFile = Join-Path $batchOutputDir "_BatchPlotLog.txt"
 "Output Folder: $batchOutputDir" | Out-File -LiteralPath $logFile -Append
 "Combined PDF Name: $combinedPdfName" | Out-File -LiteralPath $logFile -Append
 "Processing $($files.Count) files..." | Out-File -LiteralPath $logFile -Append
+Write-Host "PROGRESS: LOG_FILE: $logFile"
 
 # Initialize lists to track progress and generated files
 $allGeneratedPdfs = [System.Collections.ArrayList]::new()
@@ -1022,6 +1036,7 @@ $arcAlignedTextSupportFailures = @()
 $noPdfOutputFailures = @()
 $pdfMergeFailed = $false
 $pdfLayerCleanupFailed = $false
+$pdfShrinkFailed = $false
 $i = 0
 
 # Orders one drawing's layout PDFs the way its tabs are ordered in AutoCAD.
@@ -1070,7 +1085,8 @@ function Invoke-CorePlotAttempt {
     [string]$LogFile,
     [bool]$OleRefreshAlreadyAttempted,
     [bool]$RefreshOleLinks = $RefreshExcelOleLinks,
-    [switch]$PrepareOnly
+    [switch]$PrepareOnly,
+    [int]$TimeoutSeconds = 300
   )
 
   $attemptId = [guid]::NewGuid().ToString("N")
@@ -1333,13 +1349,45 @@ function Invoke-CorePlotAttempt {
     }
 
     Invoke-WithAcadIsolation { param($profileName, $profileDir)
-      Push-Location -LiteralPath $env:TEMP
+      $plotOutput = @()
+      $acadExitCode = -1
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $acadCore
+      $psi.Arguments = "/i `"$DwgPath`" /s `"$scriptFile`" /isolate `"$profileName`" `"$profileDir`""
+      $psi.WorkingDirectory = $env:TEMP
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.CreateNoWindow = $true
+      $proc = New-Object System.Diagnostics.Process
+      $proc.StartInfo = $psi
       try {
-        $plotOutput = @(& $acadCore /i "$DwgPath" /s "$scriptFile" /isolate $profileName $profileDir 2>&1)
-        $acadExitCode = $LASTEXITCODE
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $timeoutMs = [Math]::Max(1000, $TimeoutSeconds * 1000)
+        $exited = $proc.WaitForExit($timeoutMs)
+        if (-not $exited) {
+          try { $proc.Kill() } catch {}
+          try { [void]$proc.WaitForExit(5000) } catch {}
+          $acadExitCode = -1
+          $timeoutMsg = "Timed out after ${TimeoutSeconds}s waiting for accoreconsole.exe."
+          $plotOutput += $timeoutMsg
+          Write-Host "PROGRESS: ERROR: $([IO.Path]::GetFileName($DwgPath)) - $timeoutMsg"
+        }
+        else {
+          $acadExitCode = $proc.ExitCode
+          $stdoutText = try { $stdoutTask.GetAwaiter().GetResult() } catch { "" }
+          $stderrText = try { $stderrTask.GetAwaiter().GetResult() } catch { "" }
+          foreach ($chunk in @($stdoutText, $stderrText)) {
+            if (-not [string]::IsNullOrEmpty($chunk)) {
+              $plotOutput += @($chunk -split "`r?`n")
+            }
+          }
+        }
       }
       finally {
-        Pop-Location
+        try { $proc.Dispose() } catch {}
       }
       if ($plotOutput.Count -gt 0) {
         $plotOutput | Out-File -LiteralPath $LogFile -Append
@@ -1913,8 +1961,18 @@ foreach ($dwgPath in $files) {
       if ($useParallelPlotting -and $dwgPdfSearchDir -ne $batchOutputDir) {
         $movedPaths = @()
         foreach ($srcPdf in $pdfPaths) {
-          $destPdf = Join-Path $batchOutputDir ([IO.Path]::GetFileName($srcPdf))
-          Move-Item -LiteralPath $srcPdf -Destination $destPdf -Force
+          $pdfFileName = [IO.Path]::GetFileName($srcPdf)
+          $destPdf = Join-Path $batchOutputDir $pdfFileName
+          if (Test-Path -LiteralPath $destPdf) {
+            $pdfStem = [IO.Path]::GetFileNameWithoutExtension($pdfFileName)
+            $pdfExt = [IO.Path]::GetExtension($pdfFileName)
+            $collisionIdx = 2
+            while (Test-Path -LiteralPath $destPdf) {
+              $destPdf = Join-Path $batchOutputDir ("{0} ({1}){2}" -f $pdfStem, $collisionIdx, $pdfExt)
+              $collisionIdx++
+            }
+          }
+          Move-Item -LiteralPath $srcPdf -Destination $destPdf
           $movedPaths += $destPdf
         }
         $pdfPaths = $movedPaths
@@ -1930,7 +1988,14 @@ foreach ($dwgPath in $files) {
 
 # --- FINAL MERGE (After the loop) ---
 $finalCombinedPdfPath = ""
-if ($allGeneratedPdfs.Count -gt 0) {
+if ($allGeneratedPdfs.Count -eq 1) {
+  $combinedPdfPath = [string]$allGeneratedPdfs[0]
+  $finalCombinedPdfPath = $combinedPdfPath
+  $singlePdfName = [IO.Path]::GetFileName($combinedPdfPath)
+  Write-Host "PROGRESS: Single sheet published ($singlePdfName); skipping PDF combine."
+  "Single PDF generated ($singlePdfName); skipped PDF merge." | Out-File -LiteralPath $logFile -Append
+}
+elseif ($allGeneratedPdfs.Count -gt 1) {
   Write-Host "PROGRESS: Combining $($allGeneratedPdfs.Count) generated PDFs..."
   $combinedPdfPath = Join-Path $batchOutputDir $combinedPdfName
    
@@ -1942,50 +2007,6 @@ if ($allGeneratedPdfs.Count -gt 0) {
     "Python script executed successfully." | Out-File -LiteralPath $logFile -Append
     $mergeOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
     $finalCombinedPdfPath = $combinedPdfPath
-
-    if ($StripPdfLayers) {
-      Write-Host "PROGRESS: Removing PDF layers from combined PDF..."
-      $stripOutput = & $pythonExecutable $stripPdfLayersScriptPath $combinedPdfPath 2>&1
-      if ($LASTEXITCODE -eq 0) {
-        "PDF layer cleanup completed." | Out-File -LiteralPath $logFile -Append
-        "$stripOutput" | Out-File -LiteralPath $logFile -Append
-      }
-      else {
-        $pdfLayerCleanupFailed = $true
-        $finalCombinedPdfPath = ""
-        Write-Host "PROGRESS: ERROR: PDF layer cleanup failed."
-        "PDF layer cleanup failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
-        "$stripOutput" | Out-File -LiteralPath $logFile -Append
-      }
-    }
-
-    $shrinkPercentInt = [int]$ShrinkPercent
-    if ($shrinkPercentInt -lt 5) { $shrinkPercentInt = 5 }
-    if ($shrinkPercentInt -gt 100) { $shrinkPercentInt = 100 }
-    if (-not $pdfLayerCleanupFailed -and $shrinkPercentInt -lt 100) {
-      if (Test-Path -LiteralPath $shrinkScriptPath -PathType Leaf) {
-        $shrunkName = "_shrink_$([guid]::NewGuid().ToString('N').Substring(0, 8)).pdf"
-        $shrunkPath = Join-Path $batchOutputDir $shrunkName
-        if (Test-Path -LiteralPath $shrunkPath -PathType Leaf) {
-          Remove-Item -LiteralPath $shrunkPath -Force
-        }
-        Write-Host "PROGRESS: Shrinking combined PDF to $shrinkPercentInt%..."
-        $shrinkOutput = & $pythonExecutable $shrinkScriptPath $combinedPdfPath $shrunkPath $shrinkPercentInt 2>&1
-        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $shrunkPath -PathType Leaf)) {
-          Move-Item -LiteralPath $shrunkPath -Destination $combinedPdfPath -Force
-          "Shrunk PDF applied to final output: $combinedPdfName" | Out-File -LiteralPath $logFile -Append
-          "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
-          $finalCombinedPdfPath = $combinedPdfPath
-        } else {
-          Write-Host "PROGRESS: ERROR: PDF shrinking failed."
-          "PDF shrinking failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
-          "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
-        }
-      } else {
-        Write-Host "PROGRESS: ERROR: 'shrink_pdf.py' not found."
-        "'shrink_pdf.py' not found; skipped shrinking." | Out-File -LiteralPath $logFile -Append
-      }
-    }
   }
   else {
     $pdfMergeFailed = $true
@@ -1999,6 +2020,69 @@ if ($allGeneratedPdfs.Count -gt 0) {
 else {
   Write-Host "PROGRESS: No PDFs were generated to combine."
   "No PDFs were generated to merge." | Out-File -LiteralPath $logFile -Append
+}
+
+if (-not [string]::IsNullOrWhiteSpace($finalCombinedPdfPath)) {
+  if ($StripPdfLayers) {
+    if ($allGeneratedPdfs.Count -eq 1) {
+      Write-Host "PROGRESS: Removing PDF layers from published PDF..."
+    }
+    else {
+      Write-Host "PROGRESS: Removing PDF layers from combined PDF..."
+    }
+    $stripOutput = & $pythonExecutable $stripPdfLayersScriptPath $combinedPdfPath 2>&1
+    if ($LASTEXITCODE -eq 0) {
+      "PDF layer cleanup completed." | Out-File -LiteralPath $logFile -Append
+      "$stripOutput" | Out-File -LiteralPath $logFile -Append
+    }
+    else {
+      $pdfLayerCleanupFailed = $true
+      $finalCombinedPdfPath = ""
+      Write-Host "PROGRESS: ERROR: PDF layer cleanup failed."
+      "PDF layer cleanup failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
+      "$stripOutput" | Out-File -LiteralPath $logFile -Append
+    }
+  }
+
+  $shrinkPercentInt = [int]$ShrinkPercent
+  if ($shrinkPercentInt -lt 5) { $shrinkPercentInt = 5 }
+  if ($shrinkPercentInt -gt 100) { $shrinkPercentInt = 100 }
+  if (-not $pdfLayerCleanupFailed -and $shrinkPercentInt -lt 100) {
+    if (Test-Path -LiteralPath $shrinkScriptPath -PathType Leaf) {
+      $shrunkName = "_shrink_$([guid]::NewGuid().ToString('N').Substring(0, 8)).pdf"
+      $shrunkPath = Join-Path $batchOutputDir $shrunkName
+      if (Test-Path -LiteralPath $shrunkPath -PathType Leaf) {
+        Remove-Item -LiteralPath $shrunkPath -Force
+      }
+      if ($allGeneratedPdfs.Count -eq 1) {
+        Write-Host "PROGRESS: Shrinking published PDF to $shrinkPercentInt%..."
+      }
+      else {
+        Write-Host "PROGRESS: Shrinking combined PDF to $shrinkPercentInt%..."
+      }
+      $shrinkOutput = & $pythonExecutable $shrinkScriptPath $combinedPdfPath $shrunkPath $shrinkPercentInt 2>&1
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $shrunkPath -PathType Leaf)) {
+        Move-Item -LiteralPath $shrunkPath -Destination $combinedPdfPath -Force
+        if ($allGeneratedPdfs.Count -eq 1) {
+          "Shrunk PDF applied to final output: $([IO.Path]::GetFileName($combinedPdfPath))" | Out-File -LiteralPath $logFile -Append
+        }
+        else {
+          "Shrunk PDF applied to final output: $combinedPdfName" | Out-File -LiteralPath $logFile -Append
+        }
+        "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
+        $finalCombinedPdfPath = $combinedPdfPath
+      } else {
+        $pdfShrinkFailed = $true
+        Write-Host "PROGRESS: ERROR: PDF shrinking failed."
+        "PDF shrinking failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
+        "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
+      }
+    } else {
+      $pdfShrinkFailed = $true
+      Write-Host "PROGRESS: ERROR: 'shrink_pdf.py' not found."
+      "'shrink_pdf.py' not found; skipped shrinking." | Out-File -LiteralPath $logFile -Append
+    }
+  }
 }
 
 # --- CLEANUP & NOTIFICATION ---
@@ -2038,11 +2122,17 @@ if ($pdfMergeFailed) {
   "Publish failed because PDF merge did not complete." | Out-File -LiteralPath $logFile -Append
 }
 
-if (-not [string]::IsNullOrWhiteSpace($finalCombinedPdfPath) -and (Test-Path -Path $finalCombinedPdfPath -PathType Leaf)) {
+if (-not [string]::IsNullOrWhiteSpace($finalCombinedPdfPath) -and (Test-Path -LiteralPath $finalCombinedPdfPath -PathType Leaf)) {
+  if ($allGeneratedPdfs.Count -eq 1) {
+    Write-Host "PROGRESS: SINGLE_SHEET_PDF: 1"
+  }
   Write-Host "PROGRESS: COMBINED_PDF: $finalCombinedPdfPath"
 }
 Write-Host "PROGRESS: OUTPUT_FOLDER: $batchOutputDir"
 
 if ($failed.Count -or $pdfLayerCleanupFailed -or $pdfMergeFailed) {
+  exit 1
+}
+if ($pdfShrinkFailed) {
   exit 1
 }

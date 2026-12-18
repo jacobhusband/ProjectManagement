@@ -877,6 +877,195 @@ class CopyProjectSourcePathResolutionTests(unittest.TestCase):
         )
 
 
+class ProjectSyncScopeAndCancellationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.mkdtemp()
+        self.local_dir = os.path.join(self.temp_dir, "local", "260243 Sample")
+        self.server_dir = os.path.join(self.temp_dir, "server", "260243 Sample")
+        os.makedirs(self.local_dir)
+        os.makedirs(self.server_dir)
+        self.temp_metadata_file = os.path.join(self.temp_dir, "sync_metadata.json")
+        self.patcher = patch("main.SYNC_METADATA_FILE", self.temp_metadata_file)
+        self.patcher.start()
+        self.api = Api.__new__(Api)
+        self.api.get_user_settings = MagicMock(return_value={"discipline": ["Electrical"]})
+        self.api._script_cancel_requests = set()
+        self.api._script_processes_by_activity = {}
+        self.api._clean_cancel_events_by_activity = {}
+        self.api._script_cancel_lock = __import__("threading").Lock()
+
+    def tearDown(self):
+        self.patcher.stop()
+        shutil.rmtree(self.temp_dir)
+
+    def _write(self, root, rel_path, content):
+        full = os.path.join(root, rel_path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as handle:
+            handle.write(content)
+        return full
+
+    def test_sync_scope_excludes_nested_archive_by_default_and_allows_explicit_opt_in(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "active")
+        self._write(self.server_dir, os.path.join("Electrical", "Archive", "old.dwg"), "archive")
+        self._write(self.server_dir, os.path.join("Xrefs", "x-bg.dwg"), "xref")
+        self._write(self.server_dir, os.path.join("Arch", "2026-12-10", "A101.dwg"), "arch")
+
+        default_scope = self.api._get_default_sync_scope()
+        self.assertEqual(["Electrical", "Xrefs"], default_scope["includedPaths"])
+        self.assertTrue(default_scope["excludeArchiveFolders"])
+
+        cmp_default = self.api.compare_project_timestamps(
+            self.local_dir, self.server_dir, sync_scope=default_scope
+        )
+        self.assertEqual("success", cmp_default["status"])
+        server_rels = {
+            os.path.normpath(item["relativePath"])
+            for item in cmp_default["serverToLocalCandidates"]
+        }
+        self.assertIn(os.path.normpath("Electrical/E01.dwg"), server_rels)
+        self.assertIn(os.path.normpath("Xrefs/x-bg.dwg"), server_rels)
+        self.assertNotIn(os.path.normpath("Electrical/Archive/old.dwg"), server_rels)
+        self.assertNotIn(os.path.normpath("Arch/2026-12-10/A101.dwg"), server_rels)
+
+        # Opting into Electrical\Archive and Arch\2026-12-10 includes only those subtrees.
+        custom_scope = {
+            "includedPaths": ["Electrical", "Electrical\\Archive", "Arch\\2026-12-10"],
+            "excludedPaths": [],
+            "excludeArchiveFolders": True,
+        }
+        cmp_custom = self.api.compare_project_timestamps(
+            self.local_dir, self.server_dir, sync_scope=custom_scope
+        )
+        self.assertEqual("success", cmp_custom["status"])
+        custom_rels = {
+            os.path.normpath(item["relativePath"])
+            for item in cmp_custom["serverToLocalCandidates"]
+        }
+        self.assertIn(os.path.normpath("Electrical/E01.dwg"), custom_rels)
+        self.assertIn(os.path.normpath("Electrical/Archive/old.dwg"), custom_rels)
+        self.assertIn(os.path.normpath("Arch/2026-12-10/A101.dwg"), custom_rels)
+        self.assertNotIn(os.path.normpath("Xrefs/x-bg.dwg"), custom_rels)
+
+    def test_copy_project_locally_with_sync_scope_skips_nested_archive(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "active")
+        self._write(self.server_dir, os.path.join("Electrical", "Archive", "old.dwg"), "archive")
+        self._write(self.server_dir, os.path.join("Electrical", "Product Literature", "cut.pdf"), "pdf")
+        self._write(self.server_dir, os.path.join("Xrefs", "x-bg.dwg"), "xref")
+        docs_root = os.path.join(self.temp_dir, "Docs")
+        scope = {
+            "includedPaths": ["Electrical", "Xrefs"],
+            "excludedPaths": ["Electrical\\Product Literature"],
+            "excludeArchiveFolders": True,
+        }
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            res = self.api.copy_project_locally(self.server_dir, sync_scope=scope)
+
+        self.assertEqual("success", res["status"])
+        local_root = res["localProjectPath"]
+        self.assertTrue(os.path.exists(os.path.join(local_root, "Electrical", "E01.dwg")))
+        self.assertTrue(os.path.exists(os.path.join(local_root, "Xrefs", "x-bg.dwg")))
+        self.assertFalse(os.path.exists(os.path.join(local_root, "Electrical", "Archive", "old.dwg")))
+        self.assertFalse(os.path.exists(os.path.join(local_root, "Electrical", "Product Literature", "cut.pdf")))
+
+    def test_preview_sync_folder_children_supports_nested_levels_and_archive_flag(self):
+        self._write(self.server_dir, os.path.join("Electrical", "Archive", "2025", "old.dwg"), "old")
+        self._write(self.server_dir, os.path.join("Electrical", "Checkset", "E01.pdf"), "pdf")
+        self._write(self.server_dir, os.path.join("Xrefs", "bg.dwg"), "bg")
+
+        scope = {
+            "includedPaths": ["Electrical", "Xrefs"],
+            "excludedPaths": [],
+            "excludeArchiveFolders": True,
+        }
+        el_children = self.api.preview_sync_folder_children(
+            self.server_dir, "Electrical", sync_scope=scope
+        )
+        self.assertEqual("success", el_children["status"])
+        by_name = {item["name"]: item for item in el_children["children"]}
+        self.assertEqual("excluded", by_name["Archive"]["syncState"])
+        self.assertTrue(by_name["Archive"]["isArchiveFolder"])
+        self.assertTrue(by_name["Archive"]["hasChildFolders"])
+        self.assertEqual("included", by_name["Checkset"]["syncState"])
+        self.assertFalse(by_name["Checkset"]["isArchiveFolder"])
+
+    def test_compare_project_timestamps_respects_activity_cancellation(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "active")
+        self.api.cancel_activity("act-sync-cancel-1")
+        result = self.api.compare_project_timestamps(
+            self.local_dir,
+            self.server_dir,
+            sync_scope=self.api._get_default_sync_scope(),
+            activity_id="act-sync-cancel-1",
+        )
+        self.assertEqual("cancelled", result["status"])
+
+    def test_copy_project_locally_respects_activity_cancellation(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "active")
+        docs_root = os.path.join(self.temp_dir, "DocsCancel")
+        self.api.cancel_activity("act-download-cancel-1")
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            result = self.api.copy_project_locally(
+                self.server_dir,
+                launch_context={"activityId": "act-download-cancel-1"},
+                sync_scope=self.api._get_default_sync_scope(),
+            )
+        self.assertEqual("cancelled", result["status"])
+
+    def test_copy_project_locally_honors_explicit_non_discipline_folders_despite_context_sync_scope(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "elec")
+        self._write(self.server_dir, os.path.join("Mechanical", "M01.dwg"), "mech")
+        self._write(self.server_dir, os.path.join("Plumbing", "P01.dwg"), "plumb")
+        docs_root = os.path.join(self.temp_dir, "DocsExplicit")
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            res = self.api.copy_project_locally(
+                self.server_dir,
+                launch_context={"syncScope": self.api._get_default_sync_scope()},
+                selected_folder_names=["Mechanical", "Plumbing"],
+            )
+
+        self.assertEqual("success", res["status"])
+        local_root = res["localProjectPath"]
+        self.assertTrue(os.path.exists(os.path.join(local_root, "Mechanical", "M01.dwg")))
+        self.assertTrue(os.path.exists(os.path.join(local_root, "Plumbing", "P01.dwg")))
+        self.assertFalse(os.path.exists(os.path.join(local_root, "Electrical", "E01.dwg")))
+
+    def test_scope_expansion_reports_missing_files_and_empty_directories_for_non_discipline_folders(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "elec")
+        self._write(self.local_dir, os.path.join("Electrical", "E01.dwg"), "elec")
+        self._write(self.server_dir, os.path.join("Mechanical", "M01.dwg"), "mech")
+        os.makedirs(os.path.join(self.server_dir, "Plumbing"), exist_ok=True)
+        os.makedirs(os.path.join(self.server_dir, "Plumbing", "Archive"), exist_ok=True)
+
+        expanded_scope = {
+            "includedPaths": ["Electrical", "Xrefs", "Mechanical", "Plumbing"],
+            "excludedPaths": [],
+            "excludeArchiveFolders": True,
+        }
+        cmp_res = self.api.compare_project_timestamps(
+            self.local_dir, self.server_dir, sync_scope=expanded_scope
+        )
+        self.assertEqual("success", cmp_res["status"])
+        mech_candidates = [
+            item for item in cmp_res["serverToLocalCandidates"]
+            if os.path.normpath(item["relativePath"]) == os.path.normpath("Mechanical/M01.dwg")
+        ]
+        self.assertEqual(1, len(mech_candidates))
+        self.assertEqual("missing", mech_candidates[0]["changeType"])
+        self.assertTrue(mech_candidates[0]["selectedByDefault"])
+        self.assertIn("Plumbing", cmp_res["missingLocalDirectories"])
+        self.assertNotIn(os.path.join("Plumbing", "Archive"), cmp_res["missingLocalDirectories"])
+
+        dir_res = self.api.ensure_sync_scope_local_directories(
+            self.local_dir,
+            self.server_dir,
+            cmp_res["missingLocalDirectories"],
+            sync_scope=expanded_scope,
+        )
+        self.assertEqual("success", dir_res["status"])
+        self.assertTrue(os.path.isdir(os.path.join(self.local_dir, "Plumbing")))
+        self.assertFalse(os.path.exists(os.path.join(self.local_dir, "Plumbing", "Archive")))
 
 
 if __name__ == "__main__":

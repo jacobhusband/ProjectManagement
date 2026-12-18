@@ -462,19 +462,19 @@ class CopyProjectLocallyBackendTests(unittest.TestCase):
             )
             folder_names = [entry["name"] for entry in result["folderOptions"]]
             self.assertEqual(
-                ["Arch", "Documents", "Electrical", "Mechanical", "RFI", "Xrefs", "Specs"],
+                ["Electrical", "Mechanical", "Xrefs", "Arch", "Documents", "RFI", "Specs"],
                 folder_names,
             )
             selection_lookup = {
                 entry["name"]: bool(entry["selectedByDefault"])
                 for entry in result["folderOptions"]
             }
-            self.assertTrue(selection_lookup["Arch"])
+            self.assertFalse(selection_lookup["Arch"])
             self.assertTrue(selection_lookup["Electrical"])
             self.assertTrue(selection_lookup["Mechanical"])
             self.assertTrue(selection_lookup["Xrefs"])
-            self.assertTrue(selection_lookup["Documents"])
-            self.assertTrue(selection_lookup["RFI"])
+            self.assertFalse(selection_lookup["Documents"])
+            self.assertFalse(selection_lookup["RFI"])
             self.assertFalse(selection_lookup["Specs"])
             folder_lookup = {entry["name"]: entry for entry in result["folderOptions"]}
             self.assertTrue(folder_lookup["Electrical"]["hasChildFolders"])
@@ -770,14 +770,14 @@ class CopyProjectLocallyBackendTests(unittest.TestCase):
             self.assertEqual("success", result["status"])
             self.assertEqual(["Electrical"], result["copiedFolders"])
             self.assertEqual(
-                ["Arch", "Xrefs", "Documents", "RFI"],
+                ["Xrefs"],
                 result["missingServerFolders"],
             )
-            self.assertTrue((local_project_path / "Arch").exists())
+            self.assertFalse((local_project_path / "Arch").exists())
             self.assertTrue((local_project_path / "Electrical" / "power.dwg").exists())
             self.assertTrue((local_project_path / "Xrefs").exists())
-            self.assertTrue((local_project_path / "Documents").exists())
-            self.assertTrue((local_project_path / "RFI").exists())
+            self.assertFalse((local_project_path / "Documents").exists())
+            self.assertFalse((local_project_path / "RFI").exists())
 
 
 class LocalProjectManagerBackendTests(unittest.TestCase):
@@ -1495,7 +1495,10 @@ class LocalProjectManagerUiTests(unittest.TestCase):
         self.assertIn('id="localProjectManagerCopyToServerBtn"', html)
         self.assertIn('id="localProjectManagerPullFromServerBtn"', html)
         self.assertIn('id="localProjectManagerAutoEnableInput"', html)
-        self.assertIn("Work Locally", normalized_html)
+        self.assertIn('id="localProjectManagerFoldersTabBtn"', html)
+        self.assertIn('id="localProjectManagerDismissNoticeBtn"', html)
+        self.assertIn("Project Sync", normalized_html)
+        self.assertIn("Synced Folders", normalized_html)
         self.assertIn("Copy Local Changes to Server", normalized_html)
         self.assertIn("Pull Server Updates", normalized_html)
         self.assertNotIn('id="localProjectManagerCopyTabBtn"', html)
@@ -1544,8 +1547,8 @@ class LocalProjectManagerUiTests(unittest.TestCase):
         self.assertIn("void runLocalProjectManager(launchContext);", text)
         self.assertIn('toolId: "toolCopyProjectLocally"', text)
         self.assertIn('message: "Copying selected folders..."', text)
-        self.assertIn('message: "Copying server files to local..."', text)
-        self.assertIn('message: "Copying local changes to server..."', text)
+        self.assertIn('message: "Downloading server files to local..."', text)
+        self.assertIn('message: "Uploading local changes to server..."', text)
         self.assertIn("completeActivity(activityId, {", text)
         self.assertIn(
             "const managerResult = await openCopyProjectLocallyDialog(",

@@ -41,7 +41,7 @@ GEMINI_HYDROGEN_MODEL = "gemini-4-hydrogen"
 DEFAULT_STUDIO_MODELS = (GEMINI_HYDROGEN_MODEL,)
 
 # Fast multimodal classifier for pre-sorting raw site survey photos into buckets.
-GEMINI_DECISION_MODEL = "gemini-decision-1"
+GEMINI_DECISION_MODEL = "gemini-decision-2"
 GEMINI_DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DECISION_SORT_MAX_EDGE = 768
 DECISION_SORT_BATCH_SIZE = 18
@@ -1542,7 +1542,7 @@ def _extract_photo_capture_timestamp(path: Path) -> Tuple[Optional[float], str]:
 
 
 def _encode_source_for_decision_api(source: Dict[str, Any], max_edge: int = DECISION_SORT_MAX_EDGE) -> str:
-    """Return compact JPEG base64 string suitable for fast gemini-decision-1 sorting."""
+    """Return compact JPEG base64 string suitable for fast gemini-decision-2 sorting."""
     path = Path(str(source.get("path") or ""))
     if not path.exists():
         raise FileNotFoundError(f"Source file not found: {path}")
@@ -1569,13 +1569,13 @@ def _format_decision_api_error(exc: Exception) -> str:
     lower = msg.lower()
     if any(k in lower for k in ("401", "403", "api_key_invalid", "invalid api key", "permission")):
         return (
-            "Google rejected your API key for gemini-decision-1. Check your Google AI Studio key "
+            "Google rejected your API key for gemini-decision-2. Check your Google AI Studio key "
             "in Settings and try again."
         )
     if any(k in lower for k in ("429", "resource_exhausted", "rate limit", "quota")):
-        return "gemini-decision-1 rate limit reached. Wait a few seconds and try sorting again."
+        return "gemini-decision-2 rate limit reached. Wait a few seconds and try sorting again."
     if any(k in lower for k in ("503", "504", "timeout", "timed out", "unavailable")):
-        return "gemini-decision-1 is temporarily busy. Please try again in a moment."
+        return "gemini-decision-2 is temporarily busy. Please try again in a moment."
     return f"Auto-sort failed: {msg}"
 
 
@@ -1589,7 +1589,7 @@ def sort_survey_photos_with_decision_api(
     http_post: Optional[Callable[..., Any]] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> Dict[str, Any]:
-    """Use gemini-decision-1 (/v1beta/decisions) to rapidly auto-bucket site survey photos.
+    """Use gemini-decision-2 (/v1beta/decisions) to rapidly auto-bucket site survey photos.
 
     Evaluates bucket role, breaker coverage section (upper/middle/lower), and optional
     multi-panel boundary splits in a single forward pass per batch (0 output tokens).

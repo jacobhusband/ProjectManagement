@@ -252,6 +252,8 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
                 listing = self.api.list_project_titleblocks(context)
                 self.assertEqual([{'path': str(border), 'titleblock': True, 'source': str(sheet)}],
                                  listing['references'])
+                self.assertFalse(listing['incomplete'])
+                self.assertEqual(str(sheet), listing['scannedSheet'])
                 result = self.api.open_project_cad_files(context, [str(sheet), str(border)])
                 self.assertEqual('success', result['status'])
                 doc.Activate.assert_called_once_with()
@@ -263,6 +265,33 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
                 self.assertEqual(2, active.call_count)
                 launch.assert_not_called()
                 start.assert_not_called()
+
+    def test_list_project_titleblocks_scans_only_one_sheet(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            electrical = root / 'Electrical'
+            electrical.mkdir()
+            (electrical / 'Border.dwg').touch()
+            first_sheet = electrical / 'E00.00 Cover sheet.dwg'
+            second_sheet = electrical / 'E01.00 Power.dwg'
+            third_sheet = electrical / 'E02.00 Lighting.dwg'
+            border = root / 'Xrefs' / 'X-TB.dwg'
+            border.parent.mkdir()
+            for path in (first_sheet, second_sheet, third_sheet, border):
+                path.touch()
+            context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
+            rows = [{'sourceDwg': str(first_sheet), 'references': [{'path': r'..\Xrefs\X-TB.dwg', 'space': 'paper'}]}]
+            with patch.object(self.api, '_read_workflow_xref_scan_results', return_value=rows) as scan_mock, \
+                    patch.object(self.api, 'get_user_settings', return_value={}):
+                listing = self.api.list_project_titleblocks(context)
+            scan_mock.assert_called_once_with({}, [str(first_sheet)])
+            self.assertEqual('success', listing['status'])
+            self.assertFalse(listing['incomplete'])
+            self.assertEqual(str(first_sheet), listing['scannedSheet'])
+            self.assertEqual(
+                [{'path': str(border), 'titleblock': True, 'source': str(first_sheet)}],
+                listing['references'],
+            )
 
     @patch.object(Api, '_open_in_running_autocad', return_value=None)
     def test_open_project_cad_files_only_opens_working_drawings(self, running):
@@ -279,21 +308,356 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
             context = {'projectPath': str(project), 'discipline': 'Electrical'}
             paths = list(map(str, drawings))
             self.assertEqual(paths, self.api.list_project_cad_files(context)['files'])
+
+            class _FakeDoc:
+                def __init__(self, full_name):
+                    self.FullName = full_name
+                    self.Name = os.path.basename(full_name)
+                    self.activated = 0
+
+                def Activate(self):
+                    self.activated += 1
+
+                def GetVariable(self, name):
+                    return 0 if name == 'CMDACTIVE' else ''
+
+            class _FakeDocuments:
+                def __init__(self, initial):
+                    self._docs = list(initial)
+                    self.opened_order = []
+
+                @property
+                def Count(self):
+                    return len(self._docs)
+
+                def __iter__(self):
+                    return iter(list(self._docs))
+
+                def Open(self, path):
+                    self.opened_order.append(path)
+                    doc = _FakeDoc(path)
+                    self._docs.append(doc)
+                    return doc
+
+            fake_app = MagicMock()
+            fake_docs = _FakeDocuments([_FakeDoc(paths[0])])
+            fake_app.Documents = fake_docs
+            fake_app.ActiveDocument = fake_docs._docs[0]
+            fake_app.GetAcadState.return_value = MagicMock(IsQuiescent=True)
+            proc = MagicMock()
+            proc.poll.return_value = None
+
             with patch.object(self.api, 'get_user_settings', return_value={'autocadPath': 'acad.exe'}), \
                     patch.object(self.api, '_resolve_autocad_desktop_executable', return_value='acad.exe'), \
-                    patch('main.subprocess.Popen') as launch:
+                    patch.object(self.api, '_active_autocad', return_value=fake_app), \
+                    patch.object(self.api, '_AUTOCAD_COM_POLL_SECONDS', 0.001), \
+                    patch.object(self.api, '_AUTOCAD_COM_SETTLE_SECONDS', 0.0), \
+                    patch('main.subprocess.Popen', return_value=proc) as launch:
                 self.assertEqual('error', self.api.open_project_cad_files(context, [])['status'])
                 self.assertEqual('error', self.api.open_project_cad_files(context, paths + ['old.dwg'])['status'])
                 launch.assert_not_called()
                 result = self.api.open_project_cad_files(context, paths[1:])
                 launch.assert_called_once_with(['acad.exe', paths[1]])
-                self.api.open_project_cad_files(context, paths)
-                launch.assert_called_with(['acad.exe', *paths])
+                multi_result = self.api.open_project_cad_files(context, paths)
+                # Launches AutoCAD with ONLY the first drawing, then opens the rest via COM.
+                launch.assert_called_with(['acad.exe', paths[0]])
+                self.assertEqual('success', multi_result['status'])
+                self.assertEqual(paths, multi_result['opened'])
+                self.assertEqual([paths[1]], fake_docs.opened_order)
                 drawings[0].unlink()
                 self.assertEqual('error', self.api.open_project_cad_files(context, paths)['status'])
                 self.assertEqual(2, launch.call_count)
             self.assertEqual('success', result['status'])
             self.assertEqual(paths[1:], result['opened'])
+
+    def test_open_project_cad_files_waits_for_each_sheet_and_retries_com_busy(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            electrical = Path(temp_dir) / 'Electrical'
+            electrical.mkdir()
+            drawings = [electrical / name for name in ('E01.dwg', 'E02.dwg', 'E03.dwg')]
+            for drawing in drawings:
+                drawing.touch()
+            paths = list(map(str, drawings))
+            context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
+
+            class _ComBusyError(Exception):
+                hresult = -2147418111  # RPC_E_CALL_REJECTED
+
+            events = []
+
+            class _FakeDoc:
+                def __init__(self, full_name, app_ref):
+                    self.FullName = full_name
+                    self.Name = os.path.basename(full_name)
+                    self._app = app_ref
+
+                def Activate(self):
+                    events.append(('activate', self.Name))
+                    self._app.ActiveDocument = self
+
+                def GetVariable(self, name):
+                    if name == 'CMDACTIVE':
+                        return self._app.cmdactive
+                    return ''
+
+            class _FakeAutoCAD:
+                def __init__(self):
+                    self.Visible = False
+                    self._docs = []
+                    self.ActiveDocument = None
+                    self.quiescent_checks_remaining = 0
+                    self.cmdactive = 0
+                    self.pending_doc = None
+                    self.open_busy_once = True
+                    self.Documents = self._DocsCollection(self)
+
+                class _DocsCollection:
+                    def __init__(self, app_ref):
+                        self._app = app_ref
+
+                    @property
+                    def Count(self):
+                        return len(self._app._docs)
+
+                    def __iter__(self):
+                        return iter(list(self._app._docs))
+
+                    def Open(self, path):
+                        if self._app.open_busy_once and os.path.basename(path) == 'E02.dwg':
+                            self._app.open_busy_once = False
+                            events.append(('busy_open', os.path.basename(path)))
+                            raise _ComBusyError('Call was rejected by callee.')
+                        # Verify previous sheet was already confirmed loaded before next Open.
+                        events.append(('open_start', os.path.basename(path), len(self._app._docs)))
+                        doc = _FakeDoc(path, self._app)
+                        # Simulate asynchronous loading: not in Documents & busy for 2 polls.
+                        self._app.pending_doc = doc
+                        self._app.quiescent_checks_remaining = 2
+                        self._app.cmdactive = 1
+                        return doc
+
+                def GetAcadState(self):
+                    if self.quiescent_checks_remaining > 0:
+                        self.quiescent_checks_remaining -= 1
+                        if self.quiescent_checks_remaining == 0 and self.pending_doc is not None:
+                            self._docs.append(self.pending_doc)
+                            self.ActiveDocument = self.pending_doc
+                            events.append(('open_done', self.pending_doc.Name))
+                            self.pending_doc = None
+                            self.cmdactive = 0
+                        return MagicMock(IsQuiescent=False)
+                    return MagicMock(IsQuiescent=True)
+
+            fake_app = _FakeAutoCAD()
+            # E01 is already open; E02 and E03 must be opened sequentially.
+            existing_e01 = _FakeDoc(paths[0], fake_app)
+            fake_app._docs.append(existing_e01)
+            fake_app.ActiveDocument = existing_e01
+
+            connect_attempts = [0]
+
+            def active_side_effect():
+                connect_attempts[0] += 1
+                if connect_attempts[0] == 1:
+                    raise _ComBusyError('Call was rejected by callee.')
+                return fake_app
+
+            with patch.object(self.api, '_active_autocad', side_effect=active_side_effect), \
+                    patch.object(self.api, '_is_autocad_running', return_value=True), \
+                    patch.object(self.api, '_AUTOCAD_COM_POLL_SECONDS', 0.001), \
+                    patch.object(self.api, '_AUTOCAD_COM_SETTLE_SECONDS', 0.0), \
+                    patch('main.subprocess.Popen') as launch:
+                result = self.api.open_project_cad_files(context, paths)
+
+            launch.assert_not_called()
+            self.assertEqual('success', result['status'])
+            self.assertEqual(paths, result['opened'])
+            self.assertEqual([paths[0]], result['activated'])
+            self.assertEqual(2, connect_attempts[0])
+            # Confirm E02 finished opening ('open_done') BEFORE E03's Open ('open_start') was called.
+            self.assertEqual(
+                [
+                    ('activate', 'E01.dwg'),
+                    ('busy_open', 'E02.dwg'),
+                    ('open_start', 'E02.dwg', 1),
+                    ('open_done', 'E02.dwg'),
+                    ('open_start', 'E03.dwg', 2),
+                    ('open_done', 'E03.dwg'),
+                ],
+                events,
+            )
+
+    def test_open_project_cad_files_cancels_cleanly_between_sheets(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            electrical = Path(temp_dir) / 'Electrical'
+            electrical.mkdir()
+            drawings = [electrical / name for name in ('E01.dwg', 'E02.dwg', 'E03.dwg')]
+            for drawing in drawings:
+                drawing.touch()
+            paths = list(map(str, drawings))
+            context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
+            activity_id = 'open-sheets-cancel-test'
+
+            class _FakeDoc:
+                def __init__(self, full_name):
+                    self.FullName = full_name
+                    self.Name = os.path.basename(full_name)
+
+                def GetVariable(self, name):
+                    return 0
+
+            opened_docs = []
+
+            class _FakeDocuments:
+                @property
+                def Count(self):
+                    return len(opened_docs)
+
+                def __iter__(self):
+                    return iter(list(opened_docs))
+
+                def Open(inner_self, path):
+                    doc = _FakeDoc(path)
+                    opened_docs.append(doc)
+                    # User clicks Cancel right after sheet 1 starts opening.
+                    self.api.cancel_activity(activity_id)
+                    return doc
+
+            fake_app = MagicMock()
+            fake_app.Documents = _FakeDocuments()
+            fake_app.GetAcadState.return_value = MagicMock(IsQuiescent=True)
+
+            with patch.object(self.api, '_active_autocad', return_value=fake_app), \
+                    patch.object(self.api, '_is_autocad_running', return_value=True), \
+                    patch.object(self.api, '_AUTOCAD_COM_POLL_SECONDS', 0.001), \
+                    patch.object(self.api, '_AUTOCAD_COM_SETTLE_SECONDS', 0.0):
+                result = self.api.open_project_cad_files(context, paths, activity_id=activity_id)
+
+            self.assertEqual('cancelled', result['status'])
+            self.assertTrue(result.get('cancelled'))
+            # Sheet 2 and Sheet 3 were never opened after cancellation.
+            self.assertEqual([paths[0]], [d.FullName for d in opened_docs])
+
+    def test_open_project_cad_files_stops_queue_when_sheet_times_out(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            electrical = Path(temp_dir) / 'Electrical'
+            electrical.mkdir()
+            drawings = [electrical / name for name in ('E01.dwg', 'E02.dwg')]
+            for drawing in drawings:
+                drawing.touch()
+            paths = list(map(str, drawings))
+            context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
+
+            opened_calls = []
+
+            class _StuckDocuments:
+                Count = 0
+
+                def __iter__(self):
+                    return iter([])
+
+                def Open(self, path):
+                    opened_calls.append(path)
+                    return MagicMock(FullName=path)
+
+            fake_app = MagicMock()
+            fake_app.Documents = _StuckDocuments()
+            # Simulate modal dialog keeping AutoCAD non-quiescent.
+            fake_app.GetAcadState.return_value = MagicMock(IsQuiescent=False)
+
+            with patch.object(self.api, '_active_autocad', return_value=fake_app), \
+                    patch.object(self.api, '_is_autocad_running', return_value=True), \
+                    patch.object(self.api, '_AUTOCAD_COM_POLL_SECONDS', 0.005), \
+                    patch.object(self.api, '_AUTOCAD_READY_TIMEOUT_SECONDS', 0.02), \
+                    patch.object(self.api, '_AUTOCAD_OPEN_TIMEOUT_SECONDS', 0.02):
+                result = self.api.open_project_cad_files(context, paths)
+
+            self.assertEqual('error', result['status'])
+            self.assertEqual([], result['opened'])
+            self.assertEqual(2, len(result['failed']))
+            # Should not attempt to open E02 while AutoCAD is stuck.
+            self.assertEqual([], opened_calls)
+
+    def test_active_autocad_falls_back_to_versioned_progid(self):
+        class _UnavailableError(Exception):
+            hresult = -2147221021  # MK_E_UNAVAILABLE
+
+        fake_app = MagicMock()
+        tried = []
+
+        def fake_get_active(progid):
+            tried.append(progid)
+            if progid == 'AutoCAD.Application.25':
+                return fake_app
+            raise _UnavailableError('Operation unavailable')
+
+        fake_win32com_client = MagicMock(GetActiveObject=MagicMock(side_effect=fake_get_active))
+        fake_win32com = MagicMock(client=fake_win32com_client)
+
+        with patch.dict(sys.modules, {'win32com': fake_win32com, 'win32com.client': fake_win32com_client}), \
+                patch.object(Api, '_autocad_progids', return_value=['AutoCAD.Application', 'AutoCAD.Application.25']):
+            result = Api._active_autocad()
+
+        self.assertIs(fake_app, result)
+        self.assertEqual(['AutoCAD.Application', 'AutoCAD.Application.25'], tried)
+
+    @patch.object(Api, '_open_in_running_autocad', return_value=None)
+    def test_open_project_cad_files_startfile_hands_off_to_autocad_com(self, running):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            electrical = Path(temp_dir) / 'Electrical'
+            electrical.mkdir()
+            drawings = [electrical / name for name in ('E01.dwg', 'E02.dwg')]
+            for drawing in drawings:
+                drawing.touch()
+            paths = list(map(str, drawings))
+            context = {'projectPath': temp_dir, 'discipline': 'Electrical'}
+
+            class _FakeDoc:
+                def __init__(self, full_name):
+                    self.FullName = full_name
+                    self.Name = os.path.basename(full_name)
+
+                def GetVariable(self, name):
+                    return 0
+
+            class _FakeDocuments:
+                def __init__(self, initial):
+                    self._docs = list(initial)
+                    self.opened_via_com = []
+
+                @property
+                def Count(self):
+                    return len(self._docs)
+
+                def __iter__(self):
+                    return iter(list(self._docs))
+
+                def Open(self, path):
+                    self.opened_via_com.append(path)
+                    doc = _FakeDoc(path)
+                    self._docs.append(doc)
+                    return doc
+
+            fake_docs = _FakeDocuments([_FakeDoc(paths[0])])
+            fake_app = MagicMock()
+            fake_app.Documents = fake_docs
+            fake_app.ActiveDocument = fake_docs._docs[0]
+            fake_app.GetAcadState.return_value = MagicMock(IsQuiescent=True)
+
+            with patch.object(self.api, 'get_user_settings', return_value={}), \
+                    patch.object(self.api, '_is_autocad_running', return_value=True), \
+                    patch.object(self.api, '_active_autocad', return_value=fake_app), \
+                    patch.object(self.api, '_AUTOCAD_COM_POLL_SECONDS', 0.001), \
+                    patch.object(self.api, '_AUTOCAD_COM_SETTLE_SECONDS', 0.0), \
+                    patch.object(self.api, '_AUTOCAD_STARTFILE_HANDOFF_SECONDS', 0.2), \
+                    patch('main.os.startfile') as startfile:
+                result = self.api.open_project_cad_files(context, paths)
+
+            # Only sheet 1 uses os.startfile; sheet 2 hands off to AutoCAD COM sequentially.
+            startfile.assert_called_once_with(paths[0])
+            self.assertEqual([paths[1]], fake_docs.opened_via_com)
+            self.assertEqual('success', result['status'])
+            self.assertEqual(paths, result['opened'])
 
     @patch.object(Api, '_open_in_running_autocad', return_value=None)
     def test_open_project_cad_files_reports_partial_failure(self, running):

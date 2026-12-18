@@ -78,7 +78,7 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
 
         return project, [str(e_power), str(e_light)], new_plan, new_zip
 
-    def test_decision_1_preview_maps_renamed_plan_skips_titleblock_and_flags_identical_rcp(self):
+    def test_decision_2_preview_maps_renamed_plan_skips_titleblock_and_flags_identical_rcp(self):
         with tempfile.TemporaryDirectory(prefix="acies-nbg-") as temp_dir:
             project, dwgs, new_plan, new_zip = self._make_project(temp_dir)
             api = Api.__new__(Api)
@@ -107,7 +107,7 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
             def fake_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
                 captured_payloads.append((url, headers, json))
                 self.assertEqual(new_backgrounds.DECISION_URL, url)
-                self.assertEqual("gemini-decision-1", json["model"])
+                self.assertEqual("gemini-decision-2", json["model"])
                 # Never leak full drive paths into the AI payload.
                 serialized = __import__("json").dumps(json)
                 self.assertNotIn(str(project), serialized)
@@ -181,7 +181,7 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
                 preview = api.preview_new_backgrounds(launch_context, "act-1")
 
             self.assertEqual("success", preview["status"])
-            self.assertEqual("gemini-decision-1", preview["decisionEngine"])
+            self.assertEqual("gemini-decision-2", preview["decisionEngine"])
             self.assertEqual(1, len(captured_payloads))
             self.assertEqual(False, preview["cleanOptions"]["hatchColor"])
 
@@ -305,7 +305,7 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
 
             def fake_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
                 criteria = json["questions"]["match_0"]["criteria"]
-                # Old 2026-06-30 file must NOT even be offered to gemini-decision-1!
+                # Old 2026-06-30 file must NOT even be offered to gemini-decision-2!
                 for desc in criteria.values():
                     self.assertNotIn("2026-06-30 Updated SD CAD", desc)
                 new_id = next(

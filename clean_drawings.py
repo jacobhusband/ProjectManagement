@@ -253,7 +253,7 @@ def _pe_major_version(path):
         return None
 
 
-def plugin_for(acad):
+def plugin_for(acad, *, project_setup=False):
     acad = Path(acad)
     if acad.name.lower() != 'accoreconsole.exe' or not acad.is_file():
         raise ValueError('Select an installed AutoCAD Core Console in settings.')
@@ -269,15 +269,27 @@ def plugin_for(acad):
     # The app ships its own copy of the worker (build-config/fetch_clean_cad_worker.py),
     # so the AutoCAD plugin does not have to be installed. Source checkouts without that
     # copy fall back to an installed plugin.
+    def compatible(path):
+        if not path.is_file():
+            return False
+        if not project_setup:
+            return True
+        # The pinned release and newer local builds share a version number.
+        # Check the operation names in the .NET user-string heap.
+        data = path.read_bytes()
+        return all(op.encode('utf-16-le') in data for op in ('setup-inspect', 'setup-apply'))
+
     bundled = BUNDLED_WORKER_DIR / framework / WORKER_DLL
-    if bundled.is_file():
+    if compatible(bundled):
         return bundled
     plugins = Path(os.environ.get('APPDATA', '')) / 'Autodesk' / 'ApplicationPlugins'
     # Plugin releases after v0.3.0 ship one combined bundle; earlier ones a bundle per plugin.
     for bundle in ('ElectricalCommands.bundle', 'ElectricalCommands.CleanCADCommands.bundle'):
         dll = plugins / bundle / 'Contents' / framework / WORKER_DLL
-        if dll.is_file():
+        if compatible(dll):
             return dll
+    if project_setup:
+        raise FileNotFoundError('Start Project requires a CAD worker with setup-inspect and setup-apply support.')
     raise FileNotFoundError(
         'The Clean Drawings worker is missing from this installation. Reinstall the ACIES app, '
         'or run build-config/fetch_clean_cad_worker.py when running from source.')
@@ -396,17 +408,29 @@ def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda me
     folder.mkdir(parents=True)
     request, result = folder / 'request.json', folder / 'result.json'
     job = dict(job, ResultPath=str(result))
+    align_guides = job.pop('AlignTitleblockGuides', False) and job['Operation'] == 'setup-apply'
+    border = job.pop('ElectricalBorder', '') if job['Operation'] == 'setup-apply' else ''
+    check_grid = align_guides or bool(border)
     request.write_text(json.dumps(job), encoding='utf-8')
     script = folder / 'run.scr'
     # Paths are SCR arguments, not shell code. Reject line/quote injection.
-    if any(c in str(dll) for c in '\r\n"'):
+    plugins = [dll]
+    if check_grid:
+        plugins.append(BUNDLED_WORKER_DIR.parent / 'SheetSetup-bin' / Path(dll).parent.name / 'SheetSetup.dll')
+    if any(c in str(path) for path in plugins for c in '\r\n"'):
         raise ValueError('Invalid plugin path.')
     script_encoding = 'mbcs' if os.name == 'nt' else 'utf-8'
     script.write_text('(setq aciesCleanSecure (getvar "SECURELOAD"))\n'
-                      '(setvar "SECURELOAD" 0)\n_.NETLOAD\n"' + str(dll) + '"\n'
+                      '(setvar "SECURELOAD" 0)\n' +
+                      ''.join(f'_.NETLOAD\n"{path}"\n' for path in plugins) +
                       '(setvar "SECURELOAD" aciesCleanSecure)\n'
-                      'ACIESCLEANJOB\n_.QUIT\n_Y\n', encoding=script_encoding)
+                      'ACIESCLEANJOB\n' + ('ACIESALIGNGUIDES\n' if check_grid else '') +
+                      '_.QUIT\n_Y\n', encoding=script_encoding)
     env = dict(os.environ, ACIES_CLEAN_JOB=str(request))
+    if check_grid:
+        grid_result = folder / 'grid.json'
+        env.update(ACIES_GRID_RESULT=str(grid_result), ACIES_GRID_LAYOUT=job['Setup']['TargetLayoutName'],
+                   ACIES_GRID_PLAN='1' if align_guides else '0', ACIES_GRID_BORDER=border)
     profile_name = 'AciesCore' + token
     log_path = folder / 'worker.log'
     stage = {'scan': 'reference inspection', 'prepare': 'reference preparation',
@@ -457,7 +481,26 @@ def run_worker(acad, dll, drawing, job, workspace, timeout=300, notify=lambda me
     response = json.loads(result.read_text(encoding='utf-8-sig'))
     if code != 0 or not response.get('success'):
         raise RuntimeError(response.get('error') or f'Worker exited with code {code}; log: {folder / "worker.log"}')
-    return response.get('details', {})
+    details = response.get('details', {})
+    if check_grid:
+        if not grid_result.is_file():
+            raise RuntimeError(f'Titleblock guide check did not run. Log: {log_path}')
+        grid = json.loads(grid_result.read_text(encoding='utf-8-sig'))
+        if grid.get('error'):
+            raise RuntimeError(f"Titleblock guide alignment failed: {grid['error']}")
+        if grid.get('bounds') or grid.get('lettering'):
+            os.replace(grid_result.with_suffix('.dwg'), job['Output'])
+        if grid.get('lettering'):
+            details['electricalBorder'] = Path(border).name
+            details['lettering'] = grid['lettering']
+            if grid.get('templateScale'):
+                details['templateScale'] = grid['templateScale']
+        if grid.get('bounds'):
+            details['titleblockGuides'] = grid['bounds']
+        if grid.get('plan'):
+            for bar in details.get('viewTitleBars', []):
+                bar['x'], bar['y'] = grid['notes' if bar['title'].upper() == 'NOTES' else 'plan']
+    return details
 
 
 def _selected(root, relative):

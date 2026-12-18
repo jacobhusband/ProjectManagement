@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -68,17 +69,113 @@ jobs:
         run: |
           [System.IO.File]::WriteAllText((Join-Path $PWD ".env"), "", [System.Text.UTF8Encoding]::new($false))
 
-      - name: Build installer
+      # Stage 1: build dist\ACIES Scheduler first so binaries are signed BEFORE being
+      # zipped into the portable archive and embedded into the Inno Setup installer.
+      - name: Build application bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./build-config/build.ps1
+          ./build-config/build.ps1 -SkipPackaging
 
-      - name: Upload artifact
+      # Azure Artifact Signing (formerly Trusted Signing) runs automatically once the
+      # GitHub repository secrets and variables documented in docs/code-signing.md are set.
+      - name: Check code-signing configuration
+        id: signing
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT_NAME: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          AZURE_SIGNING_CERT_PROFILE_NAME: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            'AZURE_CLIENT_ID',
+            'AZURE_TENANT_ID',
+            'AZURE_SUBSCRIPTION_ID',
+            'AZURE_SIGNING_ENDPOINT',
+            'AZURE_SIGNING_ACCOUNT_NAME',
+            'AZURE_SIGNING_CERT_PROFILE_NAME'
+          )
+          $missing = @($required | Where-Object {
+            [string]::IsNullOrWhiteSpace((Get-Item "Env:$_" -ErrorAction SilentlyContinue).Value)
+          })
+          if ($missing.Count -eq 0) {
+            $bundleFiles = @(& ./build-config/sign-targets.ps1 -BundleDir "dist\ACIES Scheduler")
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "bundle_files=$($bundleFiles -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Azure Artifact Signing is configured ($($bundleFiles.Count) bundle binaries queued)."
+          } else {
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "::warning title=Unsigned release::Azure Artifact Signing is not configured (missing: $($missing -join ', ')). Publishing unsigned binaries."
+          }
+
+      - name: Azure login
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign application binaries
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+          files: ${{ steps.signing.outputs.bundle_files }}
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify application signatures
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build-config/sign-targets.ps1 -BundleDir "dist\ACIES Scheduler" -Verify
+
+      # Stage 2: package the (now-signed) bundle into both the portable zip and installer.
+      - name: Package portable archive and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build-config/build.ps1 -PackageOnly
+
+      - name: Sign installer
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_CERT_PROFILE_NAME }}
+          files: ${{ github.workspace }}\dist\setup\acies-scheduler-setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify installer signature
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build-config/sign-targets.ps1 -InstallerPath "dist\setup\acies-scheduler-setup.exe" -Verify
+
+      - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: acies-scheduler-setup
           path: dist/setup/acies-scheduler-setup.exe
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: acies-scheduler-portable
+          path: dist/portable/acies-scheduler-portable.zip
 
       # GitHub's generated notes only list merged pull requests, so a release made from
       # direct commits would have almost none. Write release-notes/<tag>.md (for example
@@ -98,7 +195,9 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/setup/acies-scheduler-setup.exe
+          files: |
+            dist/setup/acies-scheduler-setup.exe
+            dist/portable/acies-scheduler-portable.zip
           body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           name: ${{ github.ref_name }}

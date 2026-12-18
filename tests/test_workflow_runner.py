@@ -921,6 +921,32 @@ class CleanXrefsSelectBeforeQueueTests(unittest.TestCase):
         self.assertEqual(r"P:\260011 Example\Arch", command[command.index("-DefaultDirectory") + 1])
         auto_mock.assert_not_called()
 
+    def test_force_manual_selection_skips_workroom_auto_match_and_opens_picker(self):
+        with tempfile.TemporaryDirectory(prefix="acies-xref-force-manual-") as temp_dir:
+            project, _sheet, _older_rcp, _zip_path = self._project_with_backgrounds(temp_dir)
+            commands = []
+
+            def fake_script(command):
+                commands.append(command)
+                Path(command[command.index("-SelectionOutputPath") + 1]).write_text("[]", encoding="utf-8")
+                return 0, ""
+
+            launch_context = {
+                "source": "workroom",
+                "projectPath": str(project),
+                "discipline": "Mechanical",
+                "forceManualSelection": True,
+            }
+            with patch.object(self.api, "get_user_settings", return_value=self.settings), \
+                    patch.object(self.api, "_find_new_background_sources") as find_mock, \
+                    patch.object(self.api, "_run_selection_script", side_effect=fake_script):
+                result = self.api.select_clean_xrefs_sources(launch_context, "activity-manual")
+
+            self.assertEqual("cancelled", result["status"])
+            find_mock.assert_not_called()
+            self.assertEqual(1, len(commands))
+            self.assertEqual(str(project / "Arch"), commands[0][commands[0].index("-DefaultDirectory") + 1])
+
     def test_cancelled_pick_starts_nothing(self):
         result, commands, _ = self._select(None, {"source": "none"}, [])
 

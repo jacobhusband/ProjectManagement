@@ -5,6 +5,122 @@ import pytest
 from pathlib import Path
 
 import project_setup_cad
+import project_setup
+
+
+@pytest.mark.parametrize("failure", ["prep", "xref", "viewport", "race", ""])
+def test_pending_lighting_sheet_preserves_existing_rcp(tmp_path, failure):
+    arch, xrefs, elec, tpl = (tmp_path / name for name in ("Arch", "Xrefs", "Electrical", "Template"))
+    for folder in (arch, xrefs, elec, tpl):
+        folder.mkdir()
+    acad = tmp_path / "accoreconsole.exe"
+    acad.touch()
+    name = "3969- A3- RCP.dwg"
+    (arch / name).write_bytes(b"latest")
+    (xrefs / name).write_bytes(b"older")
+    (xrefs / ("ACIES-BG-01-" + name)).write_bytes(b"prior")
+    sheet = elec / "E-2 Lighting.dwg"
+    source = tpl / sheet.name
+    source.write_bytes(b"blank")
+    other = elec / "E-1 Power.dwg"
+    other.write_bytes(b"existing")
+    pending = {}
+    summary = project_setup.execute_plan([
+        dict(kind="sheet", source=str(source), target=str(target)) for target in (sheet, other)
+    ], pending_sheets=pending)
+    assert pending == {str(sheet): str(source)}
+    assert not summary["copied"] and not sheet.exists()
+    selection = project_setup_cad.discover_arch_backgrounds(arch, xrefs, acad)["recommended"]
+    assert selection["rcpId"] == f"file::{arch / name}"
+    selection["titleblockId"] = ""
+
+    def worker(acad, dll, drawing, job, workspace):
+        assert not sheet.exists()
+        if job["Operation"] == "setup-inspect":
+            return {"files": []}
+        if job["Operation"] == "setup-prep-xref":
+            assert drawing.read_bytes() == b"latest"
+            if not failure:
+                (xrefs / ("ACIES-BG-02-" + name)).write_bytes(b"concurrent")
+            if failure != "prep":
+                Path(job["Output"]).write_bytes(b"clean")
+            return {"modelExtents": dict(minX=0, minY=0, maxX=1200, maxY=600)}
+        assert job["Operation"] == "setup-apply"
+        prefix = "ACIES-BG-02-" if failure else "ACIES-BG-03-"
+        assert job["Setup"]["Xrefs"][0]["Path"] == "..\\Xrefs\\" + prefix + name
+        assert (workspace / "Xrefs" / (prefix + name)).read_bytes() == b"clean"
+        if failure == "race":
+            sheet.write_bytes(b"user")
+        Path(job["Output"]).write_bytes(b"configured")
+        return {"attachedXrefs": int(failure != "xref"), "viewportCreated": failure != "viewport"}
+
+    def apply():
+        return project_setup_cad.apply_backgrounds(
+            copied_sheets=[], pending_sheets=pending, electrical_folder=elec, xrefs_folder=xrefs,
+            template_folder=tpl, arch_folder=arch, style="E-0", selection=selection,
+            autocad_path=acad, worker=worker, dll=Path("fake.dll"))
+
+    if failure == "prep":
+        with pytest.raises(ValueError, match="prepared Xref"):
+            apply()
+        assert not sheet.exists()
+    else:
+        result = apply()
+        assert bool(result["failed"]) == bool(failure)
+        if failure == "race":
+            assert sheet.read_bytes() == b"user"
+        elif failure:
+            assert not sheet.exists()
+        else:
+            assert sheet.read_bytes() == b"configured"
+            assert result["sheetsConfigured"][0]["file"] == str(sheet)
+            assert (xrefs / ("ACIES-BG-02-" + name)).read_bytes() == b"concurrent"
+            assert (xrefs / ("ACIES-BG-03-" + name)).read_bytes() == b"clean"
+    assert other.read_bytes() == b"existing"
+    assert source.read_bytes() == b"blank"
+    assert (xrefs / name).read_bytes() == b"older"
+    assert (xrefs / ("ACIES-BG-01-" + name)).read_bytes() == b"prior"
+
+
+@pytest.mark.parametrize("match", [True, False])
+def test_electrical_border_is_shared_only_for_matched_sheet_fields(tmp_path, match):
+    arch, xrefs, elec, tpl = (tmp_path / name for name in ("Arch", "Xrefs", "Electrical", "Template"))
+    for folder in (arch, xrefs, elec, tpl):
+        folder.mkdir()
+    acad = tmp_path / "accoreconsole.exe"
+    acad.touch()
+    (xrefs / "x-TB.dwg").write_bytes(b"original")
+    (xrefs / "ACIES-BG-01-E-TB.dwg").write_bytes(b"prior")
+    names = ["E-0 Cover.dwg", "E-5 Schedules.dwg"]
+    manifest = {"sheets": [{"fileName": n, "defaultSheetTitle": n[4:-4]} for n in names]}
+    (tpl / "template_manifest.json").write_text(json.dumps(manifest))
+    for name in names:
+        (tpl / name).write_bytes(b"template")
+
+    def worker(acad, dll, drawing, job, workspace):
+        assert job["Operation"] == "setup-apply"
+        assert not job.get("AlignTitleblockGuides")
+        path = Path(job["ElectricalBorder"])
+        assert path == workspace / "Xrefs" / "ACIES-BG-02-E-TB.dwg"
+        Path(job["Output"]).write_bytes(b"sheet")
+        if not match:
+            return {}
+        if not path.exists():
+            path.write_bytes(b"blank attributes")
+        return {"electricalBorder": path.name}
+
+    result = project_setup_cad.apply_backgrounds(
+        copied_sheets=[], pending_sheets={elec / n: tpl / n for n in names},
+        electrical_folder=elec, xrefs_folder=xrefs, template_folder=tpl, arch_folder=arch,
+        style="E-0", selection={"titleblockId": ""}, autocad_path=acad, worker=worker, dll=Path("fake.dll"))
+    assert not result["failed"] and len(result["sheetsConfigured"]) == 2
+    assert (xrefs / "x-TB.dwg").read_bytes() == b"original"
+    assert (xrefs / "ACIES-BG-01-E-TB.dwg").read_bytes() == b"prior"
+    variant = xrefs / "ACIES-BG-02-E-TB.dwg"
+    assert variant.exists() == match
+    if match:
+        assert variant.read_bytes() == b"blank attributes"
+        assert result["electricalBorder"] == str(variant)
 
 
 def test_load_template_manifest_reads_file(tmp_path):
@@ -130,6 +246,7 @@ def test_apply_backgrounds_orchestration_with_mock_worker(tmp_path, second_only,
             Path(job["Output"]).write_bytes(b"xref-clean")
             return {"insunits": 1, "modelExtents": {"minX": 0, "minY": 0, "maxX": 1000, "maxY": 600}}
         if op == "setup-apply":
+            assert job["AlignTitleblockGuides"]
             assert job["Setup"]["PageSetupName"] == "ACIES-24x36"
             assert job["Setup"]["SheetNumber"] == "E01.00"
             assert job["Setup"]["ExactViewport"]["CustomScale"] == 1.0 / 48.0

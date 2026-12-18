@@ -31,6 +31,12 @@ FRAMEWORKS = ("net48", "net8.0-windows")
 WORKER_DLL = "AutoCADCommands.CleanCADCommands.dll"
 # The bundle's other command DLLs are separate plugins Clean Drawings never loads.
 OTHER_COMMAND_PREFIX = "autocadcommands."
+# Libraries shipped in ElectricalCommands for Excel/OpenXML commands that CleanCADCommands does not reference.
+UNUSED_WORKER_DLLS = frozenset({
+    "documentformat.openxml.dll",
+    "documentformat.openxml.framework.dll",
+    "microsoft.office.interop.excel.dll",
+})
 VERSION_FILE = "version.txt"
 
 DEFAULT_TARGET = Path(__file__).resolve().parent.parent / "scripts" / "CleanCAD-bin"
@@ -57,6 +63,8 @@ def worker_files(names):
         if len(relative) == 1 and not filename.endswith(".dll"):
             continue
         if filename.startswith(OTHER_COMMAND_PREFIX) and filename != WORKER_DLL.lower():
+            continue
+        if filename in UNUSED_WORKER_DLLS:
             continue
         picked[name] = (framework, PurePosixPath(*relative))
     return picked
@@ -95,7 +103,16 @@ def is_current(target):
         version = (target / VERSION_FILE).read_text(encoding="utf-8").strip()
     except OSError:
         return False
-    return version == PLUGIN_VERSION and all((target / fw / WORKER_DLL).is_file() for fw in FRAMEWORKS)
+    if version != PLUGIN_VERSION or not all((target / fw / WORKER_DLL).is_file() for fw in FRAMEWORKS):
+        return False
+    # Re-extract if an older cache still contains unused DLLs that are now stripped.
+    for fw in FRAMEWORKS:
+        fw_dir = target / fw
+        if fw_dir.is_dir():
+            for child in fw_dir.iterdir():
+                if child.name.lower() in UNUSED_WORKER_DLLS:
+                    return False
+    return True
 
 
 def main(argv):

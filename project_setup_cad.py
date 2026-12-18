@@ -463,6 +463,37 @@ def discover_arch_backgrounds(arch_folder, xrefs_folder, autocad_path="", projec
     rec_rcp = best_match(compatible_rcp)
     rec_site = best_match(_score_site_plan)
     zones = _discover_zones(sources)
+
+    # A same-named Xref can be a different issue or a previously cleaned plan.
+    # Only substitute an identical copy for the recommended architect source.
+    sources_by_id = {item["id"]: item for item in sources}
+    xref_id_by_name = {
+        item["fileName"].lower(): item["id"]
+        for item in sources
+        if item["origin"] == "xrefs"
+    }
+
+    def _prefer_existing_xref(source_id):
+        item = sources_by_id.get(source_id)
+        if item and item["origin"] == "arch":
+            existing_id = xref_id_by_name.get(item["fileName"].lower())
+            if existing_id:
+                try:
+                    if filecmp.cmp(item["path"], sources_by_id[existing_id]["path"], shallow=False):
+                        return existing_id
+                except OSError:
+                    pass
+        return source_id
+
+    rec_fp = _prefer_existing_xref(rec_fp)
+    rec_rcp = _prefer_existing_xref(rec_rcp)
+    rec_site = _prefer_existing_xref(rec_site)
+    for z in zones:
+        if z.get("floorPlanId"):
+            z["floorPlanId"] = _prefer_existing_xref(z["floorPlanId"])
+        if z.get("rcpId"):
+            z["rcpId"] = _prefer_existing_xref(z["rcpId"])
+
     recommended = {rec_tb, rec_fp, rec_rcp, rec_site}
     for z in zones:
         if z.get("floorPlanId"):
@@ -1312,6 +1343,7 @@ def _stand_in(root, projects, project_id, project_name, arch_folder, primary, ov
 def apply_backgrounds(
     *,
     copied_sheets,
+    pending_sheets=None,
     project_root="",
     projects=(),
     project_id="",
@@ -1327,11 +1359,11 @@ def apply_backgrounds(
     worker=clean_drawings.run_worker,
     dll=None,
 ):
-    """Runs headless Core Console background setup on newly copied E-sheets."""
+    """Configure new E-sheets. Pending targets are published only after CAD succeeds."""
     acad = Path(resolve_accoreconsole(autocad_path))
     if not acad.is_file():
         raise FileNotFoundError("AutoCAD Core Console (accoreconsole.exe) was not found.")
-    dll = dll or clean_drawings.plugin_for(acad)
+    dll = dll or clean_drawings.plugin_for(acad, project_setup=True)
 
     manifest = load_template_manifest(template_folder)
     conventions = manifest.get("conventions") or {}
@@ -1380,8 +1412,9 @@ def apply_backgrounds(
         chosen_ids["titleblock"] = ""
     elif chosen_ids["titleblock"] and chosen_ids["titleblock"] not in source_map:
         raise ValueError("Selected titleblock is no longer available. Refresh Start Project.")
+    templates = {Path(target): Path(source) for target, source in (pending_sheets or {}).items()}
     sheet_paths = [
-        Path(p) for p in (copied_sheets or [])
+        Path(p) for p in (templates if pending_sheets is not None else copied_sheets or [])
         if str(p).lower().endswith(".dwg") and os.path.normcase(os.path.dirname(p)) == os.path.normcase(electrical_folder)
     ]
     if not sheet_paths:
@@ -1461,7 +1494,7 @@ def apply_backgrounds(
 
         # Use first copied E-sheet as seed DWG for read-only setup-inspect
         seed = workspace / "seed.dwg"
-        shutil.copy2(sheet_paths[0], seed)
+        shutil.copy2(templates.get(sheet_paths[0], sheet_paths[0]), seed)
 
         inspected_by_path = {}
         if inspect_list:
@@ -1693,16 +1726,18 @@ def apply_backgrounds(
             if src_info["fileName"].lower() == "x-tb.dwg":
                 raise ValueError("x-TB.dwg cannot also be a plan background.")
             notify(f"Preparing {role.replace('_', ' ')} Xref ({src_info['fileName']})...")
-            filename = src_info["fileName"]
-            if src_info["origin"] == "xrefs":
-                # Preserve both the architect's file and previous sheets' references.
-                for number in range(1, 10000):
-                    candidate = f"ACIES-BG-{number:02d}-{filename}"
-                    if not (Path(xrefs_folder) / candidate).exists():
-                        filename = candidate
-                        break
-                else:
-                    raise ValueError("Cannot allocate a new background Xref name.")
+            # Two issues or zones can have the same basename. Keep the selected
+            # source and reserve a unique output, even if a file arrives during prep.
+            def available_names():
+                original = src_info["fileName"]
+                for number in range(1 if src_info["origin"] == "xrefs" else 0, 10000):
+                    name = f"ACIES-BG-{number:02d}-{original}" if number else original
+                    if not (stage_xrefs / name).exists() and not (Path(xrefs_folder) / name).exists():
+                        yield name
+                raise ValueError("Cannot allocate a new background Xref name.")
+
+            names = available_names()
+            filename = next(names)
             out_xref = stage_xrefs / filename
             options = _shell_options(src_info, source_map.values(), workspace) if role == "floor_plan" else {}
             job = {"Operation": "setup-prep-xref", "Output": str(out_xref)}
@@ -1732,13 +1767,18 @@ def apply_backgrounds(
                 warnings.append(f"{filename}: {message}")
             if options and not (prep_res or {}).get("shellEntities"):
                 warnings.append(f"{src_info['fileName']}: could not verify the companion shell. Check exterior walls.")
-            if not out_xref.is_file():
-                return None
-            final_xref = Path(xrefs_folder) / filename
-            if final_xref.exists():
-                raise ValueError(f"Existing plan Xref preserved. Select {final_xref.name} from Xrefs.")
+            if not out_xref.is_file() or not out_xref.stat().st_size:
+                raise ValueError(f"Core Console did not write the prepared Xref for {filename}.")
             _copy_plan_files(external, Path(xrefs_folder))
-            with out_xref.open("rb") as source, final_xref.open("xb") as destination:
+            while True:
+                final_xref = Path(xrefs_folder) / filename
+                try:
+                    destination = final_xref.open("xb")
+                    break
+                except FileExistsError:
+                    filename = next(names)
+                    out_xref = out_xref.rename(stage_xrefs / filename)
+            with destination, out_xref.open("rb") as source:
                 shutil.copyfileobj(source, destination)
             xrefs_prepared.append(str(final_xref))
             vps = arch_info.get("viewports") or []
@@ -1797,6 +1837,16 @@ def apply_backgrounds(
             return None
 
         # 3. Configure each newly copied E-sheet
+        # The shared border may be in use by other disciplines. Reserve a
+        # separate name only for the attributed guide-grid layout.
+        electrical_border = None
+        if not titleblock_prepared and (stage_xrefs / "x-TB.dwg").is_file():
+            for n in range(1, 10000):
+                name = f"ACIES-BG-{n:02d}-E-TB.dwg"
+                if not (Path(xrefs_folder) / name).exists() and not (stage_xrefs / name).exists():
+                    electrical_border = stage_xrefs / name
+                    break
+        published_border = None
         for idx, sheet_path in enumerate(sheet_paths, start=1):
             notify(f"Configuring sheet {idx}/{len(sheet_paths)}: {sheet_path.name}...")
             parsed = project_setup.parse_sheet_file_name(sheet_path.name)
@@ -1887,19 +1937,37 @@ def apply_backgrounds(
 
             staged_in = stage_elec / f"in_{sheet_path.name}"
             staged_out = stage_elec / f"out_{sheet_path.name}"
-            shutil.copy2(sheet_path, staged_in)
             try:
-                apply_res = worker(
-                    acad,
-                    dll,
-                    staged_in,
-                    {"Operation": "setup-apply", "Output": str(staged_out), "Setup": setup_spec},
-                    workspace,
-                )
+                shutil.copy2(templates.get(sheet_path, sheet_path), staged_in)
+                job = {"Operation": "setup-apply", "Output": str(staged_out), "Setup": setup_spec}
+                if (plan_meta and role_info.get("needsViewport") and not setup_spec.get("SecondViewport")
+                        and setup_spec["ViewTitleBlockName"].lower() == "anno-title-r"
+                        and setup_spec["ViewportLayer"].lower() == "e-vport"
+                        and (stage_xrefs / "x-TB.dwg").is_file()):
+                    job["AlignTitleblockGuides"] = True
+                if (electrical_border and sheet_title
+                        and setup_spec["SheetTitleLayer"].upper() == "E-TTLB-TITLE"
+                        and setup_spec["SheetNumberLayer"].upper() == "E-TTLB-NO"):
+                    job["ElectricalBorder"] = str(electrical_border)
+                apply_res = worker(acad, dll, staged_in, job, workspace)
                 if setup_spec.get("SecondViewport") and (apply_res or {}).get("viewportCount") != 2:
                     raise ValueError("The CAD worker did not create both power views. Update the bundled worker.")
-                if staged_out.is_file():
-                    shutil.copy2(staged_out, sheet_path)
+                if staged_out.is_file() and staged_out.stat().st_size:
+                    if (apply_res or {}).get("electricalBorder") and not published_border:
+                        destination = Path(xrefs_folder) / electrical_border.name
+                        project_setup._copy_no_overwrite(electrical_border, destination)
+                        published_border = str(destination)
+                    if sheet_path in templates:
+                        if plan_meta and not (apply_res or {}).get("attachedXrefs"):
+                            raise ValueError(f"{sheet_path.name}: CAD did not attach {plan_meta['fileName']}.")
+                        if plan_meta and role_info.get("needsViewport") and not (apply_res or {}).get("viewportCreated"):
+                            raise ValueError(f"{sheet_path.name}: CAD did not create the plan viewport.")
+                        project_setup._copy_no_overwrite(staged_out, sheet_path)
+                    else:
+                        shutil.copy2(staged_out, sheet_path)
+                    if (apply_res or {}).get("templateScale"):
+                        warnings.append(f"{sheet_path.name}: template content fitted to the drawing area "
+                                        f"at {apply_res['templateScale']:.0%}. Review plotted readability.")
                     if role_info.get("needsViewport") and not (apply_res or {}).get("viewportCreated"):
                         warnings.append(f"{sheet_path.name}: no viewport created. Check the {bg_role.replace('_', ' ')} selection and drawing extents.")
                     elif bg_role == "floor_plan" and 0 < ((apply_res or {}).get("customScale") or 0) < 1/192:
@@ -1922,6 +1990,7 @@ def apply_backgrounds(
         "sheetSize": f"{sheet_width:g}x{sheet_height:g}",
         "xrefsPrepared": xrefs_prepared,
         "sheetsConfigured": sheets_configured,
+        "electricalBorder": published_border,
         "warnings": warnings,
         "failed": failed,
     }
@@ -2094,7 +2163,7 @@ def preview_floor_regions(project_root, arch, xrefs, source_id, autocad_path="")
         stage = Path(folder)
         local = _materialize_source(source, stage / "input")
         digest = hashlib.sha256(local.read_bytes()).hexdigest()
-        dll = clean_drawings.plugin_for(acad)
+        dll = clean_drawings.plugin_for(acad, project_setup=True)
         seed = stage / "seed.dwg"
         shutil.copyfile(local, seed)
 

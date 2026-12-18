@@ -52,7 +52,7 @@ const extract = name => source.match(new RegExp("^function " + name + "\\([\\s\\
       window.rows = [];
       window.pywebview = { api: {
         list_submittal_reviews: async () => structuredClone(rows),
-        suggest_rfi_folder: async () => ({ folders: ["A", "B"], selected: "A", message: "Suggested by gemini-decision-1." }),
+        suggest_rfi_folder: async () => ({ folders: ["A", "B"], selected: "A", message: "Suggested by gemini-decision-2." }),
         list_rfi_files: async folder => [folder + "/Question.png", folder + "/Plan.pdf"],
         suggest_rfi_question: async ({ folder, confirmed }, name, candidates) => {
           window.checkedFolder = { folder, confirmed };

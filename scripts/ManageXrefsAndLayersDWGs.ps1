@@ -556,7 +556,10 @@ else {
   Write-Host "PROGRESS: TRACE branch=manual_picker"
   Write-Host "PROGRESS: Waiting for user input..."
   $files = @(Show-DwgFileSelectionPrompt)
-  if ($files.Count -eq 0) { exit 0 }
+  if ($files.Count -eq 0) {
+    Write-Host "PROGRESS: CANCELLED: No files selected."
+    exit 2
+  }
 }
 
 $inputFolder = Get-ParentDirectory -Path ([string]$files[0])
@@ -1214,7 +1217,7 @@ try {
   $form.TopMost = $true
   $form.ShowInTaskbar = $true
   $form.MaximizeBox = $true
-  $form.MinimizeBox = $false
+  $form.MinimizeBox = $true
   $form.KeyPreview = $true
 
   # --- FOOTER (docked bottom) ---
@@ -1733,6 +1736,31 @@ try {
       }
     })
 
+  $activeEditTextBox = $null
+  $onEditTextChanged = {
+    if ($null -eq $grid.CurrentCell -or $grid.Columns[$grid.CurrentCell.ColumnIndex].Name -ne "NewPath") { return }
+    $liveText = if ($null -ne $activeEditTextBox) { ([string]$activeEditTextBox.Text).Trim() } else { "" }
+    if ($liveText) {
+      $applyButton.Enabled = $true
+      $applyButton.BackColor = if ($layersToDeleteSet.Count -gt 0) { $dangerColor } else { $accentColor }
+    }
+    else {
+      & $refreshApplyState
+    }
+  }
+
+  $grid.add_EditingControlShowing({
+      param($sender, $eventArgs)
+      if ($null -ne $activeEditTextBox) {
+        $activeEditTextBox.remove_TextChanged($onEditTextChanged)
+        $activeEditTextBox = $null
+      }
+      if ($eventArgs.Control -is [System.Windows.Forms.TextBox]) {
+        $activeEditTextBox = $eventArgs.Control
+        $activeEditTextBox.add_TextChanged($onEditTextChanged)
+      }
+    })
+
   $grid.add_CellEndEdit({
       param($sender, $eventArgs)
       if ($eventArgs.RowIndex -lt 0 -or $eventArgs.ColumnIndex -lt 0) { return }
@@ -2075,6 +2103,14 @@ try {
   }
 
   $applyButton.add_Click({
+      if ($grid.IsCurrentCellInEditMode) {
+        [void]$grid.EndEdit()
+      }
+      $pendingXrefs = @($sortedRows | Where-Object { $_.Editable -and -not [string]::IsNullOrWhiteSpace($_.NewPath) })
+      if ($pendingXrefs.Count -eq 0 -and ($layersToFreezeSet.Count + $layersToThawSet.Count + $layersToDeleteSet.Count) -eq 0) {
+        & $refreshApplyState
+        return
+      }
       if ($layersToDeleteSet.Count -gt 0) {
         $deletePreview = @($layersToDeleteSet | Sort-Object)
         $previewLines = @($deletePreview | Select-Object -First 12) -join "`r`n  - "
@@ -2111,6 +2147,7 @@ try {
       Show-FormWindow $form
       $form.Activate()
       $form.BringToFront()
+      $form.TopMost = $false
     })
 
   & $refreshLayerLists
@@ -2119,8 +2156,8 @@ try {
   Write-Host "PROGRESS: Modify XREFs & Layers dialog should be visible on the primary display."
   Write-Host "PROGRESS: TRACE branch=xrefs_and_layers_dialog"
   if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
-    Write-Host "PROGRESS: Modify XREFs & Layers cancelled."
-    exit 0
+    Write-Host "PROGRESS: CANCELLED: Modify XREFs & Layers cancelled."
+    exit 2
   }
 
   $changedOccurrences = @($sortedRows | Where-Object { $_.Editable -and -not [string]::IsNullOrWhiteSpace($_.NewPath) })
@@ -2166,13 +2203,49 @@ try {
   }
 
   # ---------------- 5) UNIFIED UPDATE PHASE (FAST .NET SINGLE-SESSION + LISP FALLBACK) ----------------
-  $plans = @($plansByDwg.Values | Sort-Object SourceDwg)
+  function Test-DwgOpenInAutoCad {
+    param([string]$DwgPath)
+    foreach ($lockExtension in @(".dwl", ".dwl2")) {
+      $lockPath = [System.IO.Path]::ChangeExtension($DwgPath, $lockExtension)
+      if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) { continue }
+      try {
+        $lockStream = [System.IO.File]::Open(
+          $lockPath,
+          [System.IO.FileMode]::Open,
+          [System.IO.FileAccess]::ReadWrite,
+          [System.IO.FileShare]::None)
+        $lockStream.Dispose()
+      }
+      catch [System.IO.IOException] {
+        return $true
+      }
+      catch {}
+    }
+    return $false
+  }
+
+  $allPlans = @($plansByDwg.Values | Sort-Object SourceDwg)
+  $plans = @()
   $fallbackPlans = New-Object 'System.Collections.Generic.List[object]'
   $failedDrawings = New-Object 'System.Collections.Generic.List[string]'
   $failedDetails = New-Object 'System.Collections.Generic.List[object]'
   $updatedXrefCount = 0
 
-  if ($stagedWorkerDll -and (Test-Path -LiteralPath $stagedWorkerDll -PathType Leaf)) {
+  foreach ($candidatePlan in $allPlans) {
+    $candidatePath = [string]$candidatePlan.SourceDwg
+    if (Test-DwgOpenInAutoCad -DwgPath $candidatePath) {
+      $openName = [IO.Path]::GetFileName($candidatePath)
+      $openReason = "Drawing is open in AutoCAD. Close it in AutoCAD and run Modify XREFs & Layers again."
+      Write-Host "PROGRESS: ERROR: $openName - $openReason"
+      $failedDrawings.Add($openName)
+      $failedDetails.Add([pscustomobject]@{ Name = $openName; Reason = $openReason })
+    }
+    else {
+      $plans += $candidatePlan
+    }
+  }
+
+  if ($plans.Count -gt 0 -and $stagedWorkerDll -and (Test-Path -LiteralPath $stagedWorkerDll -PathType Leaf)) {
     Write-Host "PROGRESS: Fast-updating $($plans.Count) drawing(s)..."
     $manifestPath = Join-Path $tempRoot "fast_update_manifest.tsv"
     $fastUpdateOutPath = Join-Path $tempRoot "fast_update_out.tsv"
@@ -2678,7 +2751,7 @@ try {
 
   if ($failedDrawings.Count -gt 0) {
     $first = $failedDetails[0]
-    $failedSummary = "$($failedDrawings.Count) of $($plans.Count) drawing(s) could not be fully verified. First failure: $($first.Name) :: $($first.Reason)"
+    $failedSummary = "$($failedDrawings.Count) of $($allPlans.Count) drawing(s) could not be fully verified. First failure: $($first.Name) :: $($first.Reason)"
     Write-Host "PROGRESS: ERROR: $failedSummary"
     exit 1
   }

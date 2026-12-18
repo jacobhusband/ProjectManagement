@@ -7,7 +7,7 @@ the plan in the app, and existing files are never overwritten.
 
 The naming style is decided from evidence gathered locally (the project's own
 drawings, the architect's sheet numbers under Arch/, and past projects for the
-same client or architect), optionally refined by Google's gemini-decision-1
+same client or architect), optionally refined by Google's gemini-decision-2
 Decisions API. Only file names and short project labels are sent, never paths
 or file contents.
 """
@@ -21,7 +21,7 @@ import time
 
 import requests
 
-DECISION_MODEL = "gemini-decision-1"
+DECISION_MODEL = "gemini-decision-2"
 DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 
 DEFAULT_TEMPLATE_FOLDER = os.path.join(
@@ -580,8 +580,8 @@ def decide_locally(evidence, template_set_id=""):
     }
 
 
-def decide_with_decision_1(evidence, template_sets, api_key, timeout=(5, 20)):
-    """Asks gemini-decision-1 for the naming style (and template set when there is a choice).
+def decide_with_decision_2(evidence, template_sets, api_key, timeout=(5, 20)):
+    """Asks gemini-decision-2 for the naming style (and template set when there is a choice).
 
     Returns (answers, None) or (None, reason). Sends names and labels only.
     """
@@ -657,19 +657,19 @@ def decide_with_decision_1(evidence, template_sets, api_key, timeout=(5, 20)):
     except requests.exceptions.HTTPError as exc:
         code = getattr(getattr(exc, "response", None), "status_code", None)
         if code in (401, 403):
-            return None, "Google rejected the API key for gemini-decision-1 — used local naming rules."
+            return None, "Google rejected the API key for gemini-decision-2 — used local naming rules."
         if code == 429:
-            return None, "gemini-decision-1 rate limit reached — used local naming rules."
-        return None, f"gemini-decision-1 HTTP error ({code or 'unknown'}) — used local naming rules."
+            return None, "gemini-decision-2 rate limit reached — used local naming rules."
+        return None, f"gemini-decision-2 HTTP error ({code or 'unknown'}) — used local naming rules."
     except requests.exceptions.Timeout:
-        return None, "gemini-decision-1 timed out — used local naming rules."
+        return None, "gemini-decision-2 timed out — used local naming rules."
     except Exception as exc:  # network down, bad JSON, ...
-        logging.warning("Start Project gemini-decision-1 unavailable (%s); using local rules.", type(exc).__name__)
-        return None, "gemini-decision-1 unavailable — used local naming rules."
+        logging.warning("Start Project gemini-decision-2 unavailable (%s); using local rules.", type(exc).__name__)
+        return None, "gemini-decision-2 unavailable — used local naming rules."
 
     answers = body.get("answers") if isinstance(body, dict) else None
     if not isinstance(answers, dict):
-        return None, "gemini-decision-1 returned an unexpected answer — used local naming rules."
+        return None, "gemini-decision-2 returned an unexpected answer — used local naming rules."
 
     result = {"elapsedMs": int(round((time.monotonic() - t0) * 1000))}
     style_answer = answers.get("sheet_style") or {}
@@ -682,7 +682,7 @@ def decide_with_decision_1(evidence, template_sets, api_key, timeout=(5, 20)):
         choice = set_answer["choice"]
         result["templateSet"] = "" if choice == "standard" else choice
     if "style" not in result:
-        return None, "gemini-decision-1 did not pick a style — used local naming rules."
+        return None, "gemini-decision-2 did not pick a style — used local naming rules."
     return result, None
 
 
@@ -785,8 +785,8 @@ def _safe_folder_name(value):
     return re.sub(r"\s+", " ", text)
 
 
-def execute_plan(items):
-    """Creates folders and copies files, never overwriting. Returns a summary."""
+def execute_plan(items, *, pending_sheets=None):
+    """Copy without overwriting. Optionally defer sheet creation to CAD setup."""
     created, copied, skipped, failed = [], [], [], []
     for item in items:
         target = item["target"]
@@ -806,6 +806,9 @@ def execute_plan(items):
                 skipped.append({"target": target, "reason": "File already exists; left unchanged."})
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
+            if pending_sheets is not None and item["kind"] == "sheet":
+                pending_sheets[target] = source
+                continue
             _copy_no_overwrite(source, target)
             copied.append(target)
         except Exception as exc:

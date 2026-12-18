@@ -89,7 +89,7 @@ namespace Acies.SheetSetup
         public StandardScale(string label, double ratio) { Label = label; Ratio = ratio; }
     }
 
-    public class Commands
+    public partial class Commands
     {
         private static readonly StandardScale[] ArchScalesInches = new[]
         {

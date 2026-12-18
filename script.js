@@ -319,9 +319,11 @@ const activityLaneState = {
 const ACTIVITY_SINGLE_RUN_TOOL_IDS = new Map([
   ["toolManageLayers", "toolManageLayers"],
   ["toolCleanXrefs", "toolCleanXrefs"],
+  ["toolCleanDrawings", "toolCleanDrawings"],
   // Workflow steps name the same tools without the "tool" prefix.
   ["manageLayers", "toolManageLayers"],
   ["cleanXrefs", "toolCleanXrefs"],
+  ["cleanDrawings", "toolCleanDrawings"],
 ]);
 const ACTIVITY_HISTORY_LIMIT = 200;
 const ACTIVITY_HISTORY_STATUS_LABELS = Object.freeze({
@@ -346,16 +348,22 @@ const ACTIVITY_RERUN_TOOL_IDS = new Set([
   "toolManageLayers",
   "toolRepairXrefPaths",
   "toolCleanXrefs",
+  "toolCleanDrawings",
   "toolCreateNarrativeTemplate",
   "toolCreatePlanCheckTemplate",
   "toolCircuitBreaker",
   "toolBackupDrawings",
 ]);
 const ACTIVITY_CANCELLABLE_TOOL_IDS = new Set([
+  "toolOpenCadFiles",
+  "toolTitleblock",
+  "toolCopyProjectLocally",
+  "toolProjectSyncCheck",
   "toolPublishDwgs",
   "toolManageLayers",
   "toolRepairXrefPaths",
   "toolCleanXrefs",
+  "toolCleanDrawings",
   "toolBackupDrawings",
   "toolWorkflow",
 ]);
@@ -2826,8 +2834,216 @@ function foldProjectSearchText(value) {
 
 function normalizeProjectSearchText(value) {
   return foldProjectSearchText(value)
+    .replace(/['’ʼ`′]/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+}
+
+function collapseProjectSearchPunctuation(value) {
+  return foldProjectSearchText(value)
+    .replace(/['’ʼ`′]/g, "")
+    .replace(/(?<=[\p{L}\p{N}])[.\-&]+(?=[\p{L}\p{N}])/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function projectSearchEditDistance(a, b, maxDist = 2) {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+  if (!lenA) return lenB;
+  if (!lenB) return lenA;
+
+  let prevPrev = new Array(lenB + 1);
+  let prev = new Array(lenB + 1);
+  let curr = new Array(lenB + 1);
+  for (let j = 0; j <= lenB; j += 1) prev[j] = j;
+
+  for (let i = 1; i <= lenA; i += 1) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    const ca = a[i - 1];
+    for (let j = 1; j <= lenB; j += 1) {
+      const cb = b[j - 1];
+      const cost = ca === cb ? 0 : 1;
+      let val = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + cost
+      );
+      if (i > 1 && j > 1 && ca === b[j - 2] && a[i - 2] === cb) {
+        val = Math.min(val, prevPrev[j - 2] + 1);
+      }
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prevPrev;
+    prevPrev = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[lenB];
+}
+
+function getProjectSearchAliasMaps() {
+  if (getProjectSearchAliasMaps._cache) return getProjectSearchAliasMaps._cache;
+  const tokenAliases = Object.freeze({
+    st: ["street", "saint"],
+    street: ["st"],
+    saint: ["st"],
+    rd: ["road"],
+    road: ["rd"],
+    blvd: ["boulevard"],
+    boulevard: ["blvd"],
+    ave: ["avenue"],
+    avenue: ["ave"],
+    dr: ["drive"],
+    drive: ["dr"],
+    ln: ["lane"],
+    lane: ["ln"],
+    ct: ["court"],
+    court: ["ct"],
+    pl: ["place"],
+    place: ["pl"],
+    pkwy: ["parkway"],
+    parkway: ["pkwy"],
+    hwy: ["highway"],
+    highway: ["hwy"],
+    fwy: ["freeway"],
+    freeway: ["fwy"],
+    cir: ["circle"],
+    circle: ["cir"],
+    ter: ["terrace"],
+    terrace: ["ter"],
+    trl: ["trail"],
+    trail: ["trl"],
+    ste: ["suite"],
+    suite: ["ste"],
+    apt: ["apartment"],
+    apartment: ["apt"],
+    bldg: ["building"],
+    building: ["bldg"],
+    flr: ["floor"],
+    floor: ["flr"],
+    mt: ["mount"],
+    mount: ["mt"],
+    ctr: ["center"],
+    cntr: ["center"],
+    center: ["ctr", "cntr"],
+    sq: ["square"],
+    square: ["sq"],
+    plz: ["plaza"],
+    plaza: ["plz"],
+    jct: ["junction"],
+    junction: ["jct"],
+    bofa: ["bank of america"],
+    t24: ["title 24"],
+    sld: ["single line", "one line"],
+    ltg: ["lighting"],
+    lighting: ["ltg"],
+    pwr: ["power"],
+    power: ["pwr"],
+    elec: ["electrical"],
+    electrical: ["elec"],
+    mech: ["mechanical"],
+    mechanical: ["mech"],
+    plbg: ["plumbing"],
+    plumbing: ["plbg"],
+    subm: ["submittal"],
+    submittal: ["subm"],
+    dwg: ["drawing"],
+    drawing: ["dwg"],
+    spec: ["specification"],
+    specification: ["spec"],
+    calc: ["calculation"],
+    calculation: ["calc"],
+    sched: ["schedule"],
+    schedule: ["sched"],
+    equip: ["equipment"],
+    equipment: ["equip"],
+    emerg: ["emergency"],
+    emergency: ["emerg"],
+    gen: ["generator"],
+    generator: ["gen"],
+    xfmr: ["transformer"],
+    transformer: ["xfmr"],
+    swbd: ["switchboard"],
+    switchboard: ["swbd"],
+    pnl: ["panel"],
+    panel: ["pnl"],
+    ti: ["tenant improvement"],
+    ev: ["electric vehicle"],
+    hs: ["high school"],
+  });
+
+  const stateNameToCode = Object.freeze({
+    alabama: "al",
+    alaska: "ak",
+    arizona: "az",
+    arkansas: "ar",
+    california: "ca",
+    colorado: "co",
+    connecticut: "ct",
+    delaware: "de",
+    florida: "fl",
+    georgia: "ga",
+    hawaii: "hi",
+    idaho: "id",
+    illinois: "il",
+    indiana: "in",
+    iowa: "ia",
+    kansas: "ks",
+    kentucky: "ky",
+    louisiana: "la",
+    maine: "me",
+    maryland: "md",
+    massachusetts: "ma",
+    michigan: "mi",
+    minnesota: "mn",
+    mississippi: "ms",
+    missouri: "mo",
+    montana: "mt",
+    nebraska: "ne",
+    nevada: "nv",
+    ohio: "oh",
+    oklahoma: "ok",
+    oregon: "or",
+    pennsylvania: "pa",
+    tennessee: "tn",
+    texas: "tx",
+    utah: "ut",
+    vermont: "vt",
+    virginia: "va",
+    washington: "wa",
+    wisconsin: "wi",
+    wyoming: "wy",
+  });
+
+  const multiWordAliases = Object.freeze({
+    "bank of america": { aliases: ["bofa"] },
+    "title 24": { aliases: ["t24"] },
+    "single line": { aliases: ["sld", "one line"] },
+    "one line": { aliases: ["sld", "single line"] },
+    "tenant improvement": { aliases: ["ti"] },
+    "electric vehicle": { aliases: ["ev"] },
+    "high school": { aliases: ["hs"] },
+    "new york": { stateCode: "ny" },
+    "new jersey": { stateCode: "nj" },
+    "new mexico": { stateCode: "nm" },
+    "new hampshire": { stateCode: "nh" },
+    "north carolina": { stateCode: "nc" },
+    "north dakota": { stateCode: "nd" },
+    "south carolina": { stateCode: "sc" },
+    "south dakota": { stateCode: "sd" },
+    "west virginia": { stateCode: "wv" },
+    "rhode island": { stateCode: "ri" },
+    "district of columbia": { stateCode: "dc" },
+  });
+
+  getProjectSearchAliasMaps._cache = { tokenAliases, stateNameToCode, multiWordAliases };
+  return getProjectSearchAliasMaps._cache;
 }
 
 function buildFoldedTextMap(text) {
@@ -2853,6 +3069,45 @@ function buildFoldedTextMap(text) {
   return { folded, indexMap };
 }
 
+function buildElidedTextMap(text) {
+  let elided = "";
+  const indexMap = [];
+  const isWordChar = (ch) => Boolean(ch && /[\p{L}\p{N}]/u.test(ch));
+  const chars = [];
+  for (let i = 0; i < text.length; ) {
+    const codePoint = text.codePointAt(i);
+    const ch = String.fromCodePoint(codePoint);
+    const nextIdx = i + ch.length;
+    chars.push({ ch, start: i, end: nextIdx, piece: foldProjectSearchText(ch) });
+    i = nextIdx;
+  }
+
+  for (let k = 0; k < chars.length; k += 1) {
+    const { ch, start, end, piece } = chars[k];
+    if (!piece) {
+      if (indexMap.length) indexMap[indexMap.length - 1].end = end;
+      continue;
+    }
+    if (/^['’ʼ`′]$/.test(ch)) {
+      continue;
+    }
+    if (
+      /^[.\-&]$/.test(ch) &&
+      k > 0 &&
+      k + 1 < chars.length &&
+      isWordChar(chars[k - 1].piece) &&
+      isWordChar(chars[k + 1].piece)
+    ) {
+      continue;
+    }
+    for (let j = 0; j < piece.length; j += 1) {
+      elided += piece[j];
+      indexMap.push({ start, end });
+    }
+  }
+  return { elided, indexMap };
+}
+
 function getHighlightNeedles(query) {
   const items = Array.isArray(query) ? query : [query];
   const needles = [];
@@ -2876,6 +3131,9 @@ function getHighlightNeedles(query) {
     if (item.normalized && !String(item.raw || "").includes("/")) {
       pushNeedle(item.normalized);
     }
+    if (item.joined && !String(item.raw || "").includes("/")) {
+      pushNeedle(item.joined);
+    }
     if (item.isIdLike && item.compact) {
       pushNeedle(item.compact);
     }
@@ -2885,23 +3143,166 @@ function getHighlightNeedles(query) {
 
 function findHighlightTextRanges(text, query) {
   if (!query || !text) return [];
-  const needles = getHighlightNeedles(query);
+  const items = Array.isArray(query) ? query : [query];
+  const needles = getHighlightNeedles(items);
   if (!needles.length) return [];
   const { folded, indexMap } = buildFoldedTextMap(text);
   if (!folded) return [];
 
   const ranges = [];
-  needles.forEach((needle) => {
-    let pos = folded.indexOf(needle, 0);
+  const addMatchesFromMap = (haystack, map, needle, { wholeWord = false } = {}) => {
+    if (!needle) return false;
+    let found = false;
+    let pos = haystack.indexOf(needle, 0);
     while (pos !== -1) {
-      const startEntry = indexMap[pos];
-      const endEntry = indexMap[pos + needle.length - 1];
-      if (startEntry && endEntry) {
-        ranges.push({ start: startEntry.start, end: endEntry.end });
+      const before = pos > 0 ? haystack[pos - 1] : "";
+      const after = pos + needle.length < haystack.length ? haystack[pos + needle.length] : "";
+      const wordOk =
+        !wholeWord ||
+        ((!before || !/[\p{L}\p{N}]/u.test(before)) && (!after || !/[\p{L}\p{N}]/u.test(after)));
+      if (wordOk) {
+        const startEntry = map[pos];
+        const endEntry = map[pos + needle.length - 1];
+        if (startEntry && endEntry) {
+          ranges.push({ start: startEntry.start, end: endEntry.end });
+          found = true;
+        }
       }
-      pos = folded.indexOf(needle, pos + needle.length);
+      pos = haystack.indexOf(needle, pos + needle.length);
+    }
+    return found;
+  };
+
+  needles.forEach((needle) => {
+    addMatchesFromMap(folded, indexMap, needle);
+  });
+
+  // Smart fallback highlighting for apostrophes, intra-word punctuation, stems,
+  // aliases/states, compound words, and typo-tolerant matches.
+  let elidedCache = null;
+  const getElided = () => {
+    if (!elidedCache) elidedCache = buildElidedTextMap(text);
+    return elidedCache;
+  };
+
+  const wordSpans = () => {
+    const spans = [];
+    const wordRe = /[\p{L}\p{N}]+(?:['’ʼ`′.\-&][\p{L}\p{N}]+)*/gu;
+    let m;
+    while ((m = wordRe.exec(text)) !== null) {
+      const rawWord = m[0];
+      const joinedWord = collapseProjectSearchPunctuation(rawWord);
+      if (joinedWord) {
+        spans.push({ start: m.index, end: m.index + rawWord.length, joined: joinedWord });
+      }
+    }
+    return spans;
+  };
+  let spansCache = null;
+  const getSpans = () => {
+    if (!spansCache) spansCache = wordSpans();
+    return spansCache;
+  };
+
+  items.forEach((item) => {
+    const rawStr = typeof item === "string" ? foldProjectSearchText(item) : String(item?.raw || "");
+    if (!rawStr || rawStr.includes("/")) return;
+    const isObj = Boolean(item && typeof item === "object");
+    const normStr = isObj ? item.normalized || "" : normalizeProjectSearchText(rawStr);
+    const joinedStr = isObj ? item.joined || normStr : collapseProjectSearchPunctuation(rawStr);
+    const compactStr = isObj ? item.compact || normStr.replaceAll(" ", "") : normStr.replaceAll(" ", "");
+    const isPhrase = isObj ? Boolean(item.isPhrase) : false;
+
+    const alreadyMatched =
+      folded.includes(rawStr) || (normStr && folded.includes(normStr));
+    if (alreadyMatched) return;
+
+    const { elided, indexMap: elidedMap } = getElided();
+    let matched = false;
+    if (joinedStr && addMatchesFromMap(elided, elidedMap, joinedStr)) matched = true;
+    else if (normStr && addMatchesFromMap(elided, elidedMap, normStr)) matched = true;
+    if (matched) return;
+
+    if (isPhrase) return;
+
+    if (isObj && item.stem && item.stem.length >= 3) {
+      if (addMatchesFromMap(elided, elidedMap, item.stem, { wholeWord: true })) return;
+    }
+
+    if (isObj && Array.isArray(item.aliases)) {
+      let aliasMatched = false;
+      item.aliases.forEach((alias) => {
+        if (addMatchesFromMap(elided, elidedMap, alias, { wholeWord: true })) {
+          aliasMatched = true;
+        }
+      });
+      if (aliasMatched) return;
+    }
+
+    if (isObj && item.stateCode) {
+      const codeUpper = item.stateCode.toUpperCase();
+      const stateRe = new RegExp(`(?:\\b${codeUpper}\\b|,\\s*${item.stateCode}(?=\\s*$|\\s*,|\\s+\\d{5}))`, "g");
+      let sm;
+      let stateMatched = false;
+      while ((sm = stateRe.exec(text)) !== null) {
+        const offset = sm[0].length - item.stateCode.length;
+        ranges.push({ start: sm.index + offset, end: sm.index + sm[0].length });
+        stateMatched = true;
+      }
+      if (stateMatched) return;
+    }
+
+    // Cross-space compound word highlight (e.g., "tacobell" -> "Taco Bell")
+    if (compactStr.length >= 4 && /\p{L}/u.test(compactStr)) {
+      const spans = getSpans();
+      let compoundMatched = false;
+      for (let i = 0; i < spans.length; i += 1) {
+        let concat = "";
+        for (let j = i; j < spans.length && concat.length < compactStr.length + 12; j += 1) {
+          concat += spans[j].joined;
+          if (concat.startsWith(compactStr)) {
+            ranges.push({ start: spans[i].start, end: spans[j].end });
+            compoundMatched = true;
+            break;
+          }
+          if (concat.length >= compactStr.length) break;
+        }
+      }
+      if (compoundMatched) return;
+    }
+
+    // Fuzzy typo highlight (e.g., "magies" -> "Maggie's")
+    if (
+      joinedStr.length >= 4 &&
+      /^\p{L}+$/u.test(joinedStr) &&
+      typeof projectSearchEditDistance === "function"
+    ) {
+      const spans = getSpans();
+      spans.forEach((span) => {
+        const w = span.joined;
+        if (w.length < 4 || !/^\p{L}+$/u.test(w)) return;
+        const d1 = projectSearchEditDistance(joinedStr, w, 1) <= 1;
+        const prefixD1 =
+          !d1 &&
+          joinedStr.length >= 5 &&
+          w.length > joinedStr.length &&
+          joinedStr[0] === w[0] &&
+          projectSearchEditDistance(joinedStr, w.slice(0, joinedStr.length), 1) <= 1;
+        const d2 =
+          !d1 &&
+          !prefixD1 &&
+          joinedStr.length >= 8 &&
+          w.length >= 7 &&
+          joinedStr[0] === w[0] &&
+          Math.abs(joinedStr.length - w.length) <= 2 &&
+          projectSearchEditDistance(joinedStr, w, 2) <= 2;
+        if (d1 || prefixD1 || d2) {
+          ranges.push({ start: span.start, end: span.end });
+        }
+      });
     }
   });
+
   if (!ranges.length) return [];
 
   ranges.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -4118,8 +4519,8 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolTitleblock",
-    label: "Titleblock",
-    menuLabel: "Titleblock",
+    label: "Open titleblock",
+    menuLabel: "Open titleblock",
     scope: "project",
     launchType: "project-manager",
     category: "general",
@@ -4128,12 +4529,13 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
   },
   {
     id: "toolCopyProjectLocally",
-    label: "Work Locally",
-    menuLabel: "Work Locally",
+    label: "Project Sync",
+    menuLabel: "Project Sync",
     launchType: "project-manager",
     category: "general",
+    includeInDeliverableMenu: false,
     iconSvg:
-      '<rect x="3" y="4" width="18" height="12" rx="2"></rect><line x1="2" y1="20" x2="22" y2="20"></line>',
+      '<path d="M21 2v6h-6"></path><path d="M3 12a9 9 0 0 1 15-6.7L21 8"></path><path d="M3 22v-6h6"></path><path d="M21 12a9 9 0 0 1-15 6.7L3 16"></path>',
     isReady: true,
   },
   {
@@ -4326,7 +4728,6 @@ function getDeliverableToolMenuEntries() {
     "toolPanelScheduleStudio",
     "toolCircuitBreaker",
     "toolBackupDrawings",
-    "toolCopyProjectLocally",
   ];
   const readyEntryMap = new Map(
     getReadySharedToolLaunchEntries()
@@ -4472,8 +4873,877 @@ async function setProjectWorkLocally(project, enabled) {
   return true;
 }
 
+const DEFAULT_SYNC_ARCHIVE_FOLDER_NAMES = new Set(["archive", "0 archive"]);
+const projectSyncComparisonCache = new Map();
+const activeProjectSyncChecks = new Map();
+
+function getProjectSyncKey(project) {
+  const id = String(project?.id || "").trim().toLowerCase();
+  const serverPath = normalizeProjectPath(project?.path || "").toLowerCase();
+  const localPath = getProjectLocalFolderPath(project).toLowerCase();
+  return id || serverPath || localPath || "";
+}
+
+function normalizeSyncScopeRelativePath(rawPath = "") {
+  const text = String(rawPath || "").trim();
+  if (!text) return "";
+  const parts = text
+    .split(/[\\/]+/)
+    .map((part) => String(part || "").trim())
+    .filter((part) => part && part !== ".");
+  if (!parts.length || parts.includes("..")) return "";
+  return parts.join("\\");
+}
+
+function isSyncArchiveFolderName(name = "") {
+  return DEFAULT_SYNC_ARCHIVE_FOLDER_NAMES.has(String(name || "").trim().toLowerCase());
+}
+
+function getDefaultProjectSyncScope() {
+  const configuredDisciplines = [];
+  const seen = new Set();
+  const pushUnique = (value) => {
+    const clean = normalizeSyncScopeRelativePath(value);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    configuredDisciplines.push(clean);
+  };
+  if (typeof getActiveDiscipline === "function") {
+    pushUnique(getActiveDiscipline());
+  }
+  if (!configuredDisciplines.length) {
+    pushUnique("Electrical");
+  }
+  pushUnique("Xrefs");
+  return {
+    includedPaths: configuredDisciplines,
+    excludedPaths: [],
+    excludeArchiveFolders: true,
+  };
+}
+
+function normalizeProjectSyncScope(rawScope) {
+  if (!rawScope || typeof rawScope !== "object") return null;
+  const defaults = getDefaultProjectSyncScope();
+  const rawIncluded = Array.isArray(rawScope.includedPaths)
+    ? rawScope.includedPaths
+    : defaults.includedPaths;
+  const rawExcluded = Array.isArray(rawScope.excludedPaths)
+    ? rawScope.excludedPaths
+    : [];
+  const includedPaths = [];
+  const includedKeys = new Set();
+  rawIncluded.forEach((item) => {
+    const normalized = normalizeSyncScopeRelativePath(item);
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    if (includedKeys.has(key)) return;
+    includedKeys.add(key);
+    includedPaths.push(normalized);
+  });
+  const excludedPaths = [];
+  const excludedKeys = new Set();
+  rawExcluded.forEach((item) => {
+    const normalized = normalizeSyncScopeRelativePath(item);
+    if (!normalized) return;
+    const key = normalized.toLowerCase();
+    if (excludedKeys.has(key) || includedKeys.has(key)) return;
+    excludedKeys.add(key);
+    excludedPaths.push(normalized);
+  });
+  return {
+    includedPaths,
+    excludedPaths,
+    excludeArchiveFolders: rawScope.excludeArchiveFolders !== false,
+  };
+}
+
+function getEffectiveProjectSyncScope(project) {
+  return normalizeProjectSyncScope(project?.syncScope) || getDefaultProjectSyncScope();
+}
+
+function doesSyncScopeIncludePath(relativePath, scope) {
+  const normalized = normalizeSyncScopeRelativePath(relativePath);
+  if (!normalized || !scope) return false;
+  const parts = normalized.split("\\").map((part) => part.toLowerCase());
+  const includedKeys = new Set(
+    (scope.includedPaths || []).map((p) => normalizeSyncScopeRelativePath(p).toLowerCase()).filter(Boolean)
+  );
+  const excludedKeys = new Set(
+    (scope.excludedPaths || []).map((p) => normalizeSyncScopeRelativePath(p).toLowerCase()).filter(Boolean)
+  );
+  const excludeArchive = scope.excludeArchiveFolders !== false;
+  let decision = false;
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const prefix = parts.slice(0, depth).join("\\");
+    if (includedKeys.has(prefix)) {
+      decision = true;
+    } else if (excludedKeys.has(prefix)) {
+      decision = false;
+    } else if (excludeArchive && DEFAULT_SYNC_ARCHIVE_FOLDER_NAMES.has(parts[depth - 1])) {
+      decision = false;
+    }
+  }
+  return decision;
+}
+
+function getSyncScopeDirState(relativeDirPath, scope) {
+  const normalized = normalizeSyncScopeRelativePath(relativeDirPath);
+  if (!normalized || !scope) return "excluded";
+  const dirKey = normalized.toLowerCase();
+  const dirPrefix = `${dirKey}\\`;
+  const selfIncluded = doesSyncScopeIncludePath(normalized, scope);
+  const includedKeys = (scope.includedPaths || [])
+    .map((p) => normalizeSyncScopeRelativePath(p).toLowerCase())
+    .filter(Boolean);
+  const excludedKeys = (scope.excludedPaths || [])
+    .map((p) => normalizeSyncScopeRelativePath(p).toLowerCase())
+    .filter(Boolean);
+  if (selfIncluded) {
+    if (excludedKeys.some((key) => key.startsWith(dirPrefix))) {
+      return "partial";
+    }
+    return "included";
+  }
+  if (includedKeys.some((key) => key.startsWith(dirPrefix))) {
+    return "partial";
+  }
+  return "excluded";
+}
+
+function toggleSyncScopePath(rawScope, relativePath, enabled) {
+  const base = normalizeProjectSyncScope(rawScope) || getDefaultProjectSyncScope();
+  const normalized = normalizeSyncScopeRelativePath(relativePath);
+  if (!normalized) return base;
+  const targetKey = normalized.toLowerCase();
+  const targetPrefix = `${targetKey}\\`;
+
+  let included = base.includedPaths.filter((item) => {
+    const key = item.toLowerCase();
+    return key !== targetKey && !key.startsWith(targetPrefix);
+  });
+  let excluded = base.excludedPaths.filter((item) => {
+    const key = item.toLowerCase();
+    return key !== targetKey && !key.startsWith(targetPrefix);
+  });
+
+  const tempScope = {
+    includedPaths: included,
+    excludedPaths: excluded,
+    excludeArchiveFolders: base.excludeArchiveFolders !== false,
+  };
+
+  if (enabled) {
+    if (!doesSyncScopeIncludePath(normalized, tempScope)) {
+      included.push(normalized);
+    }
+  } else {
+    if (doesSyncScopeIncludePath(normalized, tempScope)) {
+      excluded.push(normalized);
+    }
+  }
+
+  return normalizeProjectSyncScope({
+    includedPaths: included,
+    excludedPaths: excluded,
+    excludeArchiveFolders: base.excludeArchiveFolders !== false,
+  });
+}
+
+function normalizeProjectPendingSyncNotice(rawNotice) {
+  if (!rawNotice || typeof rawNotice !== "object") return null;
+  const downloadCount = Math.max(0, Number(rawNotice.downloadCount) || 0);
+  const uploadCount = Math.max(0, Number(rawNotice.uploadCount) || 0);
+  const conflictCount = Math.max(0, Number(rawNotice.conflictCount) || 0);
+  if (!downloadCount && !uploadCount && !conflictCount) return null;
+  return {
+    summary: String(rawNotice.summary || "").trim(),
+    recommendation: String(rawNotice.recommendation || "none").trim(),
+    downloadCount,
+    uploadCount,
+    conflictCount,
+    trigger: String(rawNotice.trigger || "manual").trim(),
+    checkedAt: String(rawNotice.checkedAt || "").trim(),
+    message: String(rawNotice.message || "").trim(),
+  };
+}
+
+function formatProjectSyncNoticeBadge(notice) {
+  if (!notice) return "";
+  const parts = [];
+  if (notice.conflictCount > 0) {
+    parts.push(`${notice.conflictCount} conflict${notice.conflictCount === 1 ? "" : "s"}`);
+  }
+  if (notice.downloadCount > 0) {
+    parts.push(`↓ ${notice.downloadCount} download`);
+  }
+  if (notice.uploadCount > 0) {
+    parts.push(`↑ ${notice.uploadCount} upload`);
+  }
+  return parts.join(" · ");
+}
+
+function formatProjectSyncRecommendationMessage(notice) {
+  if (!notice) return "Synced folders are up to date.";
+  const parts = [];
+  if (notice.conflictCount > 0) {
+    parts.push(`resolve ${notice.conflictCount} conflict${notice.conflictCount === 1 ? "" : "s"}`);
+  }
+  if (notice.downloadCount > 0) {
+    parts.push(`download ${notice.downloadCount} file${notice.downloadCount === 1 ? "" : "s"} from server`);
+  }
+  if (notice.uploadCount > 0) {
+    parts.push(`upload ${notice.uploadCount} file${notice.uploadCount === 1 ? "" : "s"} to server`);
+  }
+  if (!parts.length) return "Synced folders are up to date.";
+  return `Sync recommended: ${parts.join(", ")}.`;
+}
+
+function buildProjectSyncNoticeFromComparison(comparison, { trigger = "enable_local" } = {}) {
+  if (!comparison || comparison.status !== "success") return null;
+  const serverCandidates = Array.isArray(comparison.serverToLocalCandidates)
+    ? comparison.serverToLocalCandidates
+    : [];
+  const localCandidates = Array.isArray(comparison.localToServerCandidates)
+    ? comparison.localToServerCandidates
+    : [];
+  const rawDownloadCount = serverCandidates.filter((entry) => entry?.selectedByDefault !== false).length;
+  const rawUploadCount = localCandidates.filter((entry) => entry?.selectedByDefault !== false).length;
+  const conflictCount = Math.max(
+    0,
+    Number(comparison.conflictCandidateCount) ||
+      (Array.isArray(comparison.conflictCandidates) ? comparison.conflictCandidates.length : 0)
+  );
+  // When switching OFF (back to server), only warn about unuploaded local edits or conflicts.
+  const downloadCount = trigger === "disable_local" ? 0 : rawDownloadCount;
+  const uploadCount = rawUploadCount;
+  if (!downloadCount && !uploadCount && !conflictCount) return null;
+
+  const notice = {
+    summary: String(comparison.summary || "mixed").trim(),
+    recommendation: String(comparison.recommendation || "none").trim(),
+    downloadCount,
+    uploadCount,
+    conflictCount,
+    trigger,
+    checkedAt: new Date().toISOString(),
+    message: "",
+  };
+  notice.message = formatProjectSyncRecommendationMessage(notice);
+  return notice;
+}
+
+function getProjectPendingSyncNotice(project) {
+  return normalizeProjectPendingSyncNotice(project?.pendingSyncNotice);
+}
+
+function isProjectSyncChecking(project) {
+  const key = getProjectSyncKey(project);
+  return Boolean(key && activeProjectSyncChecks.has(key));
+}
+
+function refreshProjectSyncViews() {
+  if (typeof renderProjectsPreservingExpandedDeliverables === "function") {
+    renderProjectsPreservingExpandedDeliverables();
+  }
+  if (typeof renderCommandDockItems === "function") renderCommandDockItems();
+  if (typeof updateCommandDockContext === "function") updateCommandDockContext();
+}
+
+async function setProjectPendingSyncNotice(
+  project,
+  notice,
+  { comparison = null, saveNow = false } = {}
+) {
+  if (!project) return;
+  const key = getProjectSyncKey(project);
+  const normalized = normalizeProjectPendingSyncNotice(notice);
+  project.pendingSyncNotice = normalized;
+  if (key) {
+    if (normalized && comparison) {
+      projectSyncComparisonCache.set(key, {
+        comparison,
+        checkedAt: normalized.checkedAt || new Date().toISOString(),
+        trigger: normalized.trigger || "manual",
+        syncScope: getEffectiveProjectSyncScope(project),
+      });
+    } else if (!normalized) {
+      projectSyncComparisonCache.delete(key);
+    }
+  }
+  if (saveNow) {
+    await save();
+  } else if (typeof debouncedSave === "function") {
+    debouncedSave();
+  } else if (typeof save === "function") {
+    await save();
+  }
+  refreshProjectSyncViews();
+}
+
+async function dismissProjectSyncNotice(project) {
+  if (!project) return;
+  await setProjectPendingSyncNotice(project, null, { saveNow: true });
+}
+
+async function saveProjectSyncNoticeForLater(project) {
+  if (!project) return;
+  if (project.pendingSyncNotice) {
+    await save();
+  }
+  refreshProjectSyncViews();
+  toast("Sync notification kept on project deliverables for later.");
+}
+
+async function cancelActiveProjectSyncCheck(project) {
+  const key = getProjectSyncKey(project);
+  if (!key) return;
+  const active = activeProjectSyncChecks.get(key);
+  if (!active?.activityId) return;
+  activeProjectSyncChecks.delete(key);
+  if (typeof window !== "undefined" && window.pywebview?.api?.cancel_activity) {
+    try {
+      await window.pywebview.api.cancel_activity(active.activityId);
+    } catch (_) {}
+  }
+}
+
+async function runProjectSyncCheckActivity(
+  project,
+  { deliverable = null, trigger = "enable_local", syncScope = null, downloadMissing = false } = {}
+) {
+  if (!project || !window?.pywebview?.api?.compare_project_timestamps) return null;
+  const serverPath = normalizeProjectPath(project?.path || "");
+  const localPath = await resolveProjectLocalFolder(project);
+  if (!serverPath || !localPath) return null;
+
+  await cancelActiveProjectSyncCheck(project);
+  const key = getProjectSyncKey(project);
+  const effectiveScope =
+    normalizeProjectSyncScope(syncScope) || getEffectiveProjectSyncScope(project);
+  const launchContext = {
+    ...getServerLaunchContext(buildProjectsTabToolLaunchContext(project, deliverable)),
+    syncScope: effectiveScope,
+  };
+  const scopeLabel = (effectiveScope.includedPaths || []).slice(0, 3).join(", ") || "project folders";
+  const activityId =
+    typeof beginActivity === "function"
+      ? beginActivity({
+          toolId: downloadMissing ? "toolCopyProjectLocally" : "toolProjectSyncCheck",
+          label: downloadMissing ? "Project Sync" : "Sync Check",
+          message: downloadMissing
+            ? `Checking ${scopeLabel} for files to download...`
+            : `Investigating ${scopeLabel} for sync changes...`,
+          progress: 12,
+          canCancel: true,
+          rerunLaunchContext: launchContext,
+          rerunDefaultPath: serverPath,
+        })
+      : "";
+
+  if (key && activityId) {
+    activeProjectSyncChecks.set(key, { activityId, mode: downloadMissing ? "download" : "check" });
+    refreshProjectSyncViews();
+  }
+
+  const clearActiveSyncCheck = () => {
+    if (key && activeProjectSyncChecks.get(key)?.activityId === activityId) {
+      activeProjectSyncChecks.delete(key);
+    }
+  };
+
+  try {
+    const result = await window.pywebview.api.compare_project_timestamps(
+      convertPath(localPath),
+      convertPath(serverPath),
+      effectiveScope,
+      activityId || null
+    );
+
+    if (result?.status === "cancelled") {
+      clearActiveSyncCheck();
+      if (activityId && typeof completeActivity === "function") {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.CANCELLED,
+          message: result.message || "Sync check cancelled.",
+        });
+      }
+      refreshProjectSyncViews();
+      return result;
+    }
+
+    if (result?.status !== "success") {
+      throw new Error(result?.message || "Could not inspect project sync status.");
+    }
+
+    let effectiveResult = result;
+    let copiedCount = 0;
+    let createdDirCount = 0;
+    let failedCount = 0;
+    let blockedCount = 0;
+
+    if (downloadMissing) {
+      const serverCandidates = Array.isArray(result.serverToLocalCandidates)
+        ? result.serverToLocalCandidates
+        : [];
+      const missingRelPaths = serverCandidates
+        .filter(
+          (entry) =>
+            entry?.selectedByDefault !== false &&
+            String(entry?.changeType || "").trim().toLowerCase() === "missing"
+        )
+        .map((entry) => String(entry?.relativePath || "").trim())
+        .filter(Boolean);
+      const missingDirs = Array.isArray(result.missingLocalDirectories)
+        ? result.missingLocalDirectories.map((item) => String(item || "").trim()).filter(Boolean)
+        : [];
+
+      const cancelledBeforeDownload =
+        Boolean(key && activityId && activeProjectSyncChecks.get(key)?.activityId !== activityId);
+      if (cancelledBeforeDownload) {
+        if (activityId && typeof completeActivity === "function") {
+          completeActivity(activityId, {
+            status: ACTIVITY_STATUS.CANCELLED,
+            message: "Local download cancelled.",
+          });
+        }
+        refreshProjectSyncViews();
+        return { status: "cancelled", message: "Local download cancelled." };
+      }
+
+      const copiedRelKeys = new Set();
+      if (
+        missingRelPaths.length > 0 &&
+        window?.pywebview?.api?.apply_local_project_manager_copy_to_local
+      ) {
+        if (activityId && typeof updateActivity === "function") {
+          updateActivity(activityId, {
+            message: `Downloading ${missingRelPaths.length} file${
+              missingRelPaths.length === 1 ? "" : "s"
+            } locally...`,
+            progress: 45,
+          });
+        }
+        const copyResult = await window.pywebview.api.apply_local_project_manager_copy_to_local(
+          convertPath(localPath),
+          convertPath(serverPath),
+          missingRelPaths,
+          { ...launchContext, activityId }
+        );
+        if (copyResult?.status === "cancelled") {
+          clearActiveSyncCheck();
+          if (activityId && typeof completeActivity === "function") {
+            completeActivity(activityId, {
+              status: ACTIVITY_STATUS.CANCELLED,
+              message: copyResult.message || "Local download cancelled.",
+            });
+          }
+          refreshProjectSyncViews();
+          return copyResult;
+        }
+        if (copyResult?.status !== "success") {
+          throw new Error(copyResult?.message || "Failed to download newly synced folders locally.");
+        }
+        (Array.isArray(copyResult.copiedFiles) ? copyResult.copiedFiles : []).forEach((entry) => {
+          const relKey = String(entry?.relativePath || "").trim().toLowerCase();
+          if (relKey) copiedRelKeys.add(relKey);
+        });
+        copiedCount = Number.isFinite(Number(copyResult.copiedFileCount))
+          ? Number(copyResult.copiedFileCount)
+          : copiedRelKeys.size;
+        failedCount = Number.isFinite(Number(copyResult.failedFileCount))
+          ? Number(copyResult.failedFileCount)
+          : Array.isArray(copyResult.failedFiles)
+            ? copyResult.failedFiles.length
+            : 0;
+        blockedCount = Number.isFinite(Number(copyResult.blockedEntryCount))
+          ? Number(copyResult.blockedEntryCount)
+          : Array.isArray(copyResult.blockedEntries)
+            ? copyResult.blockedEntries.length
+            : 0;
+      }
+
+      if (
+        missingDirs.length > 0 &&
+        window?.pywebview?.api?.ensure_sync_scope_local_directories
+      ) {
+        const dirResult = await window.pywebview.api.ensure_sync_scope_local_directories(
+          convertPath(localPath),
+          convertPath(serverPath),
+          missingDirs,
+          effectiveScope
+        );
+        if (dirResult?.status === "success") {
+          createdDirCount = Number(dirResult.createdDirectoryCount) || 0;
+        }
+      }
+
+      if (copiedRelKeys.size > 0) {
+        const remainingServerCandidates = serverCandidates.filter(
+          (entry) => !copiedRelKeys.has(String(entry?.relativePath || "").trim().toLowerCase())
+        );
+        effectiveResult = {
+          ...result,
+          serverToLocalCandidates: remainingServerCandidates,
+          serverToLocalCandidateCount: remainingServerCandidates.length,
+        };
+      }
+      if ((copiedCount > 0 || createdDirCount > 0) && failedCount === 0 && blockedCount === 0) {
+        project.lastLocalSyncAt = new Date().toISOString();
+      }
+    }
+
+    clearActiveSyncCheck();
+
+    const notice = buildProjectSyncNoticeFromComparison(effectiveResult, { trigger });
+    await setProjectPendingSyncNotice(project, notice, {
+      comparison: notice ? effectiveResult : null,
+      saveNow: copiedCount > 0 || createdDirCount > 0,
+    });
+
+    if (activityId && typeof completeActivity === "function") {
+      const downloadedSummary =
+        copiedCount > 0
+          ? `Downloaded ${copiedCount} file${copiedCount === 1 ? "" : "s"} locally.`
+          : createdDirCount > 0
+            ? `Created ${createdDirCount} synced folder${createdDirCount === 1 ? "" : "s"} locally.`
+            : "";
+      const warningParts = [];
+      if (failedCount > 0) {
+        warningParts.push(`${failedCount} failed file${failedCount === 1 ? "" : "s"}`);
+      }
+      if (blockedCount > 0) {
+        warningParts.push(`${blockedCount} blocked entr${blockedCount === 1 ? "y" : "ies"}`);
+      }
+      if (notice) {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.WARNING,
+          message: downloadedSummary ? `${downloadedSummary} ${notice.message}` : notice.message,
+          ...(copiedCount > 0 || createdDirCount > 0
+            ? { openFolderPath: localPath, openFolderLabel: "Open Local Folder" }
+            : {}),
+          syncRecommendation: {
+            projectId: String(project?.id || "").trim(),
+            serverProjectPath: serverPath,
+            localProjectPath: localPath,
+            launchContext,
+            notice,
+          },
+        });
+      } else if (warningParts.length > 0) {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.WARNING,
+          message: downloadedSummary
+            ? `${downloadedSummary} Completed with warnings: ${warningParts.join(", ")}.`
+            : `Sync completed with warnings: ${warningParts.join(", ")}.`,
+          openFolderPath: localPath,
+          openFolderLabel: "Open Local Folder",
+        });
+      } else if (downloadedSummary) {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.SUCCESS,
+          message: copiedCount > 0
+            ? `Synced ${scopeLabel} locally (${copiedCount} file${copiedCount === 1 ? "" : "s"} downloaded).`
+            : downloadedSummary,
+          openFolderPath: localPath,
+          openFolderLabel: "Open Local Folder",
+        });
+      } else {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.SUCCESS,
+          message:
+            trigger === "disable_local"
+              ? "No unuploaded local edits found."
+              : "Synced folders are up to date.",
+        });
+      }
+    }
+    return { result: effectiveResult, notice, copiedCount, createdDirCount };
+  } catch (error) {
+    clearActiveSyncCheck();
+    if (activityId && typeof failActivity === "function") {
+      failActivity(activityId, {
+        message: error?.message || "Sync check failed.",
+      });
+    }
+    refreshProjectSyncViews();
+    return null;
+  }
+}
+
+async function startInitialProjectSyncDownload(project, deliverable = null) {
+  if (!project || !window?.pywebview?.api?.copy_project_locally) return false;
+  const serverPath = normalizeProjectPath(project?.path || "");
+  if (!serverPath) {
+    toast("Set a server project folder before turning on Sync.");
+    return false;
+  }
+
+  await cancelActiveProjectSyncCheck(project);
+  const key = getProjectSyncKey(project);
+  const syncScope = getEffectiveProjectSyncScope(project);
+  const launchContext = {
+    ...getServerLaunchContext(buildProjectsTabToolLaunchContext(project, deliverable)),
+    syncScope,
+  };
+  const scopeLabel = (syncScope.includedPaths || []).slice(0, 3).join(", ") || "project folders";
+  const activityId =
+    typeof beginActivity === "function"
+      ? beginActivity({
+          toolId: "toolCopyProjectLocally",
+          label: "Project Sync",
+          message: `Downloading ${scopeLabel} locally...`,
+          progress: 14,
+          canCancel: true,
+          rerunLaunchContext: launchContext,
+          rerunDefaultPath: serverPath,
+        })
+      : "";
+
+  if (key && activityId) {
+    activeProjectSyncChecks.set(key, { activityId, mode: "download" });
+    refreshProjectSyncViews();
+  }
+
+  try {
+    const copyResult = await window.pywebview.api.copy_project_locally(
+      convertPath(serverPath),
+      { ...launchContext, activityId },
+      null,
+      null,
+      false,
+      syncScope
+    );
+    if (key && activeProjectSyncChecks.get(key)?.activityId === activityId) {
+      activeProjectSyncChecks.delete(key);
+    }
+
+    if (copyResult?.status === "cancelled") {
+      if (activityId && typeof completeActivity === "function") {
+        completeActivity(activityId, {
+          status: ACTIVITY_STATUS.CANCELLED,
+          message: copyResult.message || "Local download cancelled.",
+        });
+      }
+      refreshProjectSyncViews();
+      return false;
+    }
+
+    if (copyResult?.status !== "success") {
+      throw new Error(copyResult?.message || "Failed to download project folders locally.");
+    }
+
+    const failedFileCount = Number.isFinite(Number(copyResult?.failedFileCount))
+      ? Number(copyResult.failedFileCount)
+      : Array.isArray(copyResult?.failedFiles)
+        ? copyResult.failedFiles.length
+        : 0;
+    const missingFolders = Array.isArray(copyResult?.missingServerFolders)
+      ? copyResult.missingServerFolders
+      : [];
+    const hasWarnings = failedFileCount > 0 || missingFolders.length > 0;
+
+    if (copyResult?.localProjectPath) {
+      project.localProjectPath = normalizeWindowsPath(copyResult.localProjectPath);
+    }
+    project.syncScope = syncScope;
+    project.workLocally = true;
+    project.pendingSyncNotice = null;
+    if (key) projectSyncComparisonCache.delete(key);
+    if (!hasWarnings) {
+      project.lastLocalSyncAt = new Date().toISOString();
+    }
+    await save();
+
+    if (activityId && typeof completeActivity === "function") {
+      const warningParts = [];
+      if (failedFileCount > 0) {
+        warningParts.push(`${failedFileCount} failed file${failedFileCount === 1 ? "" : "s"}`);
+      }
+      if (missingFolders.length) {
+        warningParts.push(`${missingFolders.length} missing folder${missingFolders.length === 1 ? "" : "s"}`);
+      }
+      completeActivity(activityId, {
+        status: hasWarnings ? ACTIVITY_STATUS.WARNING : ACTIVITY_STATUS.SUCCESS,
+        message: hasWarnings
+          ? `Synced locally with warnings: ${warningParts.join(", ")}.`
+          : `Synced ${scopeLabel} locally (${Number(copyResult?.copiedFileCount) || 0} files).`,
+        openFolderPath: String(copyResult?.localProjectPath || "").trim(),
+        openFolderLabel: "Open Local Folder",
+      });
+    }
+    refreshProjectSyncViews();
+    return true;
+  } catch (error) {
+    if (key && activeProjectSyncChecks.get(key)?.activityId === activityId) {
+      activeProjectSyncChecks.delete(key);
+    }
+    if (activityId && typeof failActivity === "function") {
+      failActivity(activityId, {
+        message: error?.message || "Failed to download project folders locally.",
+      });
+    }
+    toast(error?.message || "Failed to download project folders locally.");
+    refreshProjectSyncViews();
+    return false;
+  }
+}
+
+async function openProjectSyncDialog(
+  project,
+  { deliverable = null, initialView = "auto", comparison = null } = {}
+) {
+  if (!project) return;
+  const key = getProjectSyncKey(project);
+  const cached = key ? projectSyncComparisonCache.get(key) : null;
+  const launchContext = {
+    ...buildProjectsTabToolLaunchContext(project, deliverable),
+    syncScope: getEffectiveProjectSyncScope(project),
+  };
+  await runLocalProjectManager(launchContext, {
+    project,
+    initialView,
+    preloadedComparison: comparison || cached?.comparison || null,
+  });
+}
+
 function queuePendingCadLaunchContext(launchContext = null) {
   pendingCadLaunchContext = launchContext ? deepCloneJson(launchContext, null) : null;
+}
+
+function pickDeliverableForReview(label = "Submittal", initialProjectId = "") {
+  const allProjects = Array.isArray(db) ? db : [];
+  const projectsWithDeliverables = allProjects.filter(
+    (p) => p && Array.isArray(p.deliverables) && p.deliverables.length > 0
+  );
+  if (!projectsWithDeliverables.length) {
+    toast(`Add a deliverable to a project first, then launch ${label}.`);
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "review-deliverable-picker-dialog";
+    dialog.setAttribute("aria-labelledby", "reviewDeliverablePickerTitle");
+    dialog.innerHTML = `
+      <div class="modal-header">
+        <div class="title" id="reviewDeliverablePickerTitle"></div>
+        <button type="button" class="btn ghost" value="cancel">Cancel</button>
+      </div>
+      <form method="dialog" class="modal-body stack">
+        <p class="tiny muted" id="reviewDeliverablePickerHelp"></p>
+        <div class="field">
+          <label class="label" for="reviewPickerFilter">Filter projects</label>
+          <input id="reviewPickerFilter" type="search" placeholder="Search by project number or name..." autocomplete="off" />
+        </div>
+        <div class="field">
+          <label class="label" for="reviewPickerProject">Project</label>
+          <select id="reviewPickerProject"></select>
+        </div>
+        <div class="field">
+          <label class="label" for="reviewPickerDeliverable">Deliverable</label>
+          <select id="reviewPickerDeliverable"></select>
+        </div>
+        <div class="modal-footer">
+          <button type="submit" class="btn ghost" value="cancel">Cancel</button>
+          <button type="submit" class="btn primary" value="open" id="reviewPickerConfirm"></button>
+        </div>
+      </form>
+    `;
+    dialog.querySelector("#reviewDeliverablePickerTitle").textContent = `Launch ${label}`;
+    dialog.querySelector("#reviewDeliverablePickerHelp").textContent =
+      `Choose which project and deliverable this ${label.toLowerCase()} review belongs to.`;
+    const confirmBtn = dialog.querySelector("#reviewPickerConfirm");
+    confirmBtn.textContent = `Open ${label}`;
+    const filterInput = dialog.querySelector("#reviewPickerFilter");
+    const projectSelect = dialog.querySelector("#reviewPickerProject");
+    const deliverableSelect = dialog.querySelector("#reviewPickerDeliverable");
+    const headerCancel = dialog.querySelector(".modal-header button");
+
+    const formatProjectLabel = (p) => {
+      const id = String(p.id || "").trim();
+      const name = String(p.nick || p.name || "").trim();
+      return id && name ? `${id} — ${name}` : name || id || "Untitled Project";
+    };
+
+    const populateDeliverables = () => {
+      const selectedProj = projectsWithDeliverables.find(
+        (p) => String(p.id) === projectSelect.value
+      );
+      deliverableSelect.innerHTML = "";
+      const dlvs = selectedProj?.deliverables || [];
+      dlvs.forEach((d) => {
+        const opt = document.createElement("option");
+        opt.value = String(d.id || "");
+        const duePart = d.due ? ` (due ${d.due})` : "";
+        opt.textContent = `${String(d.name || "Untitled Deliverable")}${duePart}`;
+        deliverableSelect.appendChild(opt);
+      });
+      confirmBtn.disabled = !selectedProj || !deliverableSelect.value;
+    };
+
+    const populateProjects = (query = "") => {
+      const q = String(query || "").trim().toLowerCase();
+      const prevId = projectSelect.value || String(initialProjectId || "");
+      const filtered = q
+        ? projectsWithDeliverables.filter((p) => {
+            const hay = `${p.id || ""} ${p.name || ""} ${p.nick || ""}`.toLowerCase();
+            return hay.includes(q);
+          })
+        : projectsWithDeliverables;
+      projectSelect.innerHTML = "";
+      filtered.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = String(p.id);
+        opt.textContent = formatProjectLabel(p);
+        projectSelect.appendChild(opt);
+      });
+      if (prevId && filtered.some((p) => String(p.id) === prevId)) {
+        projectSelect.value = prevId;
+      } else if (filtered.length > 0) {
+        projectSelect.value = String(filtered[0].id);
+      }
+      populateDeliverables();
+    };
+
+    filterInput.addEventListener("input", () => populateProjects(filterInput.value));
+    projectSelect.addEventListener("change", populateDeliverables);
+    deliverableSelect.addEventListener("change", () => {
+      confirmBtn.disabled = !projectSelect.value || !deliverableSelect.value;
+    });
+    headerCancel.addEventListener("click", () => dialog.close("cancel"));
+
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      dialog.remove();
+      resolve(value);
+    };
+    dialog.addEventListener("close", () => {
+      if (dialog.returnValue !== "open") {
+        finish(null);
+        return;
+      }
+      const project = projectsWithDeliverables.find(
+        (p) => String(p.id) === projectSelect.value
+      );
+      const deliverable = project?.deliverables?.find(
+        (d) => String(d.id) === deliverableSelect.value
+      );
+      finish(project && deliverable ? { project, deliverable } : null);
+    });
+
+    populateProjects("");
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    if (initialProjectId && projectSelect.value === String(initialProjectId)) {
+      deliverableSelect.focus();
+    } else {
+      filterInput.focus();
+    }
+  });
 }
 
 function launchSharedToolCard(toolId, launchContext = null) {
@@ -4483,6 +5753,14 @@ function launchSharedToolCard(toolId, launchContext = null) {
     const project = db.find(p => String(p.id) === launchContext?.projectId);
     const deliverable = project?.deliverables?.find(d => d.id === launchContext?.deliverableId);
     if (!deliverable?.id) {
+      if (typeof pickDeliverableForReview === "function") {
+        void pickDeliverableForReview(entry.label, launchContext?.projectId || "").then((picked) => {
+          if (picked?.project && picked?.deliverable) {
+            showSubmittalReviews(picked.project, picked.deliverable, entry.label);
+          }
+        });
+        return true;
+      }
       toast("Select a deliverable first, then launch " + entry.label + ".");
       return false;
     }
@@ -4536,7 +5814,7 @@ function chooseProjectDrawings(listing, context, candidates = null) {
       <button type="submit" value="cancel">Cancel</button>
     </form>`;
     dialog.querySelector("p").textContent = listing.folder;
-    if (candidates) dialog.querySelector("h2").textContent = "Titleblock";
+    if (candidates) dialog.querySelector("h2").textContent = "Open titleblock";
     dialog.querySelector("legend").textContent = listing.discipline +
       (candidates ? " · Select the titleblock to open" : " · Select one or more drawings");
     const group = dialog.querySelector("fieldset");
@@ -4592,7 +5870,7 @@ function chooseProjectDrawings(listing, context, candidates = null) {
 }
 
 async function openProjectCadFiles(launchContext = null, titleblockOnly = false) {
-  if (openingProjectCadFiles) return toast("Drawings or Titleblock is already running.");
+  if (openingProjectCadFiles) return toast("Open Sheets or Open titleblock is already running.");
   const context = launchContext || resolveCadLaunchContextForTool();
   if (!hasLaunchContextProjectPath(context)) {
     toast("Select a project with a saved folder path first.");
@@ -4605,7 +5883,7 @@ async function openProjectCadFiles(launchContext = null, titleblockOnly = false)
       activityId = beginActivity({
         toolId: "toolTitleblock",
         projectName: context.projectName || context.projectId || "",
-        message: `Scanning ${context.discipline || "project"} drawings for titleblock references…`,
+        message: `Scanning a ${context.discipline || "project"} sheet for titleblock references…`,
         progress: 5,
         canCancel: false,
         canRerun: false,
@@ -4630,23 +5908,51 @@ async function openProjectCadFiles(launchContext = null, titleblockOnly = false)
         updateActivity(activityId, { message: "Waiting for titleblock selection…", progress: 60 });
         selected = await chooseProjectDrawings(listing, context, named.length ? named : listing.references);
         if (!selected.length) {
-          completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: "Titleblock cancelled." });
+          completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: "Open titleblock cancelled." });
           return;
         }
       }
-      updateActivity(activityId, { message: `Opening ${selected[0].split(/[\\/]/).pop()} in AutoCAD…`, progress: 85 });
+      updateActivity(activityId, {
+        message: `Opening ${selected[0].split(/[\\/]/).pop()} in AutoCAD…`,
+        progress: 85,
+        canCancel: true,
+      });
     } else {
       selected = await chooseProjectDrawings(listing, context);
     }
     if (!selected.length) return;
-    const result = await api.open_project_cad_files(context, selected);
-    if (activityId) {
-      if (result?.status !== "success") throw new Error(result?.message || "Could not open the titleblock.");
-      const message = `${result.message || "Sent to AutoCAD."} ${selected[0]}`;
-      completeActivity(activityId, { message });
+    const toolId = titleblockOnly ? "toolTitleblock" : "toolOpenCadFiles";
+    if (!activityId) {
+      const firstLabel = selected[0].split(/[\\/]/).pop();
+      activityId = beginActivity({
+        toolId,
+        projectName: context.projectName || context.projectId || "",
+        message:
+          selected.length === 1
+            ? `Opening ${firstLabel} in AutoCAD…`
+            : `Opening ${selected.length} sheets in AutoCAD (1/${selected.length}: ${firstLabel})…`,
+        progress: 10,
+        canCancel: true,
+        canRerun: false,
+      });
+      toggleActivityTrayCollapsed(false);
+    }
+    const result = await api.open_project_cad_files(context, selected, activityId, toolId);
+    if (result?.status === "cancelled") {
+      const message = result.message || "Cancelled opening sheets.";
+      completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message });
       return toast(message);
     }
-    toast(result?.message || "Could not open CAD files.");
+    if (result?.status !== "success") {
+      throw new Error(
+        result?.message || (titleblockOnly ? "Could not open the titleblock." : "Could not open CAD files.")
+      );
+    }
+    const message = titleblockOnly
+      ? `${result.message || "Sent to AutoCAD."} ${selected[0]}`
+      : (result.message || "Opened CAD files in AutoCAD.");
+    completeActivity(activityId, { message });
+    toast(message);
   } catch (error) {
     const message = error?.message || "Could not open CAD files.";
     if (activityId) failActivity(activityId, { message });
@@ -4703,7 +6009,7 @@ const TOOL_CARD_CONTEXT_KINDS = Object.freeze({
   toolRepairXrefPaths: "drawings",
   toolManageLayers: "drawings",
   toolPublishDwgs: "drawings",
-  toolCleanDrawings: "drawings",
+  toolCleanDrawings: "folder",
   toolBackupDrawings: "folder",
   toolStartProject: "folder",
   toolCreateNarrativeTemplate: "save",
@@ -4935,14 +6241,14 @@ async function resolveCadFilesBeforeLaunch(launchContext = null, toolId = "") {
   // project is selected; there is no setting for it.
   const automaticDisciplineRepairXrefs = toolId === "toolRepairXrefPaths";
 
-  // Workroom and project-tab auto-select launches resolve the discipline folder
-  // in the backend. Partial Print presents its own sheet picker dialog. Every
-  // other launch selects files in the app so a hidden PowerShell child never
-  // owns the picker and leaves it behind the main window.
+  // Workroom, project-tab auto-select, and project-scoped Publish launches
+  // resolve the discipline folder in the app/backend without a redundant OS
+  // file picker. Every other launch selects files in the app so a hidden
+  // PowerShell child never owns the picker and leaves it behind the main window.
   if (
     source === "workroom" ||
     existingFiles.length ||
-    (toolId === "toolPublishDwgs" && context.publishMode === "partial") ||
+    (toolId === "toolPublishDwgs" && (context.publishMode === "partial" || hasLaunchContextProjectPath(context))) ||
     projectAutoSelect ||
     ((automaticDisciplineSelection || automaticDisciplineRepairXrefs) &&
       hasLaunchContextProjectPath(context))
@@ -4950,7 +6256,7 @@ async function resolveCadFilesBeforeLaunch(launchContext = null, toolId = "") {
     return { ...context, cadFilePaths: existingFiles };
   }
   if (automaticDisciplineSelection) {
-    const toolLabel = automaticDisciplinePublish ? "Publish" : "Freeze / Thaw selection";
+    const toolLabel = automaticDisciplinePublish ? "Publish" : "Modify XREFs & Layers";
     toast(`Automatic ${toolLabel} needs a project folder. Select DWG files manually.`);
   }
   if (!window.pywebview?.api?.select_files) {
@@ -4967,9 +6273,14 @@ async function resolveCadFilesBeforeLaunch(launchContext = null, toolId = "") {
     throw new Error(selection.message || "Could not select DWG files.");
   }
 
-  const selectedFiles = Array.isArray(selection.paths)
+  const rawSelectedFiles = Array.isArray(selection.paths)
     ? selection.paths.map((path) => String(path || "").trim()).filter(Boolean)
     : [];
+  const selectedFiles = rawSelectedFiles.filter((path) => /\.dwg$/i.test(path));
+  if (rawSelectedFiles.length && !selectedFiles.length) {
+    toast("Please select at least one .dwg file.");
+    return null;
+  }
   if (!selectedFiles.length) return null;
   return {
     ...context,
@@ -5037,13 +6348,16 @@ async function syncLocalProjectManagerProjectPath(
 // copies it starts can run side by side for different projects.
 let localProjectManagerChoosing = false;
 
-async function runLocalProjectManager(launchContext = null) {
+async function runLocalProjectManager(launchContext = null, options = null) {
   if (localProjectManagerChoosing) return;
   localProjectManagerChoosing = true;
+  const resolvedOptions = options && typeof options === "object" ? options : {};
   const activityId = beginActivity({
     toolId: "toolCopyProjectLocally",
-    message: "Preparing Work Locally...",
+    label: "Project Sync",
+    message: "Preparing Project Sync...",
     progress: 8,
+    canCancel: true,
   });
   const resolvedLaunchContext = getServerLaunchContext(
     launchContext || resolveCadLaunchContextForTool()
@@ -5076,13 +6390,65 @@ async function runLocalProjectManager(launchContext = null) {
     });
     const managerResult = await openCopyProjectLocallyDialog(
       preview,
-      resolvedLaunchContext
+      resolvedLaunchContext,
+      resolvedOptions
     );
     localProjectManagerChoosing = false;
+    const linkedProject =
+      resolvedOptions.project ||
+      getLocalProjectManagerLinkedProject(
+        resolvedLaunchContext,
+        managerResult?.serverProjectPath || preview?.serverProjectPath || ""
+      );
     if (!managerResult) {
+      if (linkedProject && getProjectPendingSyncNotice(linkedProject)) {
+        await saveProjectSyncNoticeForLater(linkedProject);
+      }
       acceptActivity(activityId);
       return;
     }
+
+    if (managerResult.action === "dismiss-notice") {
+      if (linkedProject) {
+        await dismissProjectSyncNotice(linkedProject);
+        toast("Sync notification dismissed.");
+      }
+      acceptActivity(activityId);
+      return;
+    }
+
+    if (managerResult.action === "save-scope") {
+      const nextScope = normalizeProjectSyncScope(managerResult.syncScope);
+      if (linkedProject && nextScope) {
+        linkedProject.syncScope = nextScope;
+        await save();
+        refreshProjectSyncViews();
+      }
+      acceptActivity(activityId);
+      if (linkedProject) {
+        const hasLocalCopy = Boolean(await resolveProjectLocalFolder(linkedProject));
+        if (hasLocalCopy) {
+          void runProjectSyncCheckActivity(linkedProject, {
+            trigger: "scope_change",
+            syncScope: nextScope,
+            downloadMissing: true,
+          });
+        } else {
+          void startInitialProjectSyncDownload(linkedProject);
+        }
+      }
+      return;
+    }
+
+    if (linkedProject && managerResult.syncScopeDirty === true) {
+      const dirtyScope = normalizeProjectSyncScope(managerResult.syncScope);
+      if (dirtyScope) {
+        linkedProject.syncScope = dirtyScope;
+        await save();
+        refreshProjectSyncViews();
+      }
+    }
+
     updateActivity(activityId, {
       rerunDefaultPath: String(
         managerResult.serverProjectPath ||
@@ -5091,7 +6457,19 @@ async function runLocalProjectManager(launchContext = null) {
           ""
       ).trim(),
     });
-    const activeCopyContext = { ...(resolvedLaunchContext || {}), activityId };
+    const effectiveSyncScope =
+      (typeof normalizeProjectSyncScope === "function"
+        ? normalizeProjectSyncScope(managerResult.syncScope) ||
+          (linkedProject && typeof getEffectiveProjectSyncScope === "function"
+            ? getEffectiveProjectSyncScope(linkedProject)
+            : null) ||
+          normalizeProjectSyncScope(resolvedLaunchContext?.syncScope)
+        : null) || null;
+    const activeCopyContext = {
+      ...(resolvedLaunchContext || {}),
+      activityId,
+      ...(effectiveSyncScope ? { syncScope: effectiveSyncScope } : {}),
+    };
     const waitForTurn = () =>
       waitForToolTurn(activityId, "toolCopyProjectLocally", resolvedLaunchContext, [
         managerResult.serverProjectPath,
@@ -5120,7 +6498,7 @@ async function runLocalProjectManager(launchContext = null) {
 
       if (serverSelectedRelativePaths.length) {
         updateActivity(activityId, {
-          message: "Copying server files to local...",
+          message: "Downloading server files to local...",
           progress: 26,
         });
         copyToLocalResult =
@@ -5134,6 +6512,13 @@ async function runLocalProjectManager(launchContext = null) {
             }
           );
 
+        if (copyToLocalResult?.status === "cancelled") {
+          completeActivity(activityId, {
+            status: ACTIVITY_STATUS.CANCELLED,
+            message: copyToLocalResult?.message || "Sync cancelled.",
+          });
+          return;
+        }
         if (copyToLocalResult?.status !== "success") {
           throw new Error(
             copyToLocalResult?.message || "Failed to copy server files to local."
@@ -5143,7 +6528,7 @@ async function runLocalProjectManager(launchContext = null) {
 
       if (localSelectedRelativePaths.length) {
         updateActivity(activityId, {
-          message: "Copying local changes to server...",
+          message: "Uploading local changes to server...",
           progress: serverSelectedRelativePaths.length ? 60 : 26,
         });
         syncResult = await window.pywebview.api.apply_local_project_manager_sync(
@@ -5157,6 +6542,13 @@ async function runLocalProjectManager(launchContext = null) {
           managerResult.localSelectedDeletionRelativePaths || []
         );
 
+        if (syncResult?.status === "cancelled") {
+          completeActivity(activityId, {
+            status: ACTIVITY_STATUS.CANCELLED,
+            message: syncResult?.message || "Sync cancelled.",
+          });
+          return;
+        }
         if (syncResult?.status !== "success") {
           throw new Error(syncResult?.message || "Failed to sync local files to the server.");
         }
@@ -5216,6 +6608,9 @@ async function runLocalProjectManager(launchContext = null) {
             recordSyncTimestamp: changedFiles > 0 && warningParts.length === 0,
           }
         );
+      }
+      if (linkedProject && warningParts.length === 0 && typeof setProjectPendingSyncNotice === "function") {
+        await setProjectPendingSyncNotice(linkedProject, null, { saveNow: false });
       }
 
       const warningDetails = [
@@ -5300,6 +6695,13 @@ async function runLocalProjectManager(launchContext = null) {
       managerResult.replaceExistingLocal === true
     );
 
+    if (copyResult?.status === "cancelled") {
+      completeActivity(activityId, {
+        status: ACTIVITY_STATUS.CANCELLED,
+        message: copyResult?.message || "Local download cancelled.",
+      });
+      return;
+    }
     if (copyResult?.status !== "success") {
       throw new Error(copyResult?.message || "Failed to copy project locally.");
     }
@@ -6014,6 +7416,9 @@ function chooseTemplateReferences(root, kind, deliverableName, extraContext = nu
   return new Promise(resolve => {
     dialog.onclose = () => {
       clearTimeout(pollTimer);
+      if (activeJobId && !draft && dialog.returnValue !== "draft" && dialog.returnValue !== "create") {
+        void api.cancel_word_review?.(activeJobId)?.catch?.(() => {});
+      }
       dialog.remove();
       resolve(dialog.returnValue === "draft" ? { draft } : dialog.returnValue === "create");
     };
@@ -6073,6 +7478,10 @@ async function handleTemplateToolSave(templateKey, label, options = {}) {
     if (matchedDeliverable && typeof buildDeliverableReviewContext === "function") {
       deliverableContext = buildDeliverableReviewContext(matchedDeliverable);
     }
+    updateActivity(activityId, {
+      message: `Waiting for ${kind} inputs...`,
+      progress: 15,
+    });
     const choice = await chooseTemplateReferences(
       convertPath(projectPath || ""),
       kind,
@@ -6115,8 +7524,9 @@ async function handleTemplateToolSave(templateKey, label, options = {}) {
     });
     return;
   }
+  const projectRootForRerun = getLaunchContextProjectRoot(launchContext);
   updateActivity(activityId, {
-    rerunDefaultPath: String(selection.path || "").trim(),
+    rerunDefaultPath: projectRootForRerun || String(selection.path || "").trim(),
   });
   if (!(await waitForToolTurn(activityId, toolId, launchContext, [selection.path]))) {
     clearTemplateToolRunState(toolId);
@@ -6950,22 +8360,29 @@ function searchTimesheetProjects(projects, query) {
     .toLowerCase()
     .normalize("NFD")
     .replace(/\p{M}/gu, "")
+    .replace(/['’ʼ`′]/g, "")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+  const useSmartScorer = typeof scoreProjectForPicker === "function";
+  const parsedTerms = useSmartScorer ? parseProjectSearchQuery(query) : null;
   const phrase = normalize(query);
   const compactQuery = phrase.replaceAll(" ", "");
-  const tokens = phrase.split(" ");
+  const tokens = phrase ? phrase.split(" ") : [];
 
   return projects.map((project) => {
     const id = normalize(project.id).replaceAll(" ", "");
     const names = [normalize(project.name), normalize(project.nick)];
-    const fields = [id, ...names];
     let score = Infinity;
-    if (!phrase || id === compactQuery) score = 0;
-    else if (names.includes(phrase)) score = 1;
-    else if (id.startsWith(compactQuery) || names.some((name) => name.startsWith(phrase))) score = 2;
-    else if (names.some((name) => name.includes(phrase))) score = 3;
-    else if (tokens.every((token) => fields.some((field) => field.includes(token)))) score = 4;
+    if (useSmartScorer) {
+      score = scoreProjectForPicker(project, parsedTerms);
+    } else {
+      const fields = [id, ...names];
+      if (!phrase || id === compactQuery) score = 0;
+      else if (names.includes(phrase)) score = 1;
+      else if (id.startsWith(compactQuery) || names.some((name) => name.startsWith(phrase))) score = 2;
+      else if (names.some((name) => name.includes(phrase))) score = 3;
+      else if (tokens.every((token) => fields.some((field) => field.includes(token)))) score = 4;
+    }
     return { project, score, name: names[0] || names[1], id };
   })
     .filter(({ score }) => Number.isFinite(score))
@@ -9996,12 +11413,16 @@ function openAddExpenseProjectDialog() {
     list.innerHTML = "";
     const q = query.toLowerCase();
 
-    // Filter timesheet projects by search query
-    const filtered = timesheetProjects.filter((p) => {
-      const name = (p.name || "").toLowerCase();
-      const id = (p.id || "").toLowerCase();
-      return !q || name.includes(q) || id.includes(q);
-    });
+    // Filter timesheet projects by smart search query
+    const terms = parseProjectSearchQuery(query);
+    const filtered = timesheetProjects
+      .map((p) => ({
+        project: p,
+        score: terms.length ? scoreProjectForPicker(p, terms) : 0,
+      }))
+      .filter(({ score }) => Number.isFinite(score))
+      .sort((a, b) => a.score - b.score)
+      .map(({ project }) => project);
 
     // Check which projects already have expense entries
     const expenseProjectKeys = new Set(
@@ -13194,6 +14615,12 @@ function getActivityTrayElements() {
 function getToolActivityLabel(toolId, fallback = "") {
   const normalizedToolId = String(toolId || "").trim();
   const normalizedFallback = String(fallback || "").trim();
+  if (normalizedToolId === "toolProjectSyncCheck") {
+    return normalizedFallback || "Sync Check";
+  }
+  if (normalizedToolId === "toolCopyProjectLocally") {
+    return normalizedFallback || "Project Sync";
+  }
   if (normalizedToolId === "toolWorkflow" && normalizedFallback) {
     return normalizedFallback;
   }
@@ -13286,7 +14713,7 @@ function isRerunnableToolId(toolId) {
   return entry?.isReady === true;
 }
 
-function makeRerunLaunchContext(defaultPath = "", baseContext = null) {
+function makeRerunLaunchContext(defaultPath = "", baseContext = null, { preserveFiles = false } = {}) {
   const normalizedDefaultPath = String(defaultPath || "").trim();
   const context =
     baseContext && typeof baseContext === "object"
@@ -13295,12 +14722,18 @@ function makeRerunLaunchContext(defaultPath = "", baseContext = null) {
   if (!normalizedDefaultPath) {
     return Object.keys(context).length ? context : null;
   }
+  const existingFiles = Array.isArray(context.cadFilePaths)
+    ? context.cadFilePaths.map((p) => String(p || "").trim()).filter(Boolean)
+    : [];
+  const shouldKeepFiles =
+    existingFiles.length > 0 &&
+    (preserveFiles || context.publishMode === "partial" || context.publishPrintList === false);
   return {
     ...context,
     source: "rerun",
     projectPath: normalizedDefaultPath,
     rootProjectPath: normalizedDefaultPath,
-    cadFilePaths: [],
+    cadFilePaths: shouldKeepFiles ? existingFiles : [],
   };
 }
 
@@ -13308,7 +14741,14 @@ function getActivityRerunLaunchContext(activity) {
   if (!activity || typeof activity !== "object") return null;
   const defaultPath = String(activity.rerunDefaultPath || "").trim();
   const storedContext = deepCloneJson(activity.rerunLaunchContext, null);
-  if (defaultPath) return makeRerunLaunchContext(defaultPath, storedContext);
+  const status = String(activity.status || "").trim().toLowerCase();
+  const isRetry =
+    status === ACTIVITY_STATUS.ERROR || status === ACTIVITY_STATUS.CANCELLED;
+  if (defaultPath) {
+    return makeRerunLaunchContext(defaultPath, storedContext, {
+      preserveFiles: isRetry,
+    });
+  }
   return storedContext && typeof storedContext === "object" ? storedContext : null;
 }
 
@@ -13788,7 +15228,7 @@ function renderActivityTray() {
         el("button", {
           className: "activity-card-action",
           type: "button",
-          textContent: "Copy Combined PDF",
+          textContent: item.isSingleSheetPdf ? "Copy PDF" : "Copy Combined PDF",
           "data-activity-action": "copy-combined-pdf",
           "data-activity-id": item.id,
           onclick: (event) => {
@@ -13802,7 +15242,7 @@ function renderActivityTray() {
         el("button", {
           className: "activity-card-action",
           type: "button",
-          textContent: "Open Combined PDF",
+          textContent: item.isSingleSheetPdf ? "Open PDF" : "Open Combined PDF",
           "data-activity-action": "open-combined-pdf",
           "data-activity-id": item.id,
           onclick: (event) => {
@@ -13816,10 +15256,10 @@ function renderActivityTray() {
     if (canSavePublishedSetAs(item)) {
       actions.appendChild(el("button", {
         className: "activity-card-action", type: "button",
-        textContent: publishTargetPath ? "Change Save As" : "Save set as...",
+        textContent: publishTargetPath ? "Change Save As" : (item.isSingleSheetPdf ? "Save PDF as..." : "Save set as..."),
         title: isPublishedSetReady(item)
-          ? "Choose a folder and file name for the combined PDF"
-          : "Choose a folder and file name for the combined PDF; it is saved there when Publish finishes",
+          ? (item.isSingleSheetPdf ? "Choose a folder and file name for the published PDF" : "Choose a folder and file name for the combined PDF")
+          : "Choose a folder and file name for the published PDF; it is saved there when Publish finishes",
         "data-activity-action": "save-published-set-as",
         "data-activity-id": item.id,
         onclick: (event) => {
@@ -13829,10 +15269,13 @@ function renderActivityTray() {
         },
       }));
     }
-    if (item.toolId === "toolPublishDwgs" && item.status === ACTIVITY_STATUS.SUCCESS && item.combinedPdfPath) {
+    if (isPublishedSetReady(item)) {
       actions.appendChild(el("button", {
-        className: "activity-card-action", type: "button", textContent: "Move set to PDF folder",
-        title: "Move the combined set into an existing or new folder inside the project's PDF folder",
+        className: "activity-card-action", type: "button",
+        textContent: item.isSingleSheetPdf ? "Move PDF to PDF folder" : "Move set to PDF folder",
+        title: item.isSingleSheetPdf
+          ? "Move the published PDF into an existing or new folder inside the project's PDF folder"
+          : "Move the combined set into an existing or new folder inside the project's PDF folder",
         onclick: (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -13849,6 +15292,22 @@ function renderActivityTray() {
           catch (e) { toast("Could not open review. " + e.message, 7000); }
         },
       }));
+    }
+    if (isTerminal && item.syncRecommendation) {
+      actions.appendChild(
+        el("button", {
+          className: "activity-card-action",
+          type: "button",
+          textContent: "Review & Sync",
+          "data-activity-action": "review-project-sync",
+          "data-activity-id": item.id,
+          onclick: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void handleActivityTrayReviewProjectSync(item.id);
+          },
+        })
+      );
     }
     if (isTerminal && item.canvasPanelReview) {
       actions.appendChild(
@@ -13929,6 +15388,29 @@ function renderActivityTray() {
       } else {
         actions.appendChild(rerunButton);
       }
+    }
+    if (
+      isTerminal &&
+      item.logFilePath &&
+      (status === ACTIVITY_STATUS.ERROR ||
+        status === ACTIVITY_STATUS.WARNING ||
+        status === ACTIVITY_STATUS.CANCELLED)
+    ) {
+      actions.appendChild(
+        el("button", {
+          className: "activity-card-action",
+          type: "button",
+          textContent: "Open Log",
+          title: item.logFilePath,
+          "data-activity-action": "open-log",
+          "data-activity-id": item.id,
+          onclick: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void handleActivityTrayOpenLog(item.id);
+          },
+        })
+      );
     }
     if (status === ACTIVITY_STATUS.ERROR && String(item.message || "").trim()) {
       actions.appendChild(
@@ -14017,6 +15499,28 @@ async function handleActivityTrayOpenFolder(activityId) {
   }
 }
 
+async function handleActivityTrayOpenLog(activityId) {
+  const activity = getActivityRecordById(activityId);
+  if (!activity?.logFilePath) {
+    toast("Log file is unavailable.");
+    return false;
+  }
+  if (!window.pywebview?.api?.open_path) {
+    toast("Open path is unavailable.");
+    return false;
+  }
+  try {
+    const result = await window.pywebview.api.open_path(activity.logFilePath);
+    if (result && String(result.status || "").trim().toLowerCase() !== "success") {
+      throw new Error(result.message || "Unable to open log file.");
+    }
+    return true;
+  } catch (error) {
+    toast(error?.message || "Unable to open log file.");
+    return false;
+  }
+}
+
 async function handleActivityTrayDwgCompare(activityId, pairIndex = 0) {
   const activity = getActivityRecordById(activityId);
   const normalizedIndex = Number(pairIndex) || 0;
@@ -14079,9 +15583,9 @@ async function handleActivityTrayCopyCombinedPdf(activityId) {
       activity.combinedPdfPath
     );
     if (result && String(result.status || "").trim().toLowerCase() !== "success") {
-      throw new Error(result.message || "Unable to copy combined PDF.");
+      throw new Error(result.message || (activity.isSingleSheetPdf ? "Unable to copy PDF." : "Unable to copy combined PDF."));
     }
-    toast("Combined PDF copied.");
+    toast(activity.isSingleSheetPdf ? "PDF copied." : "Combined PDF copied.");
     return true;
   } catch (error) {
     toast(error?.message || "Unable to copy combined PDF.");
@@ -14109,6 +15613,25 @@ async function handleActivityTrayOpenCombinedPdf(activityId) {
     toast(error?.message || "Unable to open combined PDF.");
     return false;
   }
+}
+
+async function handleActivityTrayReviewProjectSync(activityId) {
+  const activity = getActivityRecordById(activityId);
+  const rec = activity?.syncRecommendation;
+  if (!rec) return false;
+  const project =
+    getLocalProjectManagerLinkedProject(rec.launchContext, rec.serverProjectPath) ||
+    db.find((p) => String(p?.id || "").trim() === String(rec.projectId || "").trim()) ||
+    null;
+  if (project) {
+    await openProjectSyncDialog(project, { initialView: "review" });
+    return true;
+  }
+  if (rec.launchContext) {
+    await runLocalProjectManager(rec.launchContext);
+    return true;
+  }
+  return false;
 }
 
 async function handleActivityTrayCancel(activityId) {
@@ -14316,6 +15839,14 @@ function upsertActivity(nextItem, { autoExpandReason = "update" } = {}) {
     combinedPdfPath: String(
       incoming.combinedPdfPath || existing?.combinedPdfPath || ""
     ).trim(),
+    logFilePath: String(
+      incoming.logFilePath || existing?.logFilePath || ""
+    ).trim(),
+    isSingleSheetPdf: Boolean(
+      incoming.isSingleSheetPdf !== undefined
+        ? incoming.isSingleSheetPdf
+        : existing?.isSingleSheetPdf
+    ),
     publishTarget: incoming.publishTarget === undefined
       ? existing?.publishTarget || null
       : incoming.publishTarget || null,
@@ -14396,6 +15927,8 @@ function beginActivity({
   openFolderPath = "",
   openFolderLabel = "Open Folder",
   combinedPdfPath = "",
+  logFilePath = "",
+  isSingleSheetPdf = false,
   dwgComparePairs = [],
   rerunDefaultPath = "",
   rerunLaunchContext = null,
@@ -14419,6 +15952,8 @@ function beginActivity({
       openFolderPath,
       openFolderLabel,
       combinedPdfPath,
+      logFilePath,
+      isSingleSheetPdf: Boolean(isSingleSheetPdf),
       dwgComparePairs,
       rerunDefaultPath,
       rerunLaunchContext,
@@ -14521,6 +16056,8 @@ function normalizeActivityHistoryEntry(raw) {
     openFolderPath: text(raw.openFolderPath),
     openFolderLabel: text(raw.openFolderLabel) || "Open Folder",
     combinedPdfPath: text(raw.combinedPdfPath),
+    logFilePath: text(raw.logFilePath),
+    isSingleSheetPdf: Boolean(raw.isSingleSheetPdf),
     dwgComparePairs: normalizeDwgComparePairs(raw.dwgComparePairs),
     workflowTitle: text(raw.workflowTitle),
     rerunDefaultPath: text(raw.rerunDefaultPath),
@@ -14783,21 +16320,32 @@ function buildActivityHistoryItem(entry) {
   if (entry.openFolderPath) {
     addAction("open", entry.openFolderLabel || "Open Folder", { title: entry.openFolderPath });
   }
+  if (
+    entry.logFilePath &&
+    (status === ACTIVITY_STATUS.ERROR ||
+      status === ACTIVITY_STATUS.WARNING ||
+      status === ACTIVITY_STATUS.CANCELLED)
+  ) {
+    addAction("open-log", "Open Log", { title: entry.logFilePath });
+  }
   const projectFolder = getActivityHistoryProjectFolder(entry);
   if (projectFolder) {
     addAction("open-project-folder", "Open Project Folder", { title: projectFolder });
   }
   if (entry.combinedPdfPath) {
-    addAction("open-combined-pdf", "Open Combined PDF", { title: entry.combinedPdfPath });
-    addAction("copy-combined-pdf", "Copy Combined PDF", { title: entry.combinedPdfPath });
-  }
-  if (entry.toolId === "toolPublishDwgs" && entry.status === ACTIVITY_STATUS.SUCCESS && entry.combinedPdfPath) {
-    addAction("move-published-pdf", "Move set to PDF folder");
+    addAction("open-combined-pdf", entry.isSingleSheetPdf ? "Open PDF" : "Open Combined PDF", { title: entry.combinedPdfPath });
+    addAction("copy-combined-pdf", entry.isSingleSheetPdf ? "Copy PDF" : "Copy Combined PDF", { title: entry.combinedPdfPath });
   }
   if (isPublishedSetReady(entry)) {
-    addAction("save-published-set-as", "Save set as...", {
-      title: "Choose a folder and file name for the combined PDF",
+    addAction("move-published-pdf", entry.isSingleSheetPdf ? "Move PDF to PDF folder" : "Move set to PDF folder");
+    addAction("save-published-set-as", entry.isSingleSheetPdf ? "Save PDF as..." : "Save set as...", {
+      title: entry.isSingleSheetPdf
+        ? "Choose a folder and file name for the published PDF"
+        : "Choose a folder and file name for the combined PDF",
     });
+  }
+  if (entry.kind === "review" && status === ACTIVITY_STATUS.SUCCESS) {
+    addAction("open-review", "Open review", { title: "Open the finished review in ACIES PDF Editor" });
   }
   const comparePairs = entry.dwgComparePairs;
   comparePairs.forEach((pair, pairIndex) => {
@@ -14910,6 +16458,10 @@ async function handleActivityHistoryAction(button) {
     await handleActivityTrayOpenFolder(activityId);
     return;
   }
+  if (action === "open-log") {
+    await handleActivityTrayOpenLog(activityId);
+    return;
+  }
   if (action === "open-project-folder") {
     await openActivityHistoryPath(getActivityHistoryProjectFolder(entry), "Unable to open folder.");
     return;
@@ -14931,6 +16483,14 @@ async function handleActivityHistoryAction(button) {
   if (action === "save-published-set-as") {
     closeDlg("activityHistoryDlg");
     void handleActivitySavePublishedSetAs(activityId);
+    return;
+  }
+  if (action === "open-review") {
+    try {
+      await window.pywebview.api.open_submittal_review(activityId);
+    } catch (e) {
+      toast(e?.message || "Could not open review.");
+    }
     return;
   }
   if (action === "move-published-pdf") {
@@ -15008,6 +16568,7 @@ function normalizeActivityStatusFromPayload(payload = {}, message = "", fallback
     return rawStatus;
   }
   if (message === "DONE") return ACTIVITY_STATUS.SUCCESS;
+  if (message.startsWith("CANCELLED:")) return ACTIVITY_STATUS.CANCELLED;
   if (message.startsWith("WARN:") || message.startsWith("WARNING:")) {
     return ACTIVITY_STATUS.WARNING;
   }
@@ -15084,7 +16645,7 @@ function deriveToolActivityProgress(toolId, message, currentProgress = 5) {
   if (normalizedToolId === "toolPublishDwgs") {
     if (/Waiting for paper size/i.test(text)) return 15;
     if (/Using auto-selected|Received auto-selected|Found AutoCAD|Using specified AutoCAD/i.test(text)) return 10;
-    if (/Combining/i.test(text)) return 90;
+    if (/Combining|Single sheet published|Removing PDF layers/i.test(text)) return 90;
     if (/Shrinking/i.test(text)) return 95;
     if (/No PDFs were generated/i.test(text)) return 95;
   }
@@ -15172,11 +16733,12 @@ function readPublishPaperSizeControl(selectEl, customInputEl) {
   return { value: String(selectEl.value || "").trim(), invalid: false };
 }
 
-async function askPublishExcelRefresh(launchContext, { requireSelection = false } = {}) {
+async function askPublishExcelRefresh(launchContext, { requireSelection = false, allowExcelRefresh = true } = {}) {
   const dialog = document.getElementById("publishExcelRefreshDlg");
   const refresh = document.getElementById("publishExcelRefreshRefresh");
   const quick = document.getElementById("publishExcelRefreshQuick");
   const cancel = document.getElementById("publishExcelRefreshCancel");
+  const refreshHelp = document.getElementById("publishExcelRefreshHelp");
   const workbookNote = document.getElementById("publishExcelRefreshWorkbook");
   const list = document.getElementById("publishPrintList");
   const folderNote = document.getElementById("publishPrintFolder");
@@ -15186,16 +16748,22 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
   const selectAll = document.getElementById("publishPrintAll");
   const clear = document.getElementById("publishPrintNone");
   const paperSelect = document.getElementById("publishPrintPaperSize");
+  const paperBox = document.getElementById("publishPrintPaperBox");
+  const paperChips = document.getElementById("publishPrintPaperChips");
   const customPaperInput = document.getElementById("publishPrintCustomPaperSize");
   const paperNote = document.getElementById("publishPrintPaperSizeNote");
+  const openDwgWarn = document.getElementById("publishPrintOpenDwgWarn");
   if (!dialog || !refresh || !quick || !cancel || !list || dialog.open) return null;
   const api = window.pywebview?.api;
   let closed = false;
 
   const autoDetectEnabled = userSettings.publishDwgOptions?.autoDetectPaperSize !== false;
   let detectedPaperSize = "";
+  let rememberedPaperSizeForFolder = "";
+  let paperSelectionTouched = false;
   let paperDetectionState = "idle";
   let paperDetectionAttemptedFor = "";
+  let paperDetectionSeq = 0;
   const initialPaperSize =
     launchContext?.publishPaperSize !== undefined
       ? String(launchContext.publishPaperSize || "").trim()
@@ -15214,6 +16782,16 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     if (customPaperInput) {
       customPaperInput.hidden = paperSelect.value !== PUBLISH_PAPER_SIZE_CUSTOM_VALUE;
     }
+    const effectiveSize = paperState.value || detectedPaperSize;
+    if (paperChips) {
+      paperChips.querySelectorAll(".publish-paper-chip").forEach((chip) => {
+        chip.classList.toggle("is-active", Boolean(effectiveSize) && chip.dataset.paperSize === effectiveSize);
+      });
+    }
+    const needsSize = !paperState.value && !detectedPaperSize && (!autoDetectEnabled || paperDetectionState === "no_match");
+    if (paperBox) {
+      paperBox.classList.toggle("is-needs-size", needsSize);
+    }
     if (!paperNote) return;
     let noteText = "";
     if (paperSelect.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE) {
@@ -15222,14 +16800,16 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
         : `Plotting on ${paperState.value}.`;
     } else if (!paperState.value) {
       if (!autoDetectEnabled) {
-        noteText = "Auto-detect is off in Publish Settings — pick a page size here or at plot time.";
+        noteText = "Auto-detect is off in Publish Settings — pick a page size above or you will be prompted when plotting.";
       } else if (paperDetectionState === "loading") {
         noteText = "Checking existing project PDFs for page size...";
       } else if (detectedPaperSize) {
         noteText = `Detected from project PDFs: ${detectedPaperSize}`;
       } else if (paperDetectionState === "no_match") {
-        noteText = "No matching project PDF found — pick a page size above or you will be prompted when plotting.";
+        noteText = "No matching project PDF found — pick a quick-pick size above so you won't be prompted later.";
       }
+    } else if (rememberedPaperSizeForFolder && paperState.value === rememberedPaperSizeForFolder && !paperSelectionTouched) {
+      noteText = `Remembered for this folder: ${paperState.value}.`;
     } else {
       noteText = `Plotting on ${paperState.value}.`;
     }
@@ -15242,11 +16822,12 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     const targetKey = normalizeWindowsPath(samplePath || getLaunchContextProjectRoot(launchContext) || "").toLowerCase();
     if (!targetKey || targetKey === paperDetectionAttemptedFor) return;
     paperDetectionAttemptedFor = targetKey;
+    const requestSeq = ++paperDetectionSeq;
     paperDetectionState = "loading";
     updatePaperUi();
     Promise.resolve(api.detect_publish_paper_size(launchContext, samplePath || ""))
       .then((result) => {
-        if (closed || !dialog.open) return;
+        if (closed || !dialog.open || requestSeq !== paperDetectionSeq) return;
         if (result?.status === "detected" && result.paperSize) {
           detectedPaperSize = String(result.paperSize).trim();
           paperDetectionState = "detected";
@@ -15258,25 +16839,31 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
         updatePaperUi();
       })
       .catch(() => {
-        if (closed || !dialog.open) return;
+        if (closed || !dialog.open || requestSeq !== paperDetectionSeq) return;
         paperDetectionState = "unavailable";
         updatePaperUi();
       });
   };
 
+  refresh.hidden = !allowExcelRefresh;
+  if (refreshHelp) refreshHelp.hidden = !allowExcelRefresh;
+  quick.classList.toggle("primary", !allowExcelRefresh);
+
   workbookNote.hidden = true;
   workbookNote.textContent = "";
-  const lookup = window.pywebview?.api?.get_publish_excel_workbook?.(launchContext);
-  Promise.resolve(lookup)
-    .then((workbook) => {
-      if (workbook?.status !== "success" || closed || !dialog.open) return;
-      const savedAt = formatActivityDateTime(Date.parse(workbook.savedAt));
-      workbookNote.textContent = workbook.openInExcel
-        ? `${workbook.name} is open in Excel (last saved ${savedAt}). Save it before refreshing.`
-        : `${workbook.name} was last saved ${savedAt}.`;
-      workbookNote.hidden = false;
-    })
-    .catch(() => {});
+  if (allowExcelRefresh) {
+    const lookup = window.pywebview?.api?.get_publish_excel_workbook?.(launchContext);
+    Promise.resolve(lookup)
+      .then((workbook) => {
+        if (workbook?.status !== "success" || closed || !dialog.open) return;
+        const savedAt = formatActivityDateTime(Date.parse(workbook.savedAt));
+        workbookNote.textContent = workbook.openInExcel
+          ? `${workbook.name} is open in Excel (last saved ${savedAt}). Save it before refreshing.`
+          : `${workbook.name} was last saved ${savedAt}.`;
+        workbookNote.hidden = false;
+      })
+      .catch(() => {});
+  }
 
   // Each row is { path, key, inFolder, checked }; rows keep the print order.
   let rows = [];
@@ -15293,10 +16880,25 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
   folderNote.textContent = "";
 
   const sync = () => {
-    const checked = rows.filter((row) => row.checked).length;
+    const checkedRows = rows.filter((row) => row.checked);
+    const checked = checkedRows.length;
     count.textContent = rows.length ? `${checked} of ${rows.length} selected` : "";
     selectAll.disabled = clear.disabled = !rows.length;
     if (hint) hint.hidden = !folderPath || rows.length < 2;
+    const openChecked = checkedRows.filter((row) => row.openInAutocad);
+    if (openDwgWarn) {
+      if (openChecked.length > 0) {
+        const names = openChecked.slice(0, 2).map((row) => getWindowsPathLeaf(row.path)).join(", ");
+        const extra = openChecked.length > 2 ? ` +${openChecked.length - 2} more` : "";
+        openDwgWarn.textContent = allowExcelRefresh
+          ? `Open in AutoCAD (${names}${extra}): Refresh Excel links skips open drawings. Save & close them first, or use Quick print to plot as last saved.`
+          : `Open in AutoCAD (${names}${extra}): Quick print plots drawings as last saved (unsaved edits in AutoCAD will not appear).`;
+        openDwgWarn.hidden = false;
+      } else {
+        openDwgWarn.hidden = true;
+        openDwgWarn.textContent = "";
+      }
+    }
     const paperInvalid = readPublishPaperSizeControl(paperSelect, customPaperInput).invalid;
     // With no sheets listed Publish finds or asks for the drawings itself, as before.
     refresh.disabled = quick.disabled = loading || paperInvalid || (!checked && (requireSelection || rows.length > 0));
@@ -15373,6 +16975,13 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       text.className = "publish-print-name";
       text.textContent = name;
       label.append(box, text);
+      if (row.openInAutocad) {
+        const openBadge = document.createElement("span");
+        openBadge.className = "publish-print-open-badge";
+        openBadge.textContent = "Open in AutoCAD";
+        openBadge.title = "This drawing has an active AutoCAD lock file (.dwl/.dwl2).";
+        label.append(openBadge);
+      }
       if (!row.inFolder) {
         const where = document.createElement("span");
         where.className = "tiny muted";
@@ -15449,18 +17058,31 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
 
   // Folds the folder's current sheets into the list: deleted sheets drop out, and a new
   // sheet goes in after the sheet that precedes it in the folder's saved order.
-  const mergeFolderFiles = (paths, initial) => {
+  const mergeFolderFiles = (fileItems, initial) => {
+    const normalized = (Array.isArray(fileItems) ? fileItems : [])
+      .map((entry) =>
+        typeof entry === "string"
+          ? { path: entry.trim(), openInAutocad: false }
+          : { path: String(entry?.path || "").trim(), openInAutocad: Boolean(entry?.openInAutocad) }
+      )
+      .filter((entry) => entry.path);
+    const paths = normalized.map((entry) => entry.path);
     const incomingKeys = new Set(paths.map(keyOf));
     const before = rows.length;
     rows = rows.filter((row) => !row.inFolder || incomingKeys.has(row.key));
     let changed = rows.length !== before;
     const byKey = new Map(rows.map((row) => [row.key, row]));
-    paths.forEach((path, index) => {
+    normalized.forEach((entry, index) => {
+      const path = entry.path;
       const key = keyOf(path);
       const known = byKey.get(key);
       if (known) {
         if (!known.inFolder) {
           known.inFolder = true;
+          changed = true;
+        }
+        if (Boolean(known.openInAutocad) !== entry.openInAutocad) {
+          known.openInAutocad = entry.openInAutocad;
           changed = true;
         }
         return;
@@ -15475,6 +17097,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       }
       const row = {
         path, key, inFolder: true,
+        openInAutocad: entry.openInAutocad,
         checked: initial && launchKeys.size ? launchKeys.has(key) : true,
       };
       rows.splice(at, 0, row);
@@ -15503,11 +17126,10 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       const result = await api.get_publish_print_list(null, folderPath);
       if (closed || !dialog.open || dragKey || result?.status !== "success" ||
           keyOf(result.folderPath) !== keyOf(folderPath)) return;
-      const paths = (Array.isArray(result.files) ? result.files : [])
-        .map((file) => String(file?.path || "").trim())
-        .filter(Boolean);
-      if (!paths.length) emptyText = "This folder has no DWGs. Add other DWGs to print.";
-      if (mergeFolderFiles(paths, false)) {
+      const fileEntries = (Array.isArray(result.files) ? result.files : [])
+        .filter((file) => String(file?.path || "").trim());
+      if (!fileEntries.length) emptyText = "This folder has no DWGs. Add other DWGs to print.";
+      if (mergeFolderFiles(fileEntries, false)) {
         const focusedKey = document.activeElement?.closest?.("#publishPrintList > li")?.dataset.key;
         render();
         if (focusedKey) list.querySelector(`li[data-key="${CSS.escape(focusedKey)}"] input`)?.focus();
@@ -15526,14 +17148,23 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       if (closed || !dialog.open) return;
       loading = false;
       folderPath = String(result?.folderPath || "").trim();
-      const paths = (Array.isArray(result?.files) ? result.files : [])
-        .map((file) => String(file?.path || "").trim())
-        .filter(Boolean);
-      folderNote.textContent = folderPath || result?.message || "No discipline folder was found.";
+      const fileEntries = (Array.isArray(result?.files) ? result.files : [])
+        .filter((file) => String(file?.path || "").trim());
+      const paths = fileEntries.map((file) => String(file.path).trim());
+      rememberedPaperSizeForFolder = String(result?.rememberedPaperSize || "").trim();
+      if (!initialPaperSize && !paperSelectionTouched && rememberedPaperSizeForFolder) {
+        setPublishPaperSizeControl(paperSelect, customPaperInput, rememberedPaperSizeForFolder);
+        updatePaperUi();
+      }
+      folderNote.textContent =
+        folderPath ||
+        (launchFiles[0] ? getWindowsPathParent(launchFiles[0]) : "") ||
+        result?.message ||
+        "No discipline folder was found.";
       emptyText = folderPath || requireSelection
         ? "Add DWGs to print."
         : "Add DWGs here or continue to the file picker.";
-      mergeFolderFiles(paths, true);
+      mergeFolderFiles(fileEntries, true);
       launchFiles.forEach(addOtherFile);
       render();
       if (!detectedPaperSize) {
@@ -15557,6 +17188,15 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
         }
       }
       if (customPaperInput) customPaperInput.oninput = null;
+      if (paperChips) paperChips.onclick = null;
+      if (paperBox) paperBox.classList.remove("is-needs-size");
+      if (openDwgWarn) {
+        openDwgWarn.hidden = true;
+        openDwgWarn.textContent = "";
+      }
+      refresh.hidden = false;
+      if (refreshHelp) refreshHelp.hidden = false;
+      quick.classList.remove("primary");
       refresh.disabled = quick.disabled = false;
       resolve(picked);
     };
@@ -15564,11 +17204,17 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
       const selectedRows = rows.filter((row) => row.checked);
       const paperState = readPublishPaperSizeControl(paperSelect, customPaperInput);
       if (loading || paperState.invalid || (!selectedRows.length && (requireSelection || rows.length))) return;
+      if (folderPath && paperSelectionTouched && api?.save_publish_paper_size) {
+        void Promise.resolve(api.save_publish_paper_size(folderPath, paperState.value)).catch(() => {});
+      }
+      const resolvedPaperSize = paperState.value || detectedPaperSize;
       picked = {
         refresh: refreshLinks,
         files: selectedRows.map((row) => row.path),
         fromDisciplineFolder: !launchFiles.length && selectedRows.some((row) => row.inFolder),
-        paperSize: paperState.value,
+        paperSize: resolvedPaperSize,
+        manualPaperSize: paperState.value,
+        autoAcceptDetectedPaperSize: !resolvedPaperSize && autoDetectEnabled,
       };
       dialog.close();
     };
@@ -15578,6 +17224,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     cancel.onclick = () => dialog.close();
     if (paperSelect) {
       paperSelect.onchange = () => {
+        paperSelectionTouched = true;
         if (paperSelect.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE && customPaperInput) {
           customPaperInput.hidden = false;
           customPaperInput.focus();
@@ -15588,6 +17235,18 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false 
     }
     if (customPaperInput) {
       customPaperInput.oninput = () => {
+        paperSelectionTouched = true;
+        updatePaperUi();
+        sync();
+      };
+    }
+    if (paperChips) {
+      paperChips.onclick = (event) => {
+        const chip = event.target.closest(".publish-paper-chip");
+        const size = String(chip?.dataset?.paperSize || "").trim();
+        if (!size) return;
+        paperSelectionTouched = true;
+        setPublishPaperSizeControl(paperSelect, customPaperInput, size);
         updatePaperUi();
         sync();
       };
@@ -15729,7 +17388,9 @@ const publishDestinationPending = new Set();
 
 function queuePublishDestination(activityId) {
   const activity = getActivityRecordById(activityId);
-  if (activity?.toolId !== "toolPublishDwgs" || activity.status !== ACTIVITY_STATUS.SUCCESS ||
+  const status = String(activity?.status || "").trim().toLowerCase();
+  if (activity?.toolId !== "toolPublishDwgs" ||
+      (status !== ACTIVITY_STATUS.SUCCESS && status !== ACTIVITY_STATUS.WARNING) ||
       !activity.combinedPdfPath || publishDestinationPending.has(activityId)) return;
   publishDestinationPending.add(activityId);
   publishDestinationQueue = publishDestinationQueue
@@ -15761,11 +17422,20 @@ async function showPublishDestination(activityId) {
   const nameHint = document.getElementById("publishDestinationNameHint");
   const folders = Array.isArray(result.folders) ? result.folders : [];
   const combinedName = getWindowsPathLeaf(activity.combinedPdfPath);
+  const destTitle = document.getElementById("publishDestinationTitle");
+  const destIntro = document.getElementById("publishDestinationIntro");
+  if (destTitle) destTitle.textContent = activity.isSingleSheetPdf ? "Place published PDF" : "Place published set";
+  if (destIntro) {
+    destIntro.textContent = activity.isSingleSheetPdf
+      ? "The published PDF is ready. Move it into an issue folder under this project's PDF folder."
+      : "The combined PDF is ready. Move it into an issue folder under this project's PDF folder.";
+  }
   document.getElementById("publishDestinationRoot").textContent = result.pdfFolder;
   document.getElementById("publishDestinationFile").textContent = combinedName;
   existing.replaceChildren(...folders.map(folder => new Option(folder.name, folder.name)));
   // Follow the newest earlier issue's naming: its file name, and its folder pattern
-  // dated today (picked from the list when today's folder already exists).
+  // dated today (picked from the list when today's folder already exists, or defaulted
+  // to "Create a new folder" when today's dated folder does not exist yet).
   const suggestedFolder = String(result.suggestedFolderName || "");
   const todaysFolderExists = folders.some(folder => folder.name === suggestedFolder);
   if (todaysFolderExists) existing.value = suggestedFolder;
@@ -15784,8 +17454,9 @@ async function showPublishDestination(activityId) {
     name.disabled = !createNew;
     move.disabled = !createNew && !folders.length;
   };
+  const defaultToNew = !folders.length || (Boolean(suggestedFolder) && !todaysFolderExists);
   for (const mode of modes) {
-    mode.checked = mode.value === (folders.length ? "existing" : "new");
+    mode.checked = mode.value === (defaultToNew ? "new" : "existing");
     mode.disabled = mode.value === "existing" && !folders.length;
     mode.onchange = sync;
   }
@@ -15843,7 +17514,7 @@ async function showPublishDestination(activityId) {
       }
     };
     dialog.showModal();
-    (folders.length ? existing : name).focus();
+    (defaultToNew ? name : existing).focus();
   });
 }
 
@@ -15873,6 +17544,14 @@ function updateActivityStatusFromPayload(payload = {}) {
   let combinedPdfPath = String(
     payload?.combinedPdfPath || existing?.combinedPdfPath || ""
   ).trim();
+  let logFilePath = String(
+    payload?.logFilePath || existing?.logFilePath || ""
+  ).trim();
+  let isSingleSheetPdf = Boolean(
+    payload?.isSingleSheetPdf !== undefined
+      ? payload.isSingleSheetPdf
+      : existing?.isSingleSheetPdf
+  );
   let dwgComparePairs = normalizeDwgComparePairs(
     payload?.dwgComparePairs || existing?.dwgComparePairs || []
   );
@@ -15902,6 +17581,12 @@ function updateActivityStatusFromPayload(payload = {}) {
   } else if (rawMessage.startsWith("COMBINED_PDF:")) {
     combinedPdfPath = rawMessage.substring("COMBINED_PDF:".length).trim();
     nextMessage = existing?.message || "Working...";
+  } else if (rawMessage.startsWith("LOG_FILE:")) {
+    logFilePath = rawMessage.substring("LOG_FILE:".length).trim();
+    nextMessage = existing?.message || "Working...";
+  } else if (rawMessage.startsWith("SINGLE_SHEET_PDF:")) {
+    isSingleSheetPdf = rawMessage.substring("SINGLE_SHEET_PDF:".length).trim() !== "0";
+    nextMessage = existing?.message || "Working...";
   } else if (rawMessage.startsWith("INPUT_FOLDER:")) {
     rerunDefaultPath = rawMessage.substring("INPUT_FOLDER:".length).trim();
     nextMessage = existing?.message || "Working...";
@@ -15919,6 +17604,8 @@ function updateActivityStatusFromPayload(payload = {}) {
     nextMessage = rawMessage.substring(8).trim() || "Completed with warnings.";
   } else if (rawMessage.startsWith("ERROR:")) {
     nextMessage = rawMessage.substring(6).trim() || "Activity failed.";
+  } else if (rawMessage.startsWith("CANCELLED:")) {
+    nextMessage = rawMessage.substring(10).trim() || "Cancelled by user.";
   } else if (rawMessage === "DONE") {
     nextMessage = payload?.completedMessage || existing?.message || "Done.";
   }
@@ -15953,6 +17640,8 @@ function updateActivityStatusFromPayload(payload = {}) {
       openFolderPath,
       openFolderLabel: payload?.openFolderLabel || "Open Folder",
       combinedPdfPath,
+      logFilePath,
+      isSingleSheetPdf,
       dwgComparePairs,
       rerunDefaultPath,
       rerunLaunchContext,
@@ -15977,6 +17666,8 @@ function updateActivityStatusFromPayload(payload = {}) {
       payload?.openFolderLabel || existing?.openFolderLabel || "Open Folder"
     ).trim(),
     combinedPdfPath,
+    logFilePath,
+    isSingleSheetPdf,
     dwgComparePairs,
     rerunDefaultPath,
     rerunLaunchContext,
@@ -16197,6 +17888,13 @@ const DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE = {
   autoDisableWorkLocally: false,
   reviewFilterQuery: "",
   conflictResolving: false,
+  foldersSettingsVisible: false,
+  syncScope: null,
+  syncScopeDirty: false,
+  syncTreeNodes: {},
+  syncTreeExpanded: {},
+  syncTreeLoading: {},
+  hasPendingSyncNotice: false,
   folderOptions: [],
   managedFoldersInitialized: false,
   replacementReview: createDefaultLocalProjectManagerReplacementReviewState(),
@@ -17935,7 +19633,10 @@ async function installAppUpdate() {
       downloadUrl
     );
     if (res.status !== "success") throw new Error(res.message);
-    toast("Installer is running. The app will reopen after the update.");
+    toast(
+      res.message ||
+        "Update is running. The app will reopen after the update."
+    );
   } catch (e) {
     console.warn("Update install failed:", e);
     toast(`Update failed: ${e.message || e}`);
@@ -18373,6 +20074,7 @@ async function populateSettingsModal() {
   syncTimesheetExportSettingsInputs();
 
   await refreshTimesheetsInfo();
+  void refreshEnvironmentReadiness();
 
   // Populate AutoCAD versions
   const container = document.getElementById("autocad_versions_container");
@@ -18394,6 +20096,7 @@ async function populateSettingsModal() {
           document.getElementById("settings_autocadPath").value = radio.value;
           settingsAutocadPathExplicitlyChanged = true;
           debouncedSaveUserSettings();
+          setTimeout(() => void refreshEnvironmentReadiness(), 400);
         };
         const label = el("label", { className: "radio-label" }, [
           radio,
@@ -18411,6 +20114,146 @@ async function populateSettingsModal() {
     }
   } catch (e) {
     container.innerHTML = '<p class="tiny muted">Error detecting versions.</p>';
+  }
+}
+
+async function refreshEnvironmentReadiness() {
+  const listEl = document.getElementById("envReadinessList");
+  const summaryEl = document.getElementById("envReadinessSummary");
+  const refreshBtn = document.getElementById("btnRefreshEnvReadiness");
+  if (!listEl || !summaryEl) return;
+  if (refreshBtn && !refreshBtn.dataset.boundReadiness) {
+    refreshBtn.dataset.boundReadiness = "1";
+    refreshBtn.onclick = () => void refreshEnvironmentReadiness();
+  }
+  const api = window.pywebview?.api;
+  if (!api || typeof api.get_environment_readiness !== "function") {
+    summaryEl.textContent = "Readiness check unavailable.";
+    listEl.innerHTML = "";
+    return;
+  }
+  summaryEl.textContent = "Checking CAD and AI prerequisites...";
+  if (refreshBtn) refreshBtn.disabled = true;
+  try {
+    const res = await api.get_environment_readiness();
+    if (!res || res.status !== "success" || !Array.isArray(res.items)) {
+      summaryEl.textContent =
+        res?.message || "Could not check environment readiness.";
+      listEl.innerHTML = "";
+      return;
+    }
+    const readyCount = Number(res.readyCount || 0);
+    const totalCount = Number(res.totalCount || res.items.length);
+    const issueCount = Number(res.issueCount || 0);
+    summaryEl.textContent =
+      issueCount === 0
+        ? `All ${readyCount}/${totalCount} checks ready.`
+        : `${readyCount}/${totalCount} ready — ${issueCount} item${issueCount === 1 ? "" : "s"} need attention.`;
+
+    listEl.innerHTML = "";
+    const statusIcons = { ok: "✓", warn: "!", missing: "✕", info: "i" };
+    res.items.forEach((item) => {
+      const status = String(item.status || "info");
+      const li = document.createElement("li");
+      li.className = `env-readiness-item is-${status}`;
+
+      const badge = document.createElement("span");
+      badge.className = "env-readiness-badge";
+      badge.setAttribute("aria-hidden", "true");
+      badge.textContent = statusIcons[status] || "i";
+
+      const textWrap = document.createElement("div");
+      textWrap.className = "env-readiness-text";
+      const labelEl = document.createElement("div");
+      labelEl.className = "env-readiness-label";
+      labelEl.textContent = String(item.label || "");
+      const detailEl = document.createElement("div");
+      detailEl.className = "env-readiness-detail";
+      detailEl.textContent = String(item.detail || "");
+      textWrap.append(labelEl, detailEl);
+
+      li.append(badge, textWrap);
+
+      if (item.action && item.actionLabel) {
+        const actionBtn = document.createElement("button");
+        actionBtn.type = "button";
+        actionBtn.className = "btn ghost tiny";
+        actionBtn.textContent = String(item.actionLabel);
+        actionBtn.onclick = async () => {
+          const act = String(item.action);
+          if (act === "focus-autocad") {
+            const input = document.getElementById("settings_autocadPath");
+            input?.scrollIntoView({ behavior: "smooth", block: "center" });
+            input?.focus();
+          } else if (act === "import-ctb") {
+            if (typeof api.import_plot_style_table !== "function") return;
+            actionBtn.disabled = true;
+            try {
+              const imp = await api.import_plot_style_table("");
+              if (imp?.status === "success") {
+                toast(
+                  imp.message || "Imported 510-monochrome.ctb into AutoCAD.",
+                  "success"
+                );
+                await refreshEnvironmentReadiness();
+              } else if (imp?.status !== "cancelled") {
+                toast(
+                  imp?.message || "Could not import plot style table.",
+                  "error"
+                );
+              }
+            } finally {
+              actionBtn.disabled = false;
+            }
+          } else if (act === "open-tools-plugins") {
+            closeDlg("settingsDlg");
+            document
+              .querySelector('.main-tab-btn[data-tab="tools"]')
+              ?.click();
+            setTimeout(() => {
+              document
+                .getElementById("commands-container")
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }, 100);
+          } else if (act === "pick-cad-template") {
+            if (typeof api.select_folder !== "function") return;
+            const picked = await api.select_folder(
+              "Select CAD Template Folder"
+            );
+            const chosen = String(picked?.path || "").trim();
+            if (!chosen) return;
+            if (
+              !userSettings.projectSetup ||
+              typeof userSettings.projectSetup !== "object"
+            ) {
+              userSettings.projectSetup = {};
+            }
+            userSettings.projectSetup.templateFolder = chosen;
+            await saveUserSettings();
+            toast(`CAD template folder set to ${chosen}`, "success");
+            await refreshEnvironmentReadiness();
+          } else if (act === "focus-api-key") {
+            document
+              .querySelector(
+                '#settingsDlg .settings-navigation button[aria-controls="settings-page-account"]'
+              )
+              ?.click();
+            setTimeout(() => {
+              const apiInput = document.getElementById("settings_apiKey");
+              apiInput?.scrollIntoView({ behavior: "smooth", block: "center" });
+              apiInput?.focus();
+            }, 60);
+          }
+        };
+        li.appendChild(actionBtn);
+      }
+      listEl.appendChild(li);
+    });
+  } catch (e) {
+    summaryEl.textContent = "Could not check environment readiness.";
+    listEl.innerHTML = "";
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
   }
 }
 
@@ -18470,7 +20313,20 @@ async function ensureAutocadPathLoaded() {
 
 async function showAutocadSelectModal() {
   await populateAutocadSelectModal();
-  document.getElementById("autocadSelectDlg").showModal();
+  const dlg = document.getElementById("autocadSelectDlg");
+  if (!dlg) return false;
+  dlg.dataset.saved = "";
+  return new Promise((resolve) => {
+    const onClose = () => {
+      dlg.removeEventListener("close", onClose);
+      resolve(
+        dlg.dataset.saved === "true" &&
+          Boolean(String(userSettings.autocadPath || "").trim())
+      );
+    };
+    dlg.addEventListener("close", onClose);
+    dlg.showModal();
+  });
 }
 
 async function saveUserSettings() {
@@ -20019,6 +21875,8 @@ function normalizeProject(project) {
     localProjectPath: normalizeWindowsPath(project.localProjectPath || ""),
     workLocally: project.workLocally === true,
     lastLocalSyncAt: String(project.lastLocalSyncAt || "").trim(),
+    syncScope: normalizeProjectSyncScope(project.syncScope),
+    pendingSyncNotice: normalizeProjectPendingSyncNotice(project.pendingSyncNotice),
     workroomRootPath: normalizeWindowsPath(project.workroomRootPath || ""),
     notes: project.notes || "",
     page: normalizePage(project.page),
@@ -20788,6 +22646,233 @@ async function ensureLocalProjectManagerManagedFoldersLoaded() {
 
 
 
+async function loadSyncScopeTreeChildren(relativePath = "", { force = false } = {}) {
+  const serverPath = getLocalProjectManagerServerPathInfo().path;
+  if (!serverPath || !window.pywebview?.api?.preview_sync_folder_children) return [];
+  const normalizedRel = normalizeSyncScopeRelativePath(relativePath);
+  const key = normalizedRel.toLowerCase();
+  if (!force && Array.isArray(copyProjectLocallyDialogState.syncTreeNodes[key])) {
+    return copyProjectLocallyDialogState.syncTreeNodes[key];
+  }
+  if (copyProjectLocallyDialogState.syncTreeLoading[key]) return [];
+  copyProjectLocallyDialogState.syncTreeLoading[key] = true;
+  renderCopyProjectLocallyDialog();
+  try {
+    const res = await window.pywebview.api.preview_sync_folder_children(
+      convertPath(serverPath),
+      normalizedRel,
+      copyProjectLocallyDialogState.launchContext || null,
+      copyProjectLocallyDialogState.syncScope || null
+    );
+    if (res?.status !== "success") {
+      throw new Error(res?.message || "Failed to load project folders.");
+    }
+    const children = Array.isArray(res.children) ? res.children : [];
+    copyProjectLocallyDialogState.syncTreeNodes[key] = children;
+    return children;
+  } catch (error) {
+    toast(error?.message || "Failed to load project folders.", 5000);
+    return [];
+  } finally {
+    copyProjectLocallyDialogState.syncTreeLoading[key] = false;
+    renderCopyProjectLocallyDialog();
+  }
+}
+
+async function toggleSyncScopeTreeExpand(relativePath = "") {
+  const normalizedRel = normalizeSyncScopeRelativePath(relativePath);
+  const key = normalizedRel.toLowerCase();
+  if (copyProjectLocallyDialogState.syncTreeExpanded[key]) {
+    copyProjectLocallyDialogState.syncTreeExpanded[key] = false;
+    renderCopyProjectLocallyDialog();
+    return;
+  }
+  copyProjectLocallyDialogState.syncTreeExpanded[key] = true;
+  renderCopyProjectLocallyDialog();
+  await loadSyncScopeTreeChildren(normalizedRel);
+}
+
+function handleSyncScopeTreeCheckboxChange(relativePath = "", isChecked = false) {
+  const baseScope =
+    normalizeProjectSyncScope(copyProjectLocallyDialogState.syncScope) ||
+    getDefaultProjectSyncScope();
+  copyProjectLocallyDialogState.syncScope = toggleSyncScopePath(
+    baseScope,
+    relativePath,
+    isChecked === true
+  );
+  copyProjectLocallyDialogState.syncScopeDirty = true;
+  renderCopyProjectLocallyDialog();
+}
+
+function renderProjectSyncScopeTree(container) {
+  if (!container) return;
+  container.replaceChildren();
+  const scope =
+    normalizeProjectSyncScope(copyProjectLocallyDialogState.syncScope) ||
+    getDefaultProjectSyncScope();
+  const rootNodes = copyProjectLocallyDialogState.syncTreeNodes[""];
+  if (copyProjectLocallyDialogState.syncTreeLoading[""]) {
+    renderLocalProjectManagerEmptyState(container, "Loading project folders...");
+    return;
+  }
+  if (!Array.isArray(rootNodes) || !rootNodes.length) {
+    renderLocalProjectManagerEmptyState(
+      container,
+      "No folders found in the server project directory."
+    );
+    return;
+  }
+
+  const renderLevel = (nodes, depth) => {
+    const frag = document.createDocumentFragment();
+    nodes.forEach((node) => {
+      const relPath = normalizeSyncScopeRelativePath(node?.relativePath || node?.name || "");
+      if (!relPath) return;
+      const key = relPath.toLowerCase();
+      const state = getSyncScopeDirState(relPath, scope);
+      const isExpanded = copyProjectLocallyDialogState.syncTreeExpanded[key] === true;
+      const isLoading = copyProjectLocallyDialogState.syncTreeLoading[key] === true;
+      const hasChildren = node?.hasChildFolders === true;
+      const isArchive = node?.isArchiveFolder === true || isSyncArchiveFolderName(node?.name);
+
+      const checkbox = el("input", {
+        className: "copy-project-locally-checkbox-input",
+        type: "checkbox",
+        checked: state === "included",
+        "data-sync-scope-checkbox": "true",
+        "data-sync-relative-path": relPath,
+        "aria-label": `Sync ${relPath}`,
+      });
+      checkbox.indeterminate = state === "partial";
+      checkbox.setAttribute(
+        "aria-checked",
+        state === "partial" ? "mixed" : state === "included" ? "true" : "false"
+      );
+
+      const expandEl = hasChildren
+        ? el("button", {
+            type: "button",
+            className: "copy-project-locally-expand-btn",
+            disabled: isLoading,
+            textContent: isLoading ? "..." : isExpanded ? "-" : "+",
+            title: isExpanded ? `Hide subfolders in ${node.name}` : `Show subfolders in ${node.name}`,
+            "aria-label": isExpanded ? `Hide subfolders in ${node.name}` : `Show subfolders in ${node.name}`,
+            "aria-expanded": String(isExpanded),
+            "data-sync-scope-expand": "true",
+            "data-sync-relative-path": relPath,
+          })
+        : el("span", {
+            className: "copy-project-locally-expand-spacer",
+            "aria-hidden": "true",
+          });
+
+      const metaLabel =
+        isArchive && state === "excluded"
+          ? "Archive (excluded by default)"
+          : state === "partial"
+            ? "Some subfolders excluded"
+            : "";
+
+      const row = el(
+        "div",
+        {
+          className: `copy-project-locally-row copy-project-locally-parent-row sync-scope-tree-row${
+            state === "partial" ? " is-partial" : ""
+          }`,
+          role: "listitem",
+          style: depth > 0 ? `padding-left:${8 + depth * 22}px;` : "",
+        },
+        [
+          expandEl,
+          el("label", { className: "copy-project-locally-row-main" }, [
+            el("span", { className: "custom-check copy-project-locally-checkbox" }, [
+              checkbox,
+              el("span", { className: "checkmark", "aria-hidden": "true" }),
+            ]),
+            el("div", { className: "copy-project-locally-row-content" }, [
+              el("div", {
+                className: "copy-project-locally-row-title",
+                textContent: node.name || relPath,
+              }),
+              ...(metaLabel
+                ? [
+                    el("div", {
+                      className: "local-project-manager-sync-row-meta",
+                      textContent: metaLabel,
+                    }),
+                  ]
+                : []),
+            ]),
+          ]),
+        ]
+      );
+      syncCopyProjectLocallyRowSelectionState(
+        row,
+        state !== "excluded",
+        state === "partial" ? "subset" : state === "included" ? "all" : "none"
+      );
+      frag.appendChild(row);
+
+      if (hasChildren && isExpanded) {
+        if (isLoading) {
+          frag.appendChild(
+            el("div", {
+              className: "copy-project-locally-child-status muted tiny",
+              style: `padding-left:${32 + depth * 22}px;`,
+              textContent: "Loading subfolders...",
+            })
+          );
+        } else if (Array.isArray(copyProjectLocallyDialogState.syncTreeNodes[key])) {
+          const children = copyProjectLocallyDialogState.syncTreeNodes[key];
+          if (children.length) {
+            frag.appendChild(renderLevel(children, depth + 1));
+          } else {
+            frag.appendChild(
+              el("div", {
+                className: "copy-project-locally-child-status muted tiny",
+                style: `padding-left:${32 + depth * 22}px;`,
+                textContent: "No subfolders found.",
+              })
+            );
+          }
+        }
+      }
+    });
+    return frag;
+  };
+
+  container.appendChild(renderLevel(rootNodes, 0));
+}
+
+async function openProjectSyncFoldersSettingsView() {
+  copyProjectLocallyDialogState.foldersSettingsVisible = true;
+  if (!copyProjectLocallyDialogState.syncScope) {
+    const linkedProject = getLocalProjectManagerLinkedProject(
+      copyProjectLocallyDialogState.launchContext,
+      getLocalProjectManagerServerPathInfo().path
+    );
+    copyProjectLocallyDialogState.syncScope = getEffectiveProjectSyncScope(linkedProject);
+  }
+  renderCopyProjectLocallyDialog();
+  const rootChildren = await loadSyncScopeTreeChildren("");
+  const scope = copyProjectLocallyDialogState.syncScope || getDefaultProjectSyncScope();
+  // Auto-expand top-level included folders that have children so nested Archive folders are immediately visible.
+  for (const node of rootChildren) {
+    const rel = normalizeSyncScopeRelativePath(node?.relativePath || node?.name || "");
+    if (!rel || !node?.hasChildFolders) continue;
+    const state = getSyncScopeDirState(rel, scope);
+    if (state === "included" || state === "partial") {
+      const key = rel.toLowerCase();
+      if (!copyProjectLocallyDialogState.syncTreeExpanded[key]) {
+        copyProjectLocallyDialogState.syncTreeExpanded[key] = true;
+        await loadSyncScopeTreeChildren(rel);
+      }
+    }
+  }
+  renderCopyProjectLocallyDialog();
+}
+
 function renderCopyProjectLocallyDialog() {
   const state = copyProjectLocallyDialogState;
   const serverPath = getLocalProjectManagerServerPathInfo().path;
@@ -20798,22 +22883,37 @@ function renderCopyProjectLocallyDialog() {
   };
   for (const [id, value] of Object.entries(labels)) {
     const label = document.getElementById(id);
+    if (!label) continue;
     label.textContent = value;
     label.title = value;
   }
 
   const selectPath = shouldShowLocalProjectManagerServerPathFallback();
-  const conflicts = state.localProjectExists && state.comparisonSummary?.conflictCandidateCount > 0;
-  let step = "Choose server folders to copy locally";
+  const conflicts =
+    !state.foldersSettingsVisible &&
+    state.localProjectExists &&
+    state.comparisonSummary?.conflictCandidateCount > 0;
+  let step = "Choose server folders to sync locally";
   if (selectPath) step = "Connect to the server project";
+  else if (state.foldersSettingsVisible) step = "Choose synced folders and subfolders for this project";
   else if (conflicts) step = "Resolve file conflicts";
   else if (state.replacementReview.visible) step = "Review local files before replacement";
-  else if (state.pullReviewVisible) step = "Review server changes to copy locally";
-  else if (state.syncReviewVisible) step = "Review local changes to copy to the server";
-  document.getElementById("localManagerStep").textContent = step;
-  document.getElementById("localManagerSize").hidden =
-    selectPath || conflicts || state.replacementReview.visible || state.pullReviewVisible ||
-    state.syncReviewVisible || !state.folderOptions.length;
+  else if (state.pullReviewVisible) step = "Review server files to download locally";
+  else if (state.syncReviewVisible) step = "Review local edits to upload to the server";
+  const stepEl = document.getElementById("localManagerStep");
+  if (stepEl) stepEl.textContent = step;
+  const sizeEl = document.getElementById("localManagerSize");
+  if (sizeEl) {
+    sizeEl.hidden =
+      selectPath || state.foldersSettingsVisible || conflicts || state.replacementReview.visible ||
+      state.pullReviewVisible || state.syncReviewVisible || !state.folderOptions.length;
+  }
+  const foldersTabBtn = document.getElementById("localProjectManagerFoldersTabBtn");
+  if (foldersTabBtn) {
+    foldersTabBtn.hidden = selectPath;
+    foldersTabBtn.textContent = state.foldersSettingsVisible ? "Back to Sync Changes" : "Synced Folders";
+    foldersTabBtn.setAttribute("aria-pressed", String(state.foldersSettingsVisible === true));
+  }
   renderLocalProjectManagerComparisonBanner();
   renderLocalProjectManagerActivePane();
   updateLocalProjectManagerFooter();
@@ -20857,6 +22957,16 @@ function renderLocalProjectManagerActivePane() {
       listEl,
       "Select the project folder to load project files."
     );
+    renderLocalProjectManagerBlockedEntries(
+      blockedListEl,
+      [],
+      "localProjectManagerBlockedSection"
+    );
+    return;
+  }
+
+  if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+    renderProjectSyncScopeTree(listEl);
     renderLocalProjectManagerBlockedEntries(
       blockedListEl,
       [],
@@ -20947,22 +23057,35 @@ function renderLocalProjectManagerActivePane() {
   );
 }
 
-async function openCopyProjectLocallyDialog(preview, launchContext = null) {
+async function openCopyProjectLocallyDialog(preview, launchContext = null, options = null) {
   const dialog = document.getElementById("copyProjectLocallyDlg");
   if (!dialog) {
-    throw new Error("Work Locally dialog is unavailable.");
+    throw new Error("Project Sync dialog is unavailable.");
   }
 
+  const resolvedOptions = options && typeof options === "object" ? options : {};
   const previewStatus = String(preview?.status || "").trim().toLowerCase();
   const launchProjectPath = getLaunchContextProjectRoot(launchContext);
+  const resolvedServerPath = String(
+    preview?.serverProjectPath || preview?.resolvedServerProjectPath || launchProjectPath || ""
+  ).trim();
+  const linkedProject =
+    resolvedOptions.project ||
+    getLocalProjectManagerLinkedProject(launchContext, resolvedServerPath);
+  const effectiveSyncScope =
+    normalizeProjectSyncScope(launchContext?.syncScope) ||
+    getEffectiveProjectSyncScope(linkedProject);
+  const hasPendingNotice = Boolean(linkedProject && getProjectPendingSyncNotice(linkedProject));
+  const openInFoldersView =
+    resolvedOptions.initialView === "folders" ||
+    (resolvedOptions.initialView !== "review" && preview?.localProjectExists !== true);
+
   copyProjectLocallyDialogState = {
     ...DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE,
     activeTab: "copy",
-    serverProjectPath: String(
-      preview?.serverProjectPath || preview?.resolvedServerProjectPath || launchProjectPath || ""
-    ).trim(),
-    localProjectPath: String(preview?.localProjectPath || "").trim(),
-    projectName: String(preview?.projectName || launchContext?.projectName || "").trim(),
+    serverProjectPath: resolvedServerPath,
+    localProjectPath: String(preview?.localProjectPath || linkedProject?.localProjectPath || "").trim(),
+    projectName: String(preview?.projectName || launchContext?.projectName || linkedProject?.name || "").trim(),
     resolvedFromWorkroom: preview?.resolvedFromWorkroom === true,
     resolutionMode: String(preview?.resolutionMode || "").trim(),
     workroomProjectPath: String(preview?.workroomProjectPath || "").trim(),
@@ -20974,6 +23097,13 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null) {
     localProjectExists: preview?.localProjectExists === true,
     manualServerProjectPath: "",
     launchContext: deepCloneJson(launchContext, null),
+    foldersSettingsVisible: openInFoldersView,
+    syncScope: deepCloneJson(effectiveSyncScope, getDefaultProjectSyncScope()),
+    syncScopeDirty: false,
+    syncTreeNodes: {},
+    syncTreeExpanded: {},
+    syncTreeLoading: {},
+    hasPendingSyncNotice: hasPendingNotice,
     folderOptions: Array.isArray(preview?.folderOptions)
       ? preview.folderOptions.map((option, index) =>
           normalizeCopyProjectLocallyFolderOption(option, index)
@@ -20991,10 +23121,24 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null) {
   copyProjectLocallyDialogState.copyToLocal.resolvedServerProjectPath =
     copyProjectLocallyDialogState.serverProjectPath || "";
 
+  if (
+    resolvedOptions.preloadedComparison &&
+    resolvedOptions.preloadedComparison.status === "success" &&
+    copyProjectLocallyDialogState.localProjectExists === true
+  ) {
+    applyPreloadedLocalProjectManagerComparison(resolvedOptions.preloadedComparison);
+  }
+
   renderCopyProjectLocallyDialog();
   queueMicrotask(async () => {
+    if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+      await openProjectSyncFoldersSettingsView();
+      return;
+    }
     if (copyProjectLocallyDialogState.localProjectExists === true) {
-      await autoCompareTimestampsAndSelectTab();
+      if (!resolvedOptions.preloadedComparison) {
+        await autoCompareTimestampsAndSelectTab();
+      }
       return;
     }
     await ensureLocalProjectManagerManagedFoldersLoaded();
@@ -21010,14 +23154,38 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null) {
       const action = String(dialog.dataset.localProjectManagerAction || "").trim();
       let result = null;
       if (dialog.returnValue === "confirm") {
-        if (action === "sync" || action === "sync-both") {
+        if (action === "dismiss-notice") {
+          result = {
+            action: "dismiss-notice",
+            serverProjectPath: getLocalProjectManagerServerPathInfo().path || "",
+            localProjectPath: copyProjectLocallyDialogState.localProjectPath || "",
+            launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
+          };
+        } else if (action === "save-scope") {
+          result = {
+            action: "save-scope",
+            syncScope: deepCloneJson(
+              copyProjectLocallyDialogState.syncScope,
+              getDefaultProjectSyncScope()
+            ),
+            serverProjectPath: getLocalProjectManagerServerPathInfo().path || "",
+            localProjectPath: copyProjectLocallyDialogState.localProjectPath || "",
+            launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
+          };
+        } else if (action === "sync" || action === "sync-both") {
           result = buildLocalProjectManagerCombinedConfirmPayload({
             includeBoth: action === "sync-both",
           });
+          if (result && copyProjectLocallyDialogState.syncScope) {
+            result.syncScope = deepCloneJson(copyProjectLocallyDialogState.syncScope, null);
+            result.syncScopeDirty = copyProjectLocallyDialogState.syncScopeDirty === true;
+          }
         } else if (action === "copy") {
           result = {
             action: "copy",
             selectionPayload: buildCopyProjectLocallySelectionPayload(),
+            syncScope: deepCloneJson(copyProjectLocallyDialogState.syncScope, null),
+            syncScopeDirty: copyProjectLocallyDialogState.syncScopeDirty === true,
             serverProjectPath: getLocalProjectManagerServerPathInfo().path || "",
             replaceExistingLocal:
               copyProjectLocallyDialogState.localProjectExists === true &&
@@ -22880,9 +25048,29 @@ function updateLocalProjectManagerFooter() {
   const copyToServerBtn = document.getElementById("localProjectManagerCopyToServerBtn");
   const pullFromServerBtn = document.getElementById("localProjectManagerPullFromServerBtn");
   const refreshBtn = document.getElementById("localProjectManagerRefreshBtn");
+  const dismissNoticeBtn = document.getElementById("localProjectManagerDismissNoticeBtn");
+  const cancelBtn = document.getElementById("localProjectManagerCancelBtn");
   const fallbackVisible = shouldShowLocalProjectManagerServerPathFallback();
+  const showNoticeChoices =
+    copyProjectLocallyDialogState.hasPendingSyncNotice === true &&
+    copyProjectLocallyDialogState.foldersSettingsVisible !== true &&
+    !fallbackVisible;
+  if (dismissNoticeBtn) {
+    dismissNoticeBtn.hidden = !showNoticeChoices;
+    dismissNoticeBtn.disabled = !showNoticeChoices;
+    dismissNoticeBtn.title = "Dismiss this sync notification from the project deliverables";
+  }
+  if (cancelBtn) {
+    cancelBtn.textContent = showNoticeChoices ? "Save for later" : "Cancel";
+    cancelBtn.title = showNoticeChoices
+      ? "Keep the sync notification on this project's deliverables for later"
+      : "";
+  }
   if (refreshBtn) {
-    const showRefresh = copyProjectLocallyDialogState.localProjectExists === true && !fallbackVisible;
+    const showRefresh =
+      copyProjectLocallyDialogState.localProjectExists === true &&
+      copyProjectLocallyDialogState.foldersSettingsVisible !== true &&
+      !fallbackVisible;
     refreshBtn.hidden = !showRefresh;
     refreshBtn.disabled =
       !showRefresh ||
@@ -22920,6 +25108,39 @@ function updateLocalProjectManagerFooter() {
   };
   updateLocalProjectManagerAutoDisableControl({ show: false });
   updateSyncBothBtn({ allow: false });
+
+  if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+    hidePullBtn();
+    updateLocalProjectManagerAutoEnableControl({ show: false });
+    if (copyToServerBtn) {
+      copyToServerBtn.hidden = true;
+      copyToServerBtn.disabled = true;
+    }
+    const scope =
+      normalizeProjectSyncScope(copyProjectLocallyDialogState.syncScope) ||
+      getDefaultProjectSyncScope();
+    const includedCount = (scope.includedPaths || []).length;
+    const excludedCount = (scope.excludedPaths || []).length;
+    if (syncBtn) {
+      syncBtn.disabled = fallbackVisible || includedCount === 0;
+      syncBtn.textContent = copyProjectLocallyDialogState.localProjectExists
+        ? "Save Folders & Sync"
+        : "Save Folders & Download";
+    }
+    if (summaryEl) {
+      if (!includedCount) {
+        summaryEl.textContent = "Select at least one folder or subfolder to sync.";
+      } else {
+        const incPreview = scope.includedPaths.slice(0, 3).join(", ");
+        const moreInc = scope.includedPaths.length > 3 ? ` +${scope.includedPaths.length - 3}` : "";
+        const excNote = excludedCount
+          ? ` | ${excludedCount} subfolder${excludedCount === 1 ? "" : "s"} excluded`
+          : "";
+        summaryEl.textContent = `Syncing ${incPreview}${moreInc}${excNote} (Archive folders off by default)`;
+      }
+    }
+    return;
+  }
 
   if (copyProjectLocallyDialogState.localProjectExists !== true) {
     const metrics = getLocalProjectManagerFirstCopySelectionMetrics();
@@ -23310,10 +25531,16 @@ async function loadLocalProjectManagerDirectionPreview(
       direction === "to_local"
         ? window.pywebview.api.preview_local_project_manager_copy_to_local
         : window.pywebview.api.preview_local_project_manager_sync;
+    const previewLaunchContext = {
+      ...(copyProjectLocallyDialogState.launchContext || {}),
+      ...(copyProjectLocallyDialogState.syncScope
+        ? { syncScope: copyProjectLocallyDialogState.syncScope }
+        : {}),
+    };
     const result = await apiMethod(
       localProjectPath,
       serverPathInfo.path,
-      copyProjectLocallyDialogState.launchContext || null
+      previewLaunchContext
     );
     if (result?.status !== "success") {
       throw new Error(result?.message || "Failed to load recommendations.");
@@ -23580,6 +25807,48 @@ async function autoCompareTimestampsAndSelectTab() {
   }
 }
 
+function applyPreloadedLocalProjectManagerComparison(result) {
+  if (!result || result.status !== "success") return;
+  const serverPathInfo = getLocalProjectManagerServerPathInfo();
+  const summary = String(result?.summary || "equal").trim().toLowerCase();
+  const bannerInfo = buildLocalProjectManagerComparisonBannerMessage(summary);
+  copyProjectLocallyDialogState.comparisonSummary = result;
+  copyProjectLocallyDialogState.comparisonBannerMessage = bannerInfo.message || "";
+  copyProjectLocallyDialogState.comparisonBannerTone = bannerInfo.tone || "info";
+  copyProjectLocallyDialogState.sync.timestampComparison = {
+    summary,
+    recommendation: String(result?.recommendation || "none").trim().toLowerCase(),
+    newerLocalFiles: result?.newerLocalFiles || [],
+    newerServerFiles: result?.newerServerFiles || [],
+    equalFiles: result?.equalFiles || [],
+  };
+  applyLocalProjectManagerComparisonDirectionPreviews(result, serverPathInfo);
+
+  const hasConflicts = Number(result?.conflictCandidateCount) > 0;
+  const hasUploadCandidates = copyProjectLocallyDialogState.sync.candidateFiles.some(
+    (entry) => entry?.selected === true
+  );
+  const hasDownloadCandidates = copyProjectLocallyDialogState.copyToLocal.candidateFiles.some(
+    (entry) => entry?.selected === true
+  );
+  if (hasConflicts) {
+    copyProjectLocallyDialogState.syncReviewVisible = false;
+    copyProjectLocallyDialogState.pullReviewVisible = false;
+  } else if (hasUploadCandidates && !hasDownloadCandidates) {
+    copyProjectLocallyDialogState.activeTab = "sync";
+    copyProjectLocallyDialogState.syncReviewVisible = true;
+    copyProjectLocallyDialogState.pullReviewVisible = false;
+  } else if (hasDownloadCandidates) {
+    copyProjectLocallyDialogState.activeTab = "copy";
+    copyProjectLocallyDialogState.pullReviewVisible = true;
+    copyProjectLocallyDialogState.syncReviewVisible = false;
+  } else if (hasUploadCandidates) {
+    copyProjectLocallyDialogState.activeTab = "sync";
+    copyProjectLocallyDialogState.syncReviewVisible = true;
+    copyProjectLocallyDialogState.pullReviewVisible = false;
+  }
+}
+
 async function runLocalProjectManagerTimestampComparison() {
   const localProjectPath = copyProjectLocallyDialogState.localProjectPath || "";
   const serverPathInfo = getLocalProjectManagerServerPathInfo();
@@ -23609,10 +25878,17 @@ async function runLocalProjectManagerTimestampComparison() {
   renderCopyProjectLocallyDialog();
 
   try {
-    const result = await window.pywebview.api.compare_project_timestamps(
-      localProjectPath,
-      serverPathInfo.path
-    );
+    const activeScope = copyProjectLocallyDialogState.syncScope || null;
+    const result = activeScope
+      ? await window.pywebview.api.compare_project_timestamps(
+          localProjectPath,
+          serverPathInfo.path,
+          activeScope
+        )
+      : await window.pywebview.api.compare_project_timestamps(
+          localProjectPath,
+          serverPathInfo.path
+        );
 
     if (result?.status !== "success") {
       throw new Error(result?.message || "Failed to compare project files.");
@@ -23640,20 +25916,33 @@ async function runLocalProjectManagerTimestampComparison() {
       await loadLocalProjectManagerDirectionPreview("to_local", { force: true });
     }
 
+    const hasConflicts = Number(result?.conflictCandidateCount) > 0;
     const hasNewerLocalManagedFiles =
       copyProjectLocallyDialogState.sync.candidateFiles.some(
         (entry) => entry.scopeType === "managed" && entry.changeType === "newer"
       );
+    const hasDownloadCandidates = copyProjectLocallyDialogState.copyToLocal.candidateFiles.some(
+      (entry) => entry?.selected === true
+    );
     const reviewingSyncChanges =
       copyProjectLocallyDialogState.syncReviewVisible === true ||
       copyProjectLocallyDialogState.activeTab === "sync";
-    if (
+    if (hasConflicts) {
+      copyProjectLocallyDialogState.syncReviewVisible = false;
+      copyProjectLocallyDialogState.pullReviewVisible = false;
+    } else if (
       hasNewerLocalManagedFiles &&
-      !(result?.conflictCandidateCount > 0) &&
       copyProjectLocallyDialogState.pullReviewVisible !== true
     ) {
       copyProjectLocallyDialogState.activeTab = "sync";
       copyProjectLocallyDialogState.syncReviewVisible = true;
+    } else if (
+      hasDownloadCandidates &&
+      copyProjectLocallyDialogState.syncReviewVisible !== true
+    ) {
+      copyProjectLocallyDialogState.activeTab = "copy";
+      copyProjectLocallyDialogState.pullReviewVisible = true;
+      copyProjectLocallyDialogState.syncReviewVisible = false;
     } else if (!reviewingSyncChanges) {
       copyProjectLocallyDialogState.activeTab = "copy";
       copyProjectLocallyDialogState.syncReviewVisible = false;
@@ -27361,8 +29650,13 @@ function syncReviewActivity(row, launched = false) {
   }
   if (row.status === "ready") {
     completeActivity(row.id, { message: `${file} · ${row.count || 0} proposed markup${row.count === 1 ? "" : "s"}` });
-  } else if (row.status === "failed" || row.status === "cancelled") {
-    failActivity(row.id, { message: row.message || `Review ${row.status} for ${file}` });
+  } else if (row.status === "cancelled") {
+    completeActivity(row.id, {
+      status: ACTIVITY_STATUS.CANCELLED,
+      message: row.message || `Review cancelled for ${file}`,
+    });
+  } else if (row.status === "failed") {
+    failActivity(row.id, { message: row.message || `Review failed for ${file}` });
   }
   if (launched) toggleActivityTrayCollapsed(false);
 }
@@ -27475,6 +29769,9 @@ function createRfiPicker(api, root, deliverable, source, refresh) {
       extras.hidden = found.length < 2;
       if (found.length === 1) source.value = found[0];
       if (autoConfirm && found.length) confirm.checked = true;
+      if (found.length === 1 && !confirm.checked) {
+        questionHint.textContent = "Confirm the RFI folder above to continue.";
+      }
       updateFiles();
     } catch (e) {
       if (current === version) status.textContent = e.message;
@@ -27484,6 +29781,9 @@ function createRfiPicker(api, root, deliverable, source, refresh) {
   source.onchange = () => {
     ++questionVersion;
     questionHint.textContent = "";
+    if (source.value && !confirm.disabled) {
+      confirm.checked = true;
+    }
     updateFiles();
   };
   confirm.onchange = async () => {
@@ -29231,19 +31531,16 @@ function setAiNoMatchDialogMode(mode = "choice") {
 }
 
 function getAiNoMatchCandidates(query = "") {
-  const normalizedQuery = normalizeProjectMatchValue(query);
+  const terms = parseProjectSearchQuery(query);
   return db
     .map((project, index) => ({ index, project: normalizeProject(project) }))
     .filter(({ project }) => !!project)
-    .filter(({ project }) => {
-      if (!normalizedQuery) return true;
-      const name = normalizeProjectMatchValue(project?.name);
-      const nick = normalizeProjectMatchValue(project?.nick);
-      return (
-        (name && name.includes(normalizedQuery)) ||
-        (nick && nick.includes(normalizedQuery))
-      );
-    });
+    .map((entry) => ({
+      ...entry,
+      score: terms.length ? scoreProjectForPicker(entry.project, terms) : 0,
+    }))
+    .filter(({ score }) => Number.isFinite(score))
+    .sort((a, b) => a.score - b.score || a.index - b.index);
 }
 
 function renderAiNoMatchProjectOptions() {
@@ -31725,6 +34022,66 @@ function parseProjectSearchQuery(query) {
   const rawInput = String(query ?? "").trim();
   if (!rawInput) return [];
 
+  const aliasMaps =
+    typeof getProjectSearchAliasMaps === "function"
+      ? getProjectSearchAliasMaps()
+      : { tokenAliases: {}, stateNameToCode: {}, multiWordAliases: {} };
+
+  const buildTerm = (rawPiece, isQuoted, extra = {}) => {
+    const folded = foldProjectSearchText(rawPiece).replace(/\s+/g, " ").trim();
+    if (!folded) return null;
+    const normalized = normalizeProjectSearchText(folded);
+    const spaceNormalized = folded.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const joined =
+      typeof collapseProjectSearchPunctuation === "function"
+        ? collapseProjectSearchPunctuation(folded)
+        : normalized;
+    const compact = normalized.replaceAll(" ", "");
+    const isIdLike =
+      !isQuoted &&
+      compact.length > 0 &&
+      /\d/.test(compact) &&
+      /^[#\-\s\p{L}\p{N}]+$/u.test(folded);
+
+    let stem = "";
+    if (!isQuoted && !folded.includes("/") && !extra.isMultiWordAlias) {
+      if (/['’ʼ`′]s$/i.test(folded) && joined.length >= 4) {
+        stem = joined.slice(0, -1);
+      } else if (
+        joined.length >= 5 &&
+        /^\p{L}+$/u.test(joined) &&
+        joined.endsWith("s") &&
+        !/(?:ss|us|is)$/.test(joined)
+      ) {
+        stem = joined.slice(0, -1);
+      }
+    }
+
+    const aliases = Array.isArray(extra.aliases) ? [...extra.aliases] : [];
+    let stateCode = extra.stateCode || "";
+    if (!isQuoted && !extra.isMultiWordAlias && joined && !joined.includes(" ")) {
+      const mapped = aliasMaps.tokenAliases[joined];
+      if (mapped) aliases.push(...mapped);
+      if (!stateCode && aliasMaps.stateNameToCode[joined]) {
+        stateCode = aliasMaps.stateNameToCode[joined];
+      }
+    }
+
+    return {
+      raw: folded,
+      normalized,
+      spaceNormalized,
+      joined,
+      compact,
+      stem,
+      aliases,
+      stateCode,
+      isPhrase: isQuoted,
+      isIdLike,
+      isMultiWordAlias: Boolean(extra.isMultiWordAlias),
+    };
+  };
+
   const rawTokens = [];
   const tokenPattern = /"([^"]*)(?:"|$)|([^\s",;]+)/g;
   let match;
@@ -31732,22 +34089,8 @@ function parseProjectSearchQuery(query) {
     const isQuoted = match[1] !== undefined;
     const rawPiece = (isQuoted ? match[1] : match[2]).trim();
     if (!rawPiece) continue;
-    const folded = foldProjectSearchText(rawPiece).replace(/\s+/g, " ").trim();
-    if (!folded) continue;
-    const normalized = normalizeProjectSearchText(folded);
-    const compact = normalized.replaceAll(" ", "");
-    const isIdLike =
-      !isQuoted &&
-      compact.length > 0 &&
-      /\d/.test(compact) &&
-      /^[#\-\s\p{L}\p{N}]+$/u.test(folded);
-    rawTokens.push({
-      raw: folded,
-      normalized,
-      compact,
-      isPhrase: isQuoted,
-      isIdLike,
-    });
+    const built = buildTerm(rawPiece, isQuoted);
+    if (built) rawTokens.push(built);
   }
 
   // Drop unquoted connectors ("and", "&", "+") when paired with other terms so
@@ -31757,10 +34100,43 @@ function parseProjectSearchQuery(query) {
       term.isPhrase ||
       !(term.raw === "and" || term.raw === "&" || term.raw === "+")
   );
-  const effective = nonConnectors.length ? nonConnectors : rawTokens;
+  const filteredTokens = nonConnectors.length ? nonConnectors : rawTokens;
+
+  // Merge known multi-word aliases (e.g., "bank of america" -> "bofa", "new york" -> "ny")
+  const mergedTokens = [];
+  for (let i = 0; i < filteredTokens.length; ) {
+    let matchedMulti = null;
+    if (!filteredTokens[i].isPhrase) {
+      for (const spanLen of [3, 2]) {
+        if (i + spanLen > filteredTokens.length) continue;
+        const slice = filteredTokens.slice(i, i + spanLen);
+        if (slice.some((t) => t.isPhrase || !t.normalized)) continue;
+        const phraseKey = slice.map((t) => t.normalized).join(" ");
+        const aliasEntry = aliasMaps.multiWordAliases[phraseKey];
+        if (aliasEntry) {
+          matchedMulti = {
+            term: buildTerm(phraseKey, false, {
+              aliases: aliasEntry.aliases || [],
+              stateCode: aliasEntry.stateCode || "",
+              isMultiWordAlias: true,
+            }),
+            spanLen,
+          };
+          break;
+        }
+      }
+    }
+    if (matchedMulti?.term) {
+      mergedTokens.push(matchedMulti.term);
+      i += matchedMulti.spanLen;
+    } else {
+      mergedTokens.push(filteredTokens[i]);
+      i += 1;
+    }
+  }
 
   const seen = new Set();
-  return effective.filter((term) => {
+  return mergedTokens.filter((term) => {
     const key = `${term.isPhrase ? "p" : "t"}:${term.raw}`;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -31768,24 +34144,223 @@ function parseProjectSearchQuery(query) {
   });
 }
 
-function doesProjectSearchTermMatchField(term, fieldValue, { isId = false } = {}) {
-  if (!term || !fieldValue) return false;
-  const folded = foldProjectSearchText(fieldValue);
-  if (!folded) return false;
-  if (folded.includes(term.raw)) return true;
+function scoreProjectSearchTermMatchField(
+  term,
+  fieldValue,
+  { isId = false, allowStateCode = false, allowFuzzy = true } = {}
+) {
+  if (!term || !fieldValue) return Infinity;
+  const rawField = String(fieldValue);
+  const folded = foldProjectSearchText(rawField);
+  if (!folded) return Infinity;
+
+  const isSlashQuery = term.raw.includes("/");
   const normalized = normalizeProjectSearchText(folded);
+  const joined =
+    typeof collapseProjectSearchPunctuation === "function"
+      ? collapseProjectSearchPunctuation(folded)
+      : normalized;
+  const termJoined = term.joined || term.normalized;
+
+  // Tier 0: Exact match
+  if (folded === term.raw) return 0;
+  if (!isSlashQuery && term.normalized && (normalized === term.normalized || (termJoined && joined === termJoined))) {
+    return 0;
+  }
+  if (isId && term.isIdLike && term.compact && normalized.replaceAll(" ", "") === term.compact) {
+    return 0;
+  }
+
+  // Tier 1: Prefix match
+  if (folded.startsWith(term.raw)) return 1;
   if (
+    !isSlashQuery &&
     term.normalized &&
-    !term.raw.includes("/") &&
-    normalized.includes(term.normalized)
+    (normalized.startsWith(term.normalized) || (termJoined && joined.startsWith(termJoined)))
   ) {
-    return true;
+    return 1;
+  }
+  if (isId && term.isIdLike && term.compact && normalized.replaceAll(" ", "").startsWith(term.compact)) {
+    return 1;
+  }
+
+  // Tier 2: Direct substring, apostrophe-elided, or intra-word punctuation match
+  if (folded.includes(term.raw)) return 2;
+  if (!isSlashQuery) {
+    if (term.normalized && normalized.includes(term.normalized)) return 2;
+    if (termJoined && joined.includes(termJoined)) return 2;
+    const spaceNormalized = folded.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    if (term.spaceNormalized && spaceNormalized.includes(term.spaceNormalized)) return 2;
   }
   if (isId && term.isIdLike && term.compact) {
     const compactId = normalized.replaceAll(" ", "");
-    if (compactId.includes(term.compact)) return true;
+    if (compactId.includes(term.compact)) return 2;
   }
-  return false;
+
+  if (term.isPhrase || isSlashQuery) return Infinity;
+
+  const paddedNormalized = normalized ? ` ${normalized} ` : "";
+  const paddedJoined = joined ? ` ${joined} ` : "";
+
+  // Tier 3: Possessive/plural stem, abbreviation/synonym alias, or US state code
+  if (term.stem && term.stem.length >= 3) {
+    const needle = ` ${term.stem} `;
+    if (paddedNormalized.includes(needle) || paddedJoined.includes(needle)) return 3;
+  }
+
+  if (Array.isArray(term.aliases) && term.aliases.length) {
+    for (let i = 0; i < term.aliases.length; i += 1) {
+      const alias = term.aliases[i];
+      if (!alias) continue;
+      const needle = ` ${alias} `;
+      if (paddedNormalized.includes(needle) || paddedJoined.includes(needle)) return 3;
+    }
+  }
+
+  if (allowStateCode && term.stateCode) {
+    const codeUpper = term.stateCode.toUpperCase();
+    const upperRe = new RegExp(`\\b${codeUpper}\\b`);
+    const commaRe = new RegExp(`,\\s*${term.stateCode}(?:\\s*$|\\s*,|\\s+\\d{5})`, "i");
+    if (upperRe.test(rawField) || commaRe.test(rawField)) return 3;
+  }
+
+  // Tier 4: Cross-space word-boundary compound match (e.g., "tacobell" -> "Taco Bell")
+  if (
+    !term.isMultiWordAlias &&
+    term.compact &&
+    term.compact.length >= 4 &&
+    /\p{L}/u.test(term.compact)
+  ) {
+    const words = joined ? joined.split(" ") : [];
+    for (let i = 0; i < words.length; i += 1) {
+      let concat = "";
+      for (let j = i; j < words.length && concat.length < term.compact.length + 12; j += 1) {
+        concat += words[j];
+        if (concat.startsWith(term.compact)) return 4;
+        if (concat.length >= term.compact.length) break;
+      }
+    }
+  }
+
+  // Tier 5: Typo-tolerant Damerau-Levenshtein match on alphabetic words (never IDs/numbers)
+  if (
+    allowFuzzy &&
+    !isId &&
+    !term.isMultiWordAlias &&
+    termJoined &&
+    termJoined.length >= 4 &&
+    /^\p{L}+$/u.test(termJoined) &&
+    typeof projectSearchEditDistance === "function"
+  ) {
+    const words = joined ? joined.split(" ") : [];
+    let bestFuzzy = Infinity;
+    for (let i = 0; i < words.length; i += 1) {
+      const word = words[i];
+      if (word.length < 4 || !/^\p{L}+$/u.test(word)) continue;
+      if (projectSearchEditDistance(termJoined, word, 1) <= 1) {
+        return 5;
+      }
+      if (
+        termJoined.length >= 5 &&
+        word.length > termJoined.length &&
+        termJoined[0] === word[0] &&
+        projectSearchEditDistance(termJoined, word.slice(0, termJoined.length), 1) <= 1
+      ) {
+        bestFuzzy = Math.min(bestFuzzy, 5.5);
+      } else if (
+        termJoined.length >= 8 &&
+        word.length >= 7 &&
+        termJoined[0] === word[0] &&
+        Math.abs(termJoined.length - word.length) <= 2 &&
+        projectSearchEditDistance(termJoined, word, 2) <= 2
+      ) {
+        bestFuzzy = Math.min(bestFuzzy, 6);
+      }
+    }
+    if (Number.isFinite(bestFuzzy)) return bestFuzzy;
+  }
+
+  return Infinity;
+}
+
+function doesProjectSearchTermMatchField(
+  term,
+  fieldValue,
+  { isId = false, allowStateCode = false, allowFuzzy = true } = {}
+) {
+  return Number.isFinite(
+    scoreProjectSearchTermMatchField(term, fieldValue, {
+      isId,
+      allowStateCode,
+      allowFuzzy,
+    })
+  );
+}
+
+function scoreProjectForPicker(project, query, { extraFields = [] } = {}) {
+  if (!project) return Infinity;
+  const terms = Array.isArray(query) ? query : parseProjectSearchQuery(query);
+  if (!terms.length) return 0;
+
+  const account =
+    typeof extractAccountFromPath === "function"
+      ? extractAccountFromPath(project.path) || ""
+      : "";
+  const fields = [
+    { value: project.id, isId: true, allowStateCode: false, weight: 0 },
+    { value: project.name, isId: false, allowStateCode: true, weight: 0.1 },
+    { value: project.nick, isId: false, allowStateCode: true, weight: 0.2 },
+    { value: account, isId: false, allowStateCode: true, weight: 0.4 },
+    ...extraFields.map((value) => ({
+      value,
+      isId: false,
+      allowStateCode: true,
+      weight: 0.3,
+    })),
+  ];
+
+  let totalScore = 0;
+  for (let t = 0; t < terms.length; t += 1) {
+    const term = terms[t];
+    let bestTermScore = Infinity;
+    for (let f = 0; f < fields.length; f += 1) {
+      const field = fields[f];
+      const fieldScore = scoreProjectSearchTermMatchField(term, field.value, {
+        isId: field.isId,
+        allowStateCode: field.allowStateCode,
+      });
+      if (fieldScore < Infinity) {
+        const weighted = fieldScore + field.weight;
+        if (weighted < bestTermScore) bestTermScore = weighted;
+      }
+    }
+    if (!Number.isFinite(bestTermScore)) return Infinity;
+    totalScore += bestTermScore;
+  }
+
+  // Slight bonus when multi-word query matches contiguously in name/nick
+  if (terms.length > 1 && typeof query === "string") {
+    const wholePhrase = normalizeProjectSearchText(query);
+    if (wholePhrase) {
+      const nameNorm = normalizeProjectSearchText(project.name);
+      const nickNorm = normalizeProjectSearchText(project.nick);
+      if (nameNorm === wholePhrase || nickNorm === wholePhrase) {
+        totalScore -= 0.5;
+      } else if (nameNorm.startsWith(wholePhrase) || nickNorm.startsWith(wholePhrase)) {
+        totalScore -= 0.25;
+      } else if (nameNorm.includes(wholePhrase) || nickNorm.includes(wholePhrase)) {
+        totalScore -= 0.1;
+      }
+    }
+  }
+
+  return totalScore;
+}
+
+if (typeof window !== "undefined") {
+  window.parseProjectSearchQuery = parseProjectSearchQuery;
+  window.scoreProjectSearchTermMatchField = scoreProjectSearchTermMatchField;
+  window.scoreProjectForPicker = scoreProjectForPicker;
 }
 
 function filterProjectDeliverableRowsForSearch(deliverableRows, matchContextMap) {
@@ -31807,19 +34382,19 @@ function getMatchContext(q, p) {
       ? extractAccountFromPath(p.path) || ""
       : "";
   const projectFieldValues = [
-    { key: "id", value: p.id, isId: true },
-    { key: "name", value: p.name, isId: false },
-    { key: "nick", value: p.nick, isId: false },
-    { key: "account", value: account, isId: false },
-    { key: "notes", value: p.notes, isId: false },
+    { key: "id", value: p.id, isId: true, allowStateCode: false },
+    { key: "name", value: p.name, isId: false, allowStateCode: true },
+    { key: "nick", value: p.nick, isId: false, allowStateCode: true },
+    { key: "account", value: account, isId: false, allowStateCode: true },
+    { key: "notes", value: p.notes, isId: false, allowStateCode: false },
   ];
 
   const matchedProjectFields = new Set();
   const projectMatchedTermIndices = new Set();
 
   terms.forEach((term, termIndex) => {
-    projectFieldValues.forEach(({ key, value, isId }) => {
-      if (doesProjectSearchTermMatchField(term, value, { isId })) {
+    projectFieldValues.forEach(({ key, value, isId, allowStateCode }) => {
+      if (doesProjectSearchTermMatchField(term, value, { isId, allowStateCode })) {
         matchedProjectFields.add(key);
         projectMatchedTermIndices.add(termIndex);
       }
@@ -31848,7 +34423,7 @@ function getMatchContext(q, p) {
         fields.add("name");
         deliverableMatchedTermIndices.add(termIndex);
       }
-      if (doesProjectSearchTermMatchField(term, dueValue)) {
+      if (doesProjectSearchTermMatchField(term, dueValue, { allowFuzzy: false })) {
         fields.add("due");
         deliverableMatchedTermIndices.add(termIndex);
       }
@@ -33162,6 +35737,8 @@ function readForm() {
     localProjectPath: normalizeWindowsPath(existingProject?.localProjectPath || ""),
     workLocally: existingProject?.workLocally === true,
     lastLocalSyncAt: String(existingProject?.lastLocalSyncAt || "").trim(),
+    syncScope: normalizeProjectSyncScope(existingProject?.syncScope),
+    pendingSyncNotice: normalizeProjectPendingSyncNotice(existingProject?.pendingSyncNotice),
     workroomRootPath: normalizeWindowsPath(existingProject?.workroomRootPath || ""),
     refs: [],
     attachments: getModalProjectAttachments(),
@@ -35613,9 +38190,41 @@ function getPanelScheduleManagerProjectOptions() {
 }
 
 function filterPanelScheduleProjects(options, query) {
-  const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const rawQuery = String(query || "").trim();
+  if (!rawQuery) return [...options];
+  if (typeof scoreProjectForPicker === "function") {
+    const terms = parseProjectSearchQuery(rawQuery);
+    if (!terms.length) return [...options];
+    return options
+      .map((entry, idx) => ({
+        entry,
+        idx,
+        score: scoreProjectForPicker(
+          {
+            id: entry.id,
+            name: entry.project?.name || entry.label || "",
+            nick: entry.project?.nick || "",
+            path: entry.project?.path || "",
+          },
+          terms,
+          { extraFields: [entry.label] }
+        ),
+      }))
+      .filter(({ score }) => Number.isFinite(score))
+      .sort((a, b) => a.score - b.score || a.idx - b.idx)
+      .map(({ entry }) => entry);
+  }
+  const normalize = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "")
+      .replace(/['’ʼ`′]/g, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const terms = normalize(rawQuery).split(" ").filter(Boolean);
   return options.filter((entry) => {
-    const text = [entry.id, entry.label, entry.project?.name, entry.project?.nick].join(" ").toLowerCase();
+    const text = normalize([entry.id, entry.label, entry.project?.name, entry.project?.nick].join(" "));
     return terms.every((term) => text.includes(term));
   });
 }
@@ -38818,16 +41427,15 @@ function renderLightingScheduleProjectOptions(filterText = "") {
   const select = document.getElementById("lightingScheduleProjectSelect");
   if (!select) return;
   select.innerHTML = "";
-  const query = String(filterText || "").trim().toLowerCase();
+  const terms = parseProjectSearchQuery(filterText);
   const matches = db
-    .map((project, index) => ({ project, index }))
-    .filter(({ project }) => {
-      if (!query) return true;
-      const id = String(project?.id || "").toLowerCase();
-      const name = String(project?.name || "").toLowerCase();
-      const nick = String(project?.nick || "").toLowerCase();
-      return id.includes(query) || name.includes(query) || nick.includes(query);
-    });
+    .map((project, index) => ({
+      project,
+      index,
+      score: terms.length ? scoreProjectForPicker(project, terms) : 0,
+    }))
+    .filter(({ score }) => Number.isFinite(score))
+    .sort((a, b) => a.score - b.score || a.index - b.index);
 
   matches.forEach(({ project, index }) => {
     const option = el("option", {
@@ -40484,16 +43092,15 @@ function renderTitle24ProjectOptions(filterText = "") {
   const select = document.getElementById("title24ProjectSelect");
   if (!select) return;
   select.innerHTML = "";
-  const query = String(filterText || "").trim().toLowerCase();
+  const terms = parseProjectSearchQuery(filterText);
   const matches = db
-    .map((project, index) => ({ project, index }))
-    .filter(({ project }) => {
-      if (!query) return true;
-      const id = String(project?.id || "").toLowerCase();
-      const name = String(project?.name || "").toLowerCase();
-      const nick = String(project?.nick || "").toLowerCase();
-      return id.includes(query) || name.includes(query) || nick.includes(query);
-    });
+    .map((project, index) => ({
+      project,
+      index,
+      score: terms.length ? scoreProjectForPicker(project, terms) : 0,
+    }))
+    .filter(({ score }) => Number.isFinite(score))
+    .sort((a, b) => a.score - b.score || a.index - b.index);
 
   matches.forEach(({ project, index }) => {
     const option = el("option", {
@@ -44047,6 +46654,17 @@ function initEventListeners() {
       }
       if (
         event.target?.matches?.(
+          'input[type="checkbox"][data-sync-scope-checkbox][data-sync-relative-path]'
+        )
+      ) {
+        handleSyncScopeTreeCheckboxChange(
+          String(event.target.dataset.syncRelativePath || "").trim(),
+          event.target.checked === true
+        );
+        return;
+      }
+      if (
+        event.target?.matches?.(
           'input[type="checkbox"][data-local-project-manager-folder-checkbox][data-folder-path]'
         )
       ) {
@@ -44058,6 +46676,16 @@ function initEventListeners() {
       }
     });
     copyProjectLocallyFolderList.addEventListener("click", async (event) => {
+      const syncScopeExpandBtn = event.target?.closest?.(
+        'button[data-sync-scope-expand][data-sync-relative-path]'
+      );
+      if (syncScopeExpandBtn) {
+        event.preventDefault();
+        await toggleSyncScopeTreeExpand(
+          String(syncScopeExpandBtn.dataset.syncRelativePath || "").trim()
+        );
+        return;
+      }
       const expandBtn = event.target?.closest?.(
         'button[data-copy-project-expand-btn][data-folder-id]'
       );
@@ -44205,6 +46833,37 @@ function initEventListeners() {
       }
     };
   }
+  const localProjectManagerFoldersTabBtn = document.getElementById(
+    "localProjectManagerFoldersTabBtn"
+  );
+  if (localProjectManagerFoldersTabBtn) {
+    localProjectManagerFoldersTabBtn.onclick = async () => {
+      if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+        copyProjectLocallyDialogState.foldersSettingsVisible = false;
+        renderCopyProjectLocallyDialog();
+        if (
+          copyProjectLocallyDialogState.localProjectExists === true &&
+          (!copyProjectLocallyDialogState.comparisonSummary ||
+            copyProjectLocallyDialogState.syncScopeDirty === true)
+        ) {
+          await autoCompareTimestampsAndSelectTab();
+        }
+      } else {
+        await openProjectSyncFoldersSettingsView();
+      }
+    };
+  }
+  const localProjectManagerDismissNoticeBtn = document.getElementById(
+    "localProjectManagerDismissNoticeBtn"
+  );
+  if (localProjectManagerDismissNoticeBtn) {
+    localProjectManagerDismissNoticeBtn.onclick = () => {
+      const dialog = document.getElementById("copyProjectLocallyDlg");
+      if (!dialog) return;
+      dialog.dataset.localProjectManagerAction = "dismiss-notice";
+      dialog.close("confirm");
+    };
+  }
   const localProjectManagerRefreshBtn = document.getElementById(
     "localProjectManagerRefreshBtn"
   );
@@ -44253,6 +46912,20 @@ function initEventListeners() {
     localProjectManagerSyncBtn.onclick = async () => {
       const dialog = document.getElementById("copyProjectLocallyDlg");
       if (!dialog) return;
+
+      if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+        const scope =
+          normalizeProjectSyncScope(copyProjectLocallyDialogState.syncScope) ||
+          getDefaultProjectSyncScope();
+        if (!scope.includedPaths.length) {
+          toast("Select at least one folder or subfolder to sync.");
+          updateLocalProjectManagerFooter();
+          return;
+        }
+        dialog.dataset.localProjectManagerAction = "save-scope";
+        dialog.close("confirm");
+        return;
+      }
 
       if (copyProjectLocallyDialogState.localProjectExists === true) {
         if (
@@ -44849,8 +47522,7 @@ function initEventListeners() {
     .addEventListener("click", async () => {
       let launchContext = resolveCadLaunchContextForTool();
       if (!(await ensureAutocadPathLoaded())) {
-        await showAutocadSelectModal();
-        return;
+        if (!(await showAutocadSelectModal())) return;
       }
       try {
         launchContext = await resolveCadFilesBeforeLaunch(launchContext, "toolPublishDwgs");
@@ -44862,27 +47534,37 @@ function initEventListeners() {
       console.debug("CAD launch context (publish):", launchContext);
       let publishParams = null;
       const partialPrint = launchContext?.publishMode === "partial";
-      if (partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false) {
-        const excelChoice = await askPublishExcelRefresh(launchContext, { requireSelection: partialPrint });
-        if (!excelChoice) return;
-        publishParams = { refreshExcelOleLinks: excelChoice.refresh };
-        if (excelChoice.paperSize !== undefined) {
-          publishParams.paperSize = excelChoice.paperSize;
-        }
-        if (excelChoice.files.length) {
-          launchContext = {
-            ...launchContext,
-            cadFilePaths: excelChoice.files,
-            workflowPreselectedDwgFiles: true,
-            publishPrintList: !partialPrint && excelChoice.fromDisciplineFolder,
-          };
-        }
-        if (excelChoice.paperSize || userSettings.publishDwgOptions?.paperSize) {
-          launchContext = {
-            ...launchContext,
-            publishPaperSize: excelChoice.paperSize,
-          };
-        }
+      const allowExcelRefresh =
+        partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;
+      const excelChoice = await askPublishExcelRefresh(launchContext, {
+        requireSelection: true,
+        allowExcelRefresh,
+      });
+      if (!excelChoice) return;
+      publishParams = { refreshExcelOleLinks: excelChoice.refresh };
+      if (excelChoice.paperSize !== undefined) {
+        publishParams.paperSize = excelChoice.paperSize;
+      }
+      if (excelChoice.autoAcceptDetectedPaperSize) {
+        publishParams.autoAcceptDetectedPaperSize = true;
+      }
+      if (excelChoice.files.length) {
+        launchContext = {
+          ...launchContext,
+          cadFilePaths: excelChoice.files,
+          workflowPreselectedDwgFiles: true,
+          publishPrintList: !partialPrint && excelChoice.fromDisciplineFolder,
+        };
+      }
+      const rememberedPaperSize =
+        excelChoice.manualPaperSize !== undefined
+          ? excelChoice.manualPaperSize
+          : excelChoice.paperSize;
+      if (rememberedPaperSize || userSettings.publishDwgOptions?.paperSize) {
+        launchContext = {
+          ...launchContext,
+          publishPaperSize: rememberedPaperSize,
+        };
       }
       const activityId = beginActivity({
         toolId: "toolPublishDwgs",
@@ -44917,8 +47599,7 @@ function initEventListeners() {
     .addEventListener("click", async () => {
       let launchContext = resolveCadLaunchContextForTool();
       if (!(await ensureAutocadPathLoaded())) {
-        await showAutocadSelectModal();
-        return;
+        if (!(await showAutocadSelectModal())) return;
       }
       try {
         launchContext = await resolveCadFilesBeforeLaunch(launchContext, "toolManageLayers");
@@ -44962,8 +47643,7 @@ function initEventListeners() {
     ?.addEventListener("click", async () => {
       let launchContext = resolveCadLaunchContextForTool();
       if (!(await ensureAutocadPathLoaded())) {
-        await showAutocadSelectModal();
-        return;
+        if (!(await showAutocadSelectModal())) return;
       }
       try {
         launchContext = await resolveCadFilesBeforeLaunch(
@@ -45012,14 +47692,13 @@ function initEventListeners() {
       if (button?.dataset?.newBgBusy) return;
       const launchContext = resolveCadLaunchContextForTool();
       if (!(await ensureAutocadPathLoaded())) {
-        await showAutocadSelectModal();
-        return;
+        if (!(await showAutocadSelectModal())) return;
       }
       if (button?.dataset) {
         button.dataset.newBgBusy = "true";
         button.setAttribute("aria-busy", "true");
       }
-      // Inspect Electrical/discipline XREFs + Arch subfolders with gemini-decision-1,
+      // Inspect Electrical/discipline XREFs + Arch subfolders with gemini-decision-2,
       // then lay out all decisions and assumptions for user verification before queueing.
       const activityId = beginActivity({
         toolId: "toolCleanXrefs",
@@ -45076,8 +47755,12 @@ function initEventListeners() {
         }
 
         if (useManualPicker) {
+          const manualContext = {
+            ...(launchContext || {}),
+            forceManualSelection: true,
+          };
           const selection = await window.pywebview.api.select_clean_xrefs_sources(
-            launchContext || null,
+            manualContext,
             activityId
           );
           if (selection?.status === "cancelled") {
@@ -45125,6 +47808,8 @@ function initEventListeners() {
           failActivity(activityId, {
             message: result.message || "Failed to start Prepare New Backgrounds.",
           });
+        } else if (result?.status === "cancelled") {
+          acceptActivity(activityId);
         }
       } catch (error) {
         failActivity(activityId, {
@@ -45136,10 +47821,27 @@ function initEventListeners() {
   document.getElementById("toolCleanDrawings")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     if (button.dataset.cleanBusy) return;
-    const launchContext = resolveCadLaunchContextForTool();
+    let launchContext = resolveCadLaunchContextForTool();
     if (!(await ensureAutocadPathLoaded())) {
-      await showAutocadSelectModal();
-      return;
+      if (!(await showAutocadSelectModal())) return;
+    }
+    if (!hasLaunchContextProjectPath(launchContext)) {
+      if (!window.pywebview?.api?.select_folder) {
+        toast("Select a project first (using 'Runs on' above or from the Projects tab).");
+        return;
+      }
+      const pickedFolder = await window.pywebview.api.select_folder("");
+      if (!pickedFolder || pickedFolder.status === "cancelled" || !pickedFolder.path) return;
+      if (pickedFolder.status !== "success") {
+        toast(pickedFolder.message || "Could not select project folder.");
+        return;
+      }
+      launchContext = {
+        ...(launchContext || {}),
+        source: launchContext?.source || "manual",
+        projectPath: pickedFolder.path,
+        rootProjectPath: pickedFolder.path,
+      };
     }
     let activityId;
     button.dataset.cleanBusy = "true";
@@ -45165,6 +47867,7 @@ function initEventListeners() {
       // clean can start while this one waits or runs.
       delete button.dataset.cleanBusy;
       button.removeAttribute("aria-busy");
+      if (status) status.textContent = "";
       if (!selection) {
         completeActivity(activityId, { status: ACTIVITY_STATUS.CANCELLED, message: "Clean Drawings cancelled." });
         return;
@@ -45194,7 +47897,7 @@ function initEventListeners() {
     } finally {
       delete button.dataset.cleanBusy;
       button.removeAttribute("aria-busy");
-      if (!activityId && status) status.textContent = "";
+      if (status) status.textContent = "";
     }
   });
   document.getElementById("toolCleanDrawings")?.addEventListener("keydown", event => {
@@ -45275,8 +47978,8 @@ function initEventListeners() {
         if (launchSource === "workroom" || hasContextProjectPath) {
           if (!(await waitForToolTurn(activityId, "toolBackupDrawings", launchContext))) return;
           updateActivity(activityId, {
-            message: "Resolving project folder...",
-            progress: 18,
+            message: "Creating archive backup...",
+            progress: 35,
             canCancel: true,
           });
           result = await window.pywebview.api.backup_project_drawings(
@@ -45357,13 +48060,21 @@ function initEventListeners() {
           : [];
         const warningParts = [];
         if (missingFolders.length) {
+          const folderList = missingFolders.slice(0, 3).join(", ") +
+            (missingFolders.length > 3 ? `, +${missingFolders.length - 3} more` : "");
           warningParts.push(
-            `${missingFolders.length} missing folder${missingFolders.length === 1 ? "" : "s"}`
+            `${missingFolders.length} missing folder${missingFolders.length === 1 ? "" : "s"} (${folderList})`
           );
         }
         if (failedFileCount > 0) {
+          const failedNames = failedFiles
+            .map((entry) => getWindowsPathLeaf(String(entry?.path || entry?.source || entry || "").trim()))
+            .filter(Boolean);
+          const failedDetail = failedNames.length
+            ? ` (${failedNames.slice(0, 3).join(", ")}${failedNames.length > 3 ? `, +${failedNames.length - 3} more` : ""})`
+            : "";
           warningParts.push(
-            `${failedFileCount} failed file${failedFileCount === 1 ? "" : "s"}`
+            `${failedFileCount} failed file${failedFileCount === 1 ? "" : "s"}${failedDetail}`
           );
         }
         const hasWarnings = warningParts.length > 0;
@@ -45426,8 +48137,7 @@ function initEventListeners() {
   const wireSizerDlg = document.getElementById("wireSizerDlg");
   if (wireSizerDlg) {
     wireSizerDlg.addEventListener("close", () => {
-      const frame = document.getElementById("wireSizerFrame");
-      if (frame) frame.src = "about:blank";
+      // Keep the Wire Sizer iframe loaded across close/reopen so entered loads & distances survive.
       setWireSizerMessage("");
     });
   }
@@ -46175,6 +48885,8 @@ function initEventListeners() {
         toast("⚠️ Could not save settings.");
         return;
       }
+      const selectDlg = document.getElementById("autocadSelectDlg");
+      if (selectDlg) selectDlg.dataset.saved = "true";
       closeDlg("autocadSelectDlg");
     });
 
@@ -49351,7 +52063,7 @@ function renderPageProjectStrip() {
   }
 
   const actions = el("div", { className: "pps-actions" });
-  [["toolOpenCadFiles", "Open Sheets"], ["toolTitleblock", "Titleblock"], ["toolPublishDwgs", "Publish"]].forEach(([toolId, label]) => {
+  [["toolOpenCadFiles", "Open Sheets"], ["toolTitleblock", "Open titleblock"], ["toolPublishDwgs", "Publish"]].forEach(([toolId, label]) => {
     const button = el("button", { type: "button", className: "btn btn-secondary pps-action", textContent: label });
     button.addEventListener("click", () => launchPageStripTool(toolId, project));
     actions.appendChild(button);
@@ -51217,7 +53929,7 @@ function confirmNewBackgroundsPlan(preview) {
     const recommendedPkg = packages.find((p) => p.isRecommended) || packages[0] || null;
     const items = Array.isArray(preview.items) ? preview.items : [];
     const scannedDrawings = Array.isArray(preview.scannedDrawings) ? preview.scannedDrawings : [];
-    const isAi = preview.decisionEngine === "gemini-decision-1";
+    const isAi = preview.decisionEngine === "gemini-decision-2";
 
     // Header
     const header = el("header", "nbg-header");
@@ -51226,7 +53938,7 @@ function confirmNewBackgroundsPlan(preview) {
     const heading = el("h2", "", "Prepare New Backgrounds");
     heading.id = "nbg-dialog-title";
     const badge = el("span", `nbg-engine-badge ${isAi ? "ai" : "fallback"}`);
-    badge.append(el("span", "nbg-engine-dot"), document.createTextNode(isAi ? "Gemini decision-1" : "Local rules fallback"));
+    badge.append(el("span", "nbg-engine-dot"), document.createTextNode(isAi ? "Gemini decision-2" : "Local rules fallback"));
     badge.title = preview.decisionEngineNote || "";
     headingRow.append(heading, badge);
     const subtitle = el(

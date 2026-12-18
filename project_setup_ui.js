@@ -175,6 +175,8 @@
         const path = await pickFolder(state.templateFolder);
         if (path) {
           state.templateFolder = path;
+          state.panelsWorkbook = "";
+          await savePrefs({ templateFolder: path });
           void loadPreview();
         }
       });
@@ -253,7 +255,7 @@
     state.preview = preview;
     state.loading = false;
     state.templateFolder = preview.templateFolder || "";
-    state.panelsWorkbook = preview.panelsWorkbook || "";
+    state.panelsWorkbook = preview.panelsWorkbookExists ? (preview.panelsWorkbook || "") : "";
     state.folders = Array.isArray(preview.folders) ? [...preview.folders] : [];
     state.style = previousStyle || preview.decision?.style || "E-0";
     const setIds = (preview.templateSets || []).map((item) => item.id);
@@ -897,7 +899,9 @@
       const picked = await pickFolder(state.templateFolder);
       if (picked) {
         state.templateFolder = picked;
+        if (!state.preview?.panelsWorkbookExists) state.panelsWorkbook = "";
         state.excludedSources.clear();
+        await savePrefs({ templateFolder: picked });
         void loadPreview();
       }
     });
@@ -950,7 +954,15 @@
       xlsRow.append(skip);
     }
     wrap.append(xlsRow);
-    if (state.panelsWorkbook && state.panelsWorkbook === preview.panelsWorkbook && !preview.panelsWorkbookExists) {
+    if (!state.panelsWorkbook && preview.panelsWorkbook && !preview.panelsWorkbookExists) {
+      wrap.append(
+        el(
+          "div",
+          "spx-warning",
+          `Default Panels workbook not found (${preview.panelsWorkbook}); skipped automatically. Click Choose to select one.`
+        )
+      );
+    } else if (state.panelsWorkbook && state.panelsWorkbook === preview.panelsWorkbook && !preview.panelsWorkbookExists) {
       wrap.append(el("div", "spx-warning", "The Panels workbook was not found at this path."));
     }
 
@@ -962,7 +974,7 @@
       await savePrefs({ useAi: aiInput.checked });
       void loadPreview();
     });
-    aiRow.append(aiInput, el("span", "", "Check the naming with Google gemini-decision-1 (sends file names only)"));
+    aiRow.append(aiInput, el("span", "", "Check the naming with Google gemini-decision-2 (sends file names only)"));
     wrap.append(aiRow);
     return wrap;
   }
@@ -1007,7 +1019,9 @@
       autoSetupBackgrounds: !account && state.autoSetupBackgrounds,
       backgroundSelection: !account && state.autoSetupBackgrounds ? { ...state.backgroundSelection } : null,
     };
-    const defaultFolder = preview.templateFolder === state.templateFolder;
+    const defaultFolder =
+      Boolean(preview.defaultTemplateFolder) &&
+      lower(preview.defaultTemplateFolder) === lower(state.templateFolder);
     await savePrefs({
       lastStyle: state.style,
       folders: [...state.folders],

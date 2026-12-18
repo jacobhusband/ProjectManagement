@@ -18,6 +18,9 @@ except ImportError:  # PyMuPDF older than 1.24.3
 # Standard paper sizes in points (1 inch = 72 points)
 # Using tolerance-based matching to account for slight variations
 PAPER_SIZES = {
+    "ANSI full bleed B (11.00 x 17.00 Inches)": (11 * 72, 17 * 72),   # 792 x 1224
+    "ANSI full bleed C (17.00 x 22.00 Inches)": (17 * 72, 22 * 72),   # 1224 x 1584
+    "ARCH full bleed C (18.00 x 24.00 Inches)": (18 * 72, 24 * 72),   # 1296 x 1728
     "ANSI full bleed D (22.00 x 34.00 Inches)": (22 * 72, 34 * 72),   # 1584 x 2448
     "ARCH full bleed D (24.00 x 36.00 Inches)": (24 * 72, 36 * 72),   # 1728 x 2592
     "ARCH full bleed E1 (30.00 x 42.00 Inches)": (30 * 72, 42 * 72),  # 2160 x 3024
@@ -84,9 +87,13 @@ def get_project_root(dwg_path):
         return None
 
     while True:
-        electrical = os.path.join(current, "Electrical")
-        pdf = os.path.join(current, "PDF")
-        if os.path.isdir(electrical) or os.path.isdir(pdf):
+        markers = (
+            os.path.join(current, "Electrical"),
+            os.path.join(current, "Mechanical"),
+            os.path.join(current, "Plumbing"),
+            os.path.join(current, "PDF"),
+        )
+        if any(os.path.isdir(folder) for folder in markers):
             return current
 
         parent = os.path.dirname(current)
@@ -107,6 +114,10 @@ def find_pdf_folders(project_root):
     folders = [
         os.path.join(project_root, "PDF"),
         os.path.join(project_root, "Electrical", "Checkset"),
+        os.path.join(project_root, "Mechanical", "Checkset"),
+        os.path.join(project_root, "Mechanical", "PDF"),
+        os.path.join(project_root, "Plumbing", "Checkset"),
+        os.path.join(project_root, "Plumbing", "PDF"),
     ]
 
     return [folder for folder in folders if os.path.isdir(folder)]

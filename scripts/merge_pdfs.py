@@ -25,24 +25,36 @@ def merge_pdfs(output_path, input_paths):
         result_pdf = fitz.open()
 
         # Iterate through each input PDF file path
+        failed_files = []
+        merged_count = 0
         for pdf_path in input_paths:
             try:
                 # Open the source PDF
                 with fitz.open(pdf_path) as source_pdf:
+                    if len(source_pdf) == 0:
+                        raise ValueError("PDF contains zero pages.")
                     # Append all pages from the source PDF to the result PDF.
                     # This method is very effective at preserving all content.
                     result_pdf.insert_pdf(source_pdf)
+                merged_count += 1
                 print(f"Successfully processed: {pdf_path}")
             except Exception as e:
                 print(f"Error processing file {pdf_path}: {e}", file=sys.stderr)
-                # Continue to the next file even if one fails
-                pass
+                failed_files.append(pdf_path)
+
+        if failed_files:
+            result_pdf.close()
+            print(
+                f"Failed to merge {len(failed_files)} of {len(input_paths)} PDF(s); output file not created.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
         # Check if any pages were added before saving
         if len(result_pdf) > 0:
             # Save the combined PDF to the specified output path
             result_pdf.save(output_path)
-            print(f"\nSuccessfully merged {len(input_paths)} PDF(s) into: {output_path}")
+            print(f"\nSuccessfully merged {merged_count} PDF(s) into: {output_path}")
             result_pdf.close()
         else:
             result_pdf.close()

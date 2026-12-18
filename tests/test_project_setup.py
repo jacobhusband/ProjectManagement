@@ -142,7 +142,7 @@ class DecisionTests(unittest.TestCase):
         evidence["lastStyle"] = "E0.0"
         self.assertEqual("E0.0", project_setup.decide_locally(evidence)["style"])
 
-    def test_decision_1_payload_and_answer(self):
+    def test_decision_2_payload_and_answer(self):
         captured = {}
 
         class FakeResponse:
@@ -176,17 +176,17 @@ class DecisionTests(unittest.TestCase):
         sets = [{"id": "", "label": "Standard", "sheets": [{"fileName": "E-1 Power.dwg"}]},
                 {"id": "Florida/24X36", "label": "Florida / 24X36", "sheets": [{"fileName": "E01.00 Power.dwg"}]}]
         with patch.object(project_setup.requests, "post", side_effect=fake_post):
-            result, reason = project_setup.decide_with_decision_1(evidence, sets, "key-123")
+            result, reason = project_setup.decide_with_decision_2(evidence, sets, "key-123")
         self.assertIsNone(reason)
         self.assertEqual("E0.0", result["style"])
         self.assertEqual("", result["templateSet"])
         self.assertEqual(project_setup.DECISION_URL, captured["url"])
-        self.assertEqual("gemini-decision-1", captured["json"]["model"])
+        self.assertEqual("gemini-decision-2", captured["json"]["model"])
         self.assertEqual(set(project_setup.STYLE_IDS), set(captured["json"]["questions"]["sheet_style"]["criteria"]))
         self.assertIn("template_set", captured["json"]["questions"])
 
-    def test_decision_1_without_key_falls_back(self):
-        result, reason = project_setup.decide_with_decision_1({}, [], "")
+    def test_decision_2_without_key_falls_back(self):
+        result, reason = project_setup.decide_with_decision_2({}, [], "")
         self.assertIsNone(result)
         self.assertIn("local naming rules", reason)
 
@@ -367,6 +367,35 @@ class ApiTests(unittest.TestCase):
             # Only the sheet left out the first time is new; everything else is skipped untouched.
             self.assertEqual(["E7.0 SLD Panel Schedules.dwg"], [os.path.basename(p) for p in again["copied"]])
             self.assertEqual(7, len(again["skipped"]))
+
+    def test_cad_failure_leaves_new_sheets_available_for_retry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tpl, panels = _make_templates(root)
+            project = root / "261401 Test"
+            existing = _touch(project / "Electrical" / "E-1 Power.dwg", "user work")
+            api = self._api([])
+            request = {"projectRoot": str(project), "style": "E-0", "templateFolder": str(tpl),
+                       "panelsWorkbook": str(panels), "autoSetupBackgrounds": True}
+            with patch("project_setup_cad.apply_backgrounds", side_effect=ValueError("RCP unavailable")):
+                failed = api.run_project_setup(request)
+            self.assertEqual("partial", failed["status"])
+            self.assertIn("No new sheets saved", failed["message"])
+            self.assertEqual([existing], list(existing.parent.glob("*.dwg")))
+
+            def configure(*, pending_sheets, **kwargs):
+                self.assertEqual(3, len(pending_sheets))
+                self.assertNotIn(str(existing), pending_sheets)
+                for target in pending_sheets:
+                    self.assertFalse(Path(target).exists())
+                    _touch(Path(target), "configured")
+                return {"sheetsConfigured": [{"file": path} for path in pending_sheets]}
+
+            with patch("project_setup_cad.apply_backgrounds", side_effect=configure):
+                retry = api.run_project_setup(request)
+            self.assertEqual("success", retry["status"], retry)
+            self.assertEqual(3, len(retry["copied"]))
+            self.assertEqual("user work", existing.read_text())
 
     def test_preview_without_activity_opens_no_tray_entry(self):
         # A status with no activity id makes the tray open an entry nothing ever completes.

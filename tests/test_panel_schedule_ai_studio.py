@@ -503,7 +503,7 @@ class PanelScheduleAiStudioTests(unittest.TestCase):
 
             self.assertEqual(captured["url"], psa.GEMINI_DECISION_URL)
             self.assertEqual(captured["headers"]["x-goog-api-key"], "decision-test-key")
-            self.assertEqual(captured["payload"]["model"], "gemini-decision-1")
+            self.assertEqual(captured["payload"]["model"], "gemini-decision-2")
 
             image_parts = [p for p in captured["payload"]["input"] if p.get("type") == "image"]
             self.assertEqual(len(image_parts), 5)
@@ -511,7 +511,7 @@ class PanelScheduleAiStudioTests(unittest.TestCase):
             self.assertEqual(image_parts[0]["resolution"], "low")
             self.assertTrue(len(image_parts[0]["data"]) > 20)
 
-            self.assertEqual(res["model"], "gemini-decision-1")
+            self.assertEqual(res["model"], "gemini-decision-2")
             self.assertEqual(res["panelGroupCount"], 2)
             assigns = res["assignments"]
             self.assertEqual([a["bucket"] for a in assigns], ["nameplate", "breakers", "directory", "ignore", "nameplate"])

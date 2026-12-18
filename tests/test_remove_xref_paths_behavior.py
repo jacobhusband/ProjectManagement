@@ -309,7 +309,7 @@ class RemoveXrefPathsBehaviorTests(unittest.TestCase):
 
             result, output = self._run_script([archived_source])
 
-            self.assertEqual(0, result.returncode, msg=output)
+            self.assertEqual(1, result.returncode, msg=output)
             self.assertTrue(archived_source.exists())
             self.assertEqual("archived-copy", archived_source.read_text(encoding="utf-8"))
             self.assertFalse(canonical_target.exists())
@@ -318,6 +318,28 @@ class RemoveXrefPathsBehaviorTests(unittest.TestCase):
                 output,
             )
             self.assertIn("ERROR: 1 of 1 file(s) failed to process.", output)
+
+    def test_collision_archiver_ignores_non_dwg_siblings_like_dwl_and_pdf(self):
+        with tempfile.TemporaryDirectory(prefix="acies-remove-xrefs-siblings-") as temp_dir:
+            project_root = Path(temp_dir) / "260247 Example"
+            arch_source = project_root / "Arch" / "2026-04-01" / "A01-01 Floor Plan.dwg"
+            existing_target = project_root / "Xrefs" / "A01-01 (E).dwg"
+            sibling_pdf = project_root / "Xrefs" / "A01-01 (E).pdf"
+            sibling_dwl = project_root / "Xrefs" / "A01-01 (E).dwl"
+            self._write_file(arch_source, "new-arch")
+            self._write_file(existing_target, "old-xref")
+            self._write_file(sibling_pdf, "pdf-keep")
+            self._write_file(sibling_dwl, "dwl-keep")
+
+            result, output = self._run_script([arch_source])
+
+            self.assertEqual(0, result.returncode, msg=output)
+            self.assertEqual("new-arch", existing_target.read_text(encoding="utf-8"))
+            self.assertTrue(sibling_pdf.exists(), "Sibling .pdf must not be archived")
+            self.assertTrue(sibling_dwl.exists(), "Sibling .dwl lock file must not be archived")
+            archived = list((project_root / "Xrefs" / "Archive").glob("A01-01 (E)_*"))
+            self.assertEqual(1, len(archived), msg=output)
+            self.assertEqual(".dwg", archived[0].suffix.lower())
 
     def test_cleanup_lisp_recolors_hatches_via_chprop_not_entmod(self):
         text = SCRIPT_PATH.read_text(encoding="utf-8")

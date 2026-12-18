@@ -139,7 +139,7 @@ function Find-AcadCoreConsole {
     if ([string]::IsNullOrWhiteSpace($root)) { continue }
     $autodeskDir = Join-Path $root 'Autodesk'
     if (-not (Test-Path -LiteralPath $autodeskDir)) { continue }
-    foreach ($dir in @(Get-ChildItem -LiteralPath $autodeskDir -Directory -Filter 'AutoCAD 20*' -ErrorAction SilentlyContinue)) {
+    foreach ($dir in @(Get-ChildItem -LiteralPath $autodeskDir -Directory -Filter 'AutoCAD*20*' -ErrorAction SilentlyContinue)) {
       $candidates += [pscustomobject]@{ Folder = $dir.FullName; Name = $dir.Name }
     }
   }
@@ -155,7 +155,7 @@ function Find-AcadCoreConsole {
     # product name ("AutoCAD 2025 - English") covers renamed folders.
     $year = 0
     foreach ($text in @((Split-Path -Leaf $candidate.Folder.TrimEnd('\', '/')), $candidate.Name)) {
-      if ($text -match 'AutoCAD\s+(\d{4})(?!\d)') { $year = [int]$Matches[1]; break }
+      if ($text -match 'AutoCAD(?:\s+[A-Za-z]+)*\s+(\d{4})(?!\d)') { $year = [int]$Matches[1]; break }
     }
     if ($year -and $year -lt $MinYear) { continue }
 

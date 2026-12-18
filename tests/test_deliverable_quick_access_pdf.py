@@ -377,7 +377,7 @@ class ArchSetQuickAccessBackendTests(unittest.TestCase):
         self.assertEqual((3, 10), kwargs['timeout'])
         self.assertFalse(kwargs['allow_redirects'])
         payload = kwargs['json']
-        self.assertEqual('gemini-decision-1', payload['model'])
+        self.assertEqual('gemini-decision-2', payload['model'])
         criteria = payload['questions']['latest_arch_set']['criteria']
         metadata = json.loads(criteria['pdf_000001'])
         self.assertEqual('Full Architectural Set.pdf', metadata['fileName'])

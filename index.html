@@ -549,7 +549,7 @@
                                     Copies the electrical CAD Template sheets, the x-TB titleblock and Panels.xls into
                                     the project and creates the standard folders (Checkset, Energy Forms). Recommends
                                     the sheet naming style (E00.00, E0.0, E-0 or E-0.0) from past projects for the same
-                                    client, the architect's sheets and Google gemini-decision-1. Review the plan before
+                                    client, the architect's sheets and Google gemini-decision-2. Review the plan before
                                     anything is copied; existing files are never overwritten.
                                 </div>
                             </div>
@@ -592,7 +592,7 @@
                                 <div class="tool-card-header">Prepare New Backgrounds</div>
                                 <div class="tool-card-body">
                                     Scans your discipline's DWGs for active XREFs, inspects newer Arch subfolders and
-                                    ZIPs using Google gemini-decision-1, and lays out every proposed replacement and
+                                    ZIPs using Google gemini-decision-2, and lays out every proposed replacement and
                                     assumption for your review before archiving existing XREFs and cleaning (bind/explode,
                                     strip paths, SetByLayer, purge &amp; audit).
                                 </div>
@@ -743,6 +743,22 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
+                        <div id="toolPanelScheduleStudio" class="tool-card" role="button" tabindex="0">
+                            <div class="tool-card-content">
+                                <div class="tool-icon">
+                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+                                        <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
+                                    </svg>
+                                </div>
+                                <div class="tool-card-header">Panel Schedule AI Studio</div>
+                                <div class="tool-card-body">
+                                    Turn site survey photos or as-built PDF drawings into ACIES Excel panel schedules
+                                    using Gemini 4 Hydrogen, with side-by-side review before export.
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -825,22 +841,6 @@
                                 </div>
                             </div>
                             <div class="tool-card-status">Under construction</div>
-                        </div>
-                        <div id="toolPanelScheduleStudio" class="tool-card" role="button" tabindex="0">
-                            <div class="tool-card-content">
-                                <div class="tool-icon">
-                                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-                                        <path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>
-                                    </svg>
-                                </div>
-                                <div class="tool-card-header">Panel Schedule AI Studio</div>
-                                <div class="tool-card-body">
-                                    Turn site survey photos or as-built PDF drawings into ACIES Excel panel schedules
-                                    using Gemini 4 Hydrogen, with side-by-side review before export.
-                                </div>
-                            </div>
                         </div>
                         <div id="toolCircuitBreaker" class="tool-card tool-card-under-construction" role="button"
                             tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
@@ -1586,12 +1586,13 @@
         aria-labelledby="localManagerTitle localManagerProject">
         <div class="modal-header">
             <div class="local-heading">
-                <div class="title" id="localManagerTitle">Work Locally</div>
+                <div class="title" id="localManagerTitle">Project Sync</div>
                 <div id="localManagerProject"></div>
             </div>
             <div class="local-project-manager-header-actions">
+                <button class="btn ghost tiny" id="localProjectManagerFoldersTabBtn" type="button" hidden>Synced Folders</button>
                 <button class="btn ghost tiny" id="localProjectManagerRefreshBtn" type="button" hidden>Refresh</button>
-                <button class="btn ghost local-close" type="button" aria-label="Close Work Locally" data-close-dialog="copyProjectLocallyDlg">×</button>
+                <button class="btn ghost local-close" type="button" aria-label="Close Project Sync" data-close-dialog="copyProjectLocallyDlg">×</button>
             </div>
         </div>
         <div class="modal-body stack tool-settings-body">
@@ -1611,7 +1612,7 @@
                 <span id="localManagerSize">Size</span>
             </div>
             <section id="localProjectManagerActivePanel" class="local-project-manager-panel" role="region"
-                aria-label="Work Locally project files">
+                aria-label="Project Sync files and folders">
                 <section id="localProjectManagerServerPathFallback" class="local-project-manager-server-fallback" hidden>
                     <div id="localProjectManagerServerPathFallbackMessage" class="muted tiny">Saved server project path is unavailable. Select the project folder to continue.</div>
                     <div class="local-project-manager-path-actions">
@@ -1633,15 +1634,16 @@
                 <div id="localProjectManagerFooterSummary" class="muted tiny" role="status">No items selected.</div>
                 <label id="localProjectManagerAutoEnableWrap" class="local-project-manager-auto-enable" hidden>
                     <input type="checkbox" id="localProjectManagerAutoEnableInput" checked />
-                    <span>Switch project to Work locally after copying</span>
+                    <span>Enable Sync for this project after copying</span>
                 </label>
                 <label id="localProjectManagerAutoDisableWrap" class="local-project-manager-auto-enable" hidden>
                     <input type="checkbox" id="localProjectManagerAutoDisableInput" />
-                    <span>Switch project back to Server after syncing</span>
+                    <span>Turn Sync off (use Server) after uploading</span>
                 </label>
             </div>
             <div class="local-project-manager-footer-actions">
-                <button class="btn ghost" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
+                <button class="btn ghost" id="localProjectManagerDismissNoticeBtn" type="button" hidden>Deny</button>
+                <button class="btn ghost" id="localProjectManagerCancelBtn" type="button" data-close-dialog="copyProjectLocallyDlg">Cancel</button>
                 <button class="btn ghost" id="localProjectManagerPullFromServerBtn" type="button"
                     hidden>Pull Server Updates</button>
                 <button class="btn ghost" id="localProjectManagerCopyToServerBtn" type="button"
@@ -2078,6 +2080,16 @@
                 </div>
             </div>
 
+            <!-- Setup Health Check Section -->
+            <h3 class="section-title" data-settings-page="tools" style="margin-top: 1rem;">Setup Health Check</h3>
+            <div class="cad-settings-panel" id="envReadinessPanel">
+                <div class="env-readiness-header">
+                    <span class="tiny muted" id="envReadinessSummary">Checking CAD and AI prerequisites...</span>
+                    <button type="button" class="btn ghost tiny" id="btnRefreshEnvReadiness">Refresh</button>
+                </div>
+                <ul id="envReadinessList" class="env-readiness-list" aria-live="polite"></ul>
+            </div>
+
             <!-- AutoCAD Version Section -->
             <h3 class="section-title" data-settings-page="tools" style="margin-top: 1rem;">AutoCAD Version</h3>
             <div class="cad-settings-panel">
@@ -2375,7 +2387,7 @@
             <button type="button" class="btn ghost" id="publishDestinationSkip">Keep in output folder</button>
         </div>
         <div class="modal-body stack">
-            <p>The combined PDF is ready. Move it into an issue folder under this project's PDF folder.</p>
+            <p id="publishDestinationIntro">The combined PDF is ready. Move it into an issue folder under this project's PDF folder.</p>
             <div class="tiny muted" id="publishDestinationRoot" style="overflow-wrap: anywhere;"></div>
             <div class="tiny" id="publishDestinationFile" style="overflow-wrap: anywhere;"></div>
             <label class="radio-label"><input type="radio" name="publishDestinationMode" value="existing" checked>
@@ -2413,7 +2425,8 @@
             <p class="tiny muted" id="publishPrintHint">Drag sheets, or use the arrows, to set the print order. The
                 order is saved for this folder.</p>
             <ol id="publishPrintList" class="publish-print-list" aria-label="Sheets to print, in print order"></ol>
-            <div class="publish-print-paper">
+            <div class="tiny publish-print-open-warn" id="publishPrintOpenDwgWarn" role="status" hidden></div>
+            <div class="publish-print-paper" id="publishPrintPaperBox">
                 <div class="publish-print-paper-row">
                     <label class="tiny" for="publishPrintPaperSize"><strong>Page size</strong></label>
                     <select id="publishPrintPaperSize">
@@ -2429,12 +2442,18 @@
                         <option value="__custom__">Custom...</option>
                     </select>
                 </div>
+                <div class="publish-print-paper-chips" id="publishPrintPaperChips" role="group" aria-label="Quick-pick page sizes">
+                    <button type="button" class="publish-paper-chip" data-paper-size="ARCH full bleed D (24.00 x 36.00 Inches)">24 × 36 (ARCH D)</button>
+                    <button type="button" class="publish-paper-chip" data-paper-size="ARCH full bleed E1 (30.00 x 42.00 Inches)">30 × 42 (ARCH E1)</button>
+                    <button type="button" class="publish-paper-chip" data-paper-size="ARCH full bleed E (36.00 x 48.00 Inches)">36 × 48 (ARCH E)</button>
+                    <button type="button" class="publish-paper-chip" data-paper-size="ANSI full bleed B (11.00 x 17.00 Inches)">11 × 17 (ANSI B)</button>
+                </div>
                 <input type="text" id="publishPrintCustomPaperSize"
                     placeholder="Exact AutoCAD paper size name (e.g. ARCH full bleed D (24.00 x 36.00 Inches))"
                     autocomplete="off" hidden />
                 <div class="tiny muted" id="publishPrintPaperSizeNote" aria-live="polite" hidden></div>
             </div>
-            <p class="tiny"><strong>Refresh Excel links</strong> reloads linked Excel tables, such as panel
+            <p class="tiny" id="publishExcelRefreshHelp"><strong>Refresh Excel links</strong> reloads linked Excel tables, such as panel
                 schedules, in full AutoCAD and saves those drawings before plotting. It is slower.
                 <strong>Quick print</strong> plots the drawings as they were last saved.</p>
             <div class="tiny muted" id="publishExcelRefreshWorkbook" style="overflow-wrap: anywhere;" hidden></div>
@@ -4538,7 +4557,7 @@
                         <div class="psa-autosort-bar" id="psaAutoSortBar">
                             <div class="psa-autosort-copy">
                                 <div class="psa-autosort-title">
-                                    Smart Survey Intake: Local ONNX Filter ($0) &rarr; <code>gemini-decision-1</code>
+                                    Smart Survey Intake: Local ONNX Filter ($0) &rarr; <code>gemini-decision-2</code>
                                     <span id="psaLocalModelStatus" class="psa-autosort-pill">Local ONNX Ready</span>
                                 </div>
                                 <div class="psa-autosort-sub">
@@ -4665,7 +4684,7 @@
                                 <div class="psa-bucket-head">
                                     <div>
                                         <div class="psa-bucket-title">Ignored / Non-Panel Photos <span class="psa-bucket-opt">Skipped during extraction</span></div>
-                                        <div class="psa-bucket-desc">Photos classified as unrelated or unreadable by <code>gemini-decision-1</code>. Use the dropdown on any card to move it back into a bucket.</div>
+                                        <div class="psa-bucket-desc">Photos classified as unrelated or unreadable by <code>gemini-decision-2</code>. Use the dropdown on any card to move it back into a bucket.</div>
                                     </div>
                                     <div class="psa-bucket-head-actions">
                                         <span id="psaIgnoredCount" class="psa-bucket-count">0</span>

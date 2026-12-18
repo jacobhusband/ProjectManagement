@@ -72,14 +72,20 @@ function loadSearchHelpers(overrides = {}) {
   for (const name of [
     'foldProjectSearchText',
     'normalizeProjectSearchText',
+    'collapseProjectSearchPunctuation',
+    'projectSearchEditDistance',
+    'getProjectSearchAliasMaps',
     'buildFoldedTextMap',
+    'buildElidedTextMap',
     'getHighlightNeedles',
     'findHighlightTextRanges',
     'highlightText',
     'extractAccountFromPath',
     'createContextSnippet',
     'parseProjectSearchQuery',
+    'scoreProjectSearchTermMatchField',
     'doesProjectSearchTermMatchField',
+    'scoreProjectForPicker',
     'filterProjectDeliverableRowsForSearch',
     'getMatchContext',
     'matches',
@@ -291,4 +297,133 @@ test('empty, whitespace, and lone-quote inputs are handled safely', () => {
   assert.equal(parseProjectSearchQuery('and').length, 1);
   assert.equal(parseProjectSearchQuery('&').length, 1);
   assert.equal(matches('&', sampleProjects[5]), true);
+});
+
+test('apostrophes, possessives, curly quotes, and intra-word punctuation match intuitively', () => {
+  const { matches, highlightText, parseProjectSearchQuery } = loadSearchHelpers();
+  const extraProjects = [
+    { id: '260101', name: "Maggie's", nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260102', name: 'Maggie’s Café', nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260103', name: "O'Reilly Auto Parts", nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260104', name: 'Chick-fil-A, Orange, CA', nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260105', name: 'U.S. Bank - AT&T Plaza', nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260106', name: 'Maggie Bistro', nick: '', path: '', notes: '', deliverables: [] },
+  ];
+  const findIds = (query) =>
+    extraProjects.filter((project) => matches(query, project)).map((project) => project.id);
+
+  // Core user scenario: "Maggies" finds "Maggie's" and "Maggie’s Café" (and stem-matches "Maggie Bistro")
+  assert.deepEqual(findIds('Maggies'), ['260101', '260102', '260106']);
+  assert.deepEqual(findIds("Maggie's"), ['260101', '260102', '260106']);
+  assert.deepEqual(findIds('Maggie’s'), ['260101', '260102', '260106']);
+  assert.deepEqual(findIds('Maggie'), ['260101', '260102', '260106']);
+  assert.deepEqual(findIds('"Maggie s"'), ['260101', '260102']);
+  assert.deepEqual(findIds('OReilly'), ['260103']);
+  assert.deepEqual(findIds("O'Reilly"), ['260103']);
+  assert.deepEqual(findIds('O Reilly'), ['260103']);
+  assert.deepEqual(findIds('Chickfila'), ['260104']);
+  assert.deepEqual(findIds('Chick-fil-A'), ['260104']);
+  assert.deepEqual(findIds('Chick fil A'), ['260104']);
+  assert.deepEqual(findIds('US Bank'), ['260105']);
+  assert.deepEqual(findIds('usbank'), ['260105']);
+  assert.deepEqual(findIds('ATT'), ['260105']);
+
+  // Highlighting maps through apostrophes and intra-word hyphens
+  const maggieFrag = highlightText("Maggie's Café", parseProjectSearchQuery('Maggies'));
+  assert.equal(maggieFrag.textContent, "Maggie's Café");
+  assert.deepEqual(
+    maggieFrag.children.filter((c) => c.tagName === 'MARK').map((c) => c.textContent),
+    ["Maggie's"]
+  );
+
+  const cfaFrag = highlightText('Chick-fil-A, Orange, CA', parseProjectSearchQuery('chickfila'));
+  assert.deepEqual(
+    cfaFrag.children.filter((c) => c.tagName === 'MARK').map((c) => c.textContent),
+    ['Chick-fil-A']
+  );
+});
+
+test('abbreviations, engineering synonyms, US states, and compound words improve recall without noise', () => {
+  const { matches, highlightText, parseProjectSearchQuery } = loadSearchHelpers();
+  const findSampleIds = (query) =>
+    sampleProjects.filter((project) => matches(query, project)).map((project) => project.id);
+
+  // Client & street & state synonyms
+  assert.deepEqual(findSampleIds('Bank of America Burbank'), ['250421']);
+  assert.deepEqual(findSampleIds('BofA Magnolia Boulevard'), ['250421']);
+  assert.deepEqual(findSampleIds('BofA California'), ['250421']);
+  assert.deepEqual(findSampleIds('AAA Nevada'), ['251476']);
+  assert.deepEqual(findSampleIds('AAA Blue Diamond Road'), ['251476']);
+  // Plurals on deliverables
+  assert.deepEqual(findSampleIds('AAA submittals waiting'), ['251476']);
+  // Cross-space compound words respect word boundaries
+  assert.deepEqual(findSampleIds('tacobell'), ['260767']);
+  assert.deepEqual(findSampleIds('bluediamond'), ['251476', '260235']);
+  assert.deepEqual(findSampleIds('lasvegas'), ['251476', '260767']);
+
+  // State codes never falsely match ordinary English words like "or" in notes
+  const stateProjects = [
+    { id: '260201', name: 'Clinic, Portland, OR', nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260202', name: 'Power or Lighting Study', nick: '', path: '', notes: 'Check power or lighting in suite', deliverables: [] },
+    { id: '260203', name: "St. Mary's Medical Center", nick: '', path: '', notes: '', deliverables: [{ id: 'd1', name: 'T24 Compliance', due: '', statuses: [] }] },
+  ];
+  assert.deepEqual(
+    stateProjects.filter((p) => matches('Oregon', p)).map((p) => p.id),
+    ['260201']
+  );
+  assert.deepEqual(
+    stateProjects.filter((p) => matches('Saint Marys Ctr', p)).map((p) => p.id),
+    ['260203']
+  );
+  assert.deepEqual(
+    stateProjects.filter((p) => matches('Title 24', p)).map((p) => p.id),
+    ['260203']
+  );
+
+  // Synonym highlighting
+  const bofaFrag = highlightText(
+    'BofA, 3400 W. Magnolia Blvd., Burbank, CA',
+    parseProjectSearchQuery('Bank of America Boulevard California')
+  );
+  assert.deepEqual(
+    bofaFrag.children.filter((c) => c.tagName === 'MARK').map((c) => c.textContent),
+    ['BofA', 'Blvd', 'CA']
+  );
+});
+
+test('typo tolerance catches misspellings and transpositions while keeping IDs strict and ranking exact matches first', () => {
+  const { matches, highlightText, parseProjectSearchQuery, scoreProjectForPicker } = loadSearchHelpers();
+  const projects = [
+    { id: '260301', name: "Maggie's Restaurant", nick: '', path: '', notes: '', deliverables: [] },
+    { id: '260302', name: 'Magpies Coffee', nick: '', path: '', notes: '', deliverables: [] },
+    ...sampleProjects,
+  ];
+  const findIds = (query) =>
+    projects.filter((project) => matches(query, project)).map((project) => project.id);
+
+  // 1-edit deletion / transposition / substitution ("Magies" is 1 edit from both "Maggie's" and "Magpies")
+  assert.deepEqual(findIds('Magies'), ['260301', '260302']);
+  assert.deepEqual(findIds('Maggeis'), ['260301']);
+  assert.deepEqual(findIds('Burbnak'), ['250421']);
+  assert.deepEqual(findIds('Magnola'), ['250421']);
+  assert.deepEqual(findIds('Dimond AAA'), ['251476', '260235']);
+  assert.deepEqual(findIds('Submital AAA waiting'), ['251476']);
+  // 2-edit tolerance on long words (>= 8 chars, matching first letter)
+  assert.deepEqual(findIds('Restarunt'), ['260301']);
+
+  // Project IDs stay strict — an off-by-one digit never matches another project
+  assert.deepEqual(findIds('251477'), []);
+  assert.deepEqual(findIds('260309'), []);
+
+  // Direct apostrophe-folded match ("Maggie's") outranks fuzzy match ("Magpies") for "Maggies"
+  const maggieScore = scoreProjectForPicker(projects[0], 'Maggies');
+  const magpieScore = scoreProjectForPicker(projects[1], 'Maggies');
+  assert.ok(maggieScore < magpieScore, `expected ${maggieScore} < ${magpieScore}`);
+
+  // Fuzzy highlighting marks the misspelled word cleanly
+  const fuzzyFrag = highlightText("Maggie's Restaurant", parseProjectSearchQuery('Magies'));
+  assert.deepEqual(
+    fuzzyFrag.children.filter((c) => c.tagName === 'MARK').map((c) => c.textContent),
+    ["Maggie's"]
+  );
 });

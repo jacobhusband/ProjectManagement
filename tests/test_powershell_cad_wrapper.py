@@ -385,9 +385,9 @@ class PowerShellCadWrapperTests(unittest.TestCase):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
 
         for expected in (
-            "async function askPublishExcelRefresh(launchContext, { requireSelection = false } = {}) {",
-            "if (partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false) {",
-            "const excelChoice = await askPublishExcelRefresh(launchContext, { requireSelection: partialPrint });",
+            "async function askPublishExcelRefresh(launchContext, { requireSelection = false, allowExcelRefresh = true } = {}) {",
+            "partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;",
+            "const excelChoice = await askPublishExcelRefresh(launchContext, {",
             "if (!excelChoice) return;",
             "publishParams = { refreshExcelOleLinks: excelChoice.refresh };",
             "window.pywebview?.api?.get_publish_excel_workbook?.(launchContext)",

@@ -135,15 +135,15 @@ class ReviewTests(unittest.TestCase):
         (folder.parent / "RFI 17").mkdir()
         question = folder / "private.png"
         question.write_bytes(b"private")
-        args = (str(self.root), "RFI #7", [str(question)], "key", "gemini-decision-1", "https://example.invalid")
+        args = (str(self.root), "RFI #7", [str(question)], "key", "gemini-decision-2", "https://example.invalid")
         response = post.return_value.__enter__.return_value
         answer = {"choice": "folder_0", "confidence": .9}
         response.json.return_value = {"answers": {"folder": answer}}
         result = rfi_reviews.suggest(*args)
         self.assertEqual(result["selected"], str(folder))
-        self.assertIn("gemini-decision-1", result["message"])
+        self.assertIn("gemini-decision-2", result["message"])
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["model"], "gemini-decision-1")
+        self.assertEqual(payload["model"], "gemini-decision-2")
         self.assertNotIn(self.root.name, json.dumps(payload))
         self.assertNotIn("private", json.dumps(payload))
         answer["choice"] = "invented"
@@ -158,7 +158,7 @@ class ReviewTests(unittest.TestCase):
             doc.new_page().insert_text((10, 30), "Reference")
             doc.save(self.pdf)
         files = [str(self.pdf), str(screenshot)]
-        args = (str(self.root), "RFI 4", files, "key", "gemini-decision-1", "https://example.invalid")
+        args = (str(self.root), "RFI 4", files, "key", "gemini-decision-2", "https://example.invalid")
         answer = {"choice": "file_1", "confidence": .93}
         post.return_value.__enter__.return_value.json.return_value = {"answers": {"question": answer}}
         self.assertEqual(rfi_reviews.suggest_question(*args)["selected"], str(screenshot))

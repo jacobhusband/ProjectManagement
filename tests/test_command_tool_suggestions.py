@@ -18,7 +18,7 @@ def load_suggestion_method():
         json=json,
         logging=logging,
         requests=requests,
-        ARCH_SET_DECISION_MODEL="gemini-decision-1",
+        ARCH_SET_DECISION_MODEL="gemini-decision-2",
         ARCH_SET_DECISION_URL="https://example.invalid",
     )
     exec(compile(ast.Module([method], type_ignores=[]), str(source), "exec"), scope)
@@ -42,7 +42,7 @@ class ToolSuggestions(unittest.TestCase):
         }}
         self.assertEqual(self.suggest(self.api, "plot layouts", self.tools), [0.94, 0])
         payload = post.call_args.kwargs["json"]
-        self.assertEqual(payload["model"], "gemini-decision-1")
+        self.assertEqual(payload["model"], "gemini-decision-2")
         self.assertEqual(len(payload["questions"]), 2)
 
     @patch("requests.post")

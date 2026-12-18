@@ -1,8 +1,8 @@
-"""Prepare New Backgrounds inspection, Gemini Decision 1 matching, and review-plan builder.
+"""Prepare New Backgrounds inspection, Gemini Decision 2 matching, and review-plan builder.
 
 Scans active discipline DWGs for external references, compares them against existing
 files in Xrefs/ and incoming CAD packages under Arch/ (loose DWGs and ZIP entries),
-and evaluates replacement decisions in a single pass with Google's gemini-decision-1
+and evaluates replacement decisions in a single pass with Google's gemini-decision-2
 Decisions API (falling back cleanly to deterministic filename/date rules when offline
 or unconfigured).
 """
@@ -18,7 +18,7 @@ import zipfile
 
 import requests
 
-DECISION_MODEL = "gemini-decision-1"
+DECISION_MODEL = "gemini-decision-2"
 DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 HIGH_CONFIDENCE_THRESHOLD = 0.80
 REVIEW_CONFIDENCE_THRESHOLD = 0.60
@@ -507,7 +507,7 @@ def _candidate_prompt_description(cand):
     return json.dumps({k: v for k, v in payload.items() if v is not None and v is not False}, ensure_ascii=True)
 
 
-def evaluate_with_decision_1(
+def evaluate_with_decision_2(
     xref_items,
     candidates,
     packages,
@@ -516,7 +516,7 @@ def evaluate_with_decision_1(
     api_key,
     timeout=(5, 25),
 ):
-    """Calls Google's gemini-decision-1 Decisions API in a single pass for package + per-XREF decisions.
+    """Calls Google's gemini-decision-2 Decisions API in a single pass for package + per-XREF decisions.
 
     Returns (decision_data, None) on success or (None, fallback_reason) on failure.
     Never uploads DWG binaries or full drive paths; metadata only.
@@ -722,19 +722,19 @@ def evaluate_with_decision_1(
     except requests.exceptions.HTTPError as exc:
         code = getattr(getattr(exc, "response", None), "status_code", None)
         if code in (401, 403):
-            return None, "Google rejected the API key for gemini-decision-1 — using local filename & date rules."
+            return None, "Google rejected the API key for gemini-decision-2 — using local filename & date rules."
         if code == 429:
-            return None, "gemini-decision-1 rate limit reached — using local filename & date rules."
-        return None, f"gemini-decision-1 HTTP error ({code or 'unknown'}) — using local filename & date rules."
+            return None, "gemini-decision-2 rate limit reached — using local filename & date rules."
+        return None, f"gemini-decision-2 HTTP error ({code or 'unknown'}) — using local filename & date rules."
     except requests.exceptions.Timeout:
-        return None, "gemini-decision-1 request timed out — using local filename & date rules."
+        return None, "gemini-decision-2 request timed out — using local filename & date rules."
     except Exception as exc:
-        logging.warning("Prepare New Backgrounds gemini-decision-1 unavailable (%s); using local rules.", type(exc).__name__)
-        return None, "gemini-decision-1 unavailable — using local filename & date rules."
+        logging.warning("Prepare New Backgrounds gemini-decision-2 unavailable (%s); using local rules.", type(exc).__name__)
+        return None, "gemini-decision-2 unavailable — using local filename & date rules."
 
     answers = body.get("answers")
     if not isinstance(answers, dict):
-        return None, "gemini-decision-1 returned an unexpected payload — using local filename & date rules."
+        return None, "gemini-decision-2 returned an unexpected payload — using local filename & date rules."
 
     elapsed_ms = int(round((time.monotonic() - t0) * 1000))
 
@@ -980,7 +980,7 @@ def build_new_backgrounds_preview(
     fallback_reason = None
     eval_result = None
     if use_ai and xref_items and candidates:
-        eval_result, fallback_reason = evaluate_with_decision_1(
+        eval_result, fallback_reason = evaluate_with_decision_2(
             xref_items, candidates, packages, discipline, discipline_short, api_key
         )
     if eval_result is None:

@@ -27,6 +27,33 @@ namespace Acies.XrefsAndLayersWorker
             return false;
         }
 
+        private static bool IsDwgOpenInAutoCad(string dwgPath)
+        {
+            if (string.IsNullOrWhiteSpace(dwgPath)) return false;
+            foreach (var ext in new[] { ".dwl", ".dwl2" })
+            {
+                string lockPath;
+                try { lockPath = Path.ChangeExtension(dwgPath, ext); }
+                catch { continue; }
+                if (string.IsNullOrEmpty(lockPath) || !File.Exists(lockPath)) continue;
+                try
+                {
+                    using (File.Open(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                    }
+                }
+                catch (IOException)
+                {
+                    return true;
+                }
+                catch
+                {
+                    // Not conclusive; keep checking.
+                }
+            }
+            return false;
+        }
+
         private static string ResolveXrefFilePath(string sourceDwg, string savedPath)
         {
             if (string.IsNullOrWhiteSpace(savedPath)) return "";
@@ -636,14 +663,23 @@ namespace Acies.XrefsAndLayersWorker
 
                     if (!anyDeleteNeedsEditor && !string.IsNullOrEmpty(tempSavePath) && File.Exists(tempSavePath))
                     {
-                        File.Copy(tempSavePath, dwgPath, true);
-                        try { File.Delete(tempSavePath); } catch { }
-                        tempSavePath = null;
-                        foreach (var r in dwgRows)
+                        if (IsDwgOpenInAutoCad(dwgPath))
                         {
-                            LogRow(dwgPath, r.opType, r.name, r.exists, r.action, r.result, r.detail);
+                            try { File.Delete(tempSavePath); } catch { }
+                            tempSavePath = null;
+                            LogRow(dwgPath, "SAVE", "<DWG_SAVE>", "T", "LOCKED_IN_AUTOCAD", "SAVE_FAILED", "Drawing is open in AutoCAD.");
                         }
-                        LogRow(dwgPath, "SAVE", "<DWG_SAVE>", "T", "SAVEAS", "SAVE_OK", "");
+                        else
+                        {
+                            File.Copy(tempSavePath, dwgPath, true);
+                            try { File.Delete(tempSavePath); } catch { }
+                            tempSavePath = null;
+                            foreach (var r in dwgRows)
+                            {
+                                LogRow(dwgPath, r.opType, r.name, r.exists, r.action, r.result, r.detail);
+                            }
+                            LogRow(dwgPath, "SAVE", "<DWG_SAVE>", "T", "SAVEAS", "SAVE_OK", "");
+                        }
                     }
                     else
                     {
@@ -811,7 +847,13 @@ namespace Acies.XrefsAndLayersWorker
                                     if (entId.ObjectClass != null &&
                                         string.Equals(entId.ObjectClass.DxfName, "OLE2FRAME", StringComparison.OrdinalIgnoreCase))
                                     {
-                                        oleCount++;
+                                        var ole = tr.GetObject(entId, OpenMode.ForRead) as Ole2Frame;
+                                        if (ole != null &&
+                                            !string.IsNullOrEmpty(ole.UserType) &&
+                                            ole.UserType.IndexOf("EXCEL", StringComparison.OrdinalIgnoreCase) >= 0)
+                                        {
+                                            oleCount++;
+                                        }
                                     }
                                 }
                             }

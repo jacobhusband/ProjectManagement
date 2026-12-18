@@ -948,8 +948,8 @@ if ($sourceItems.Count -eq 0) {
 }
 
 if ($sourceItems.Count -eq 0) {
-  Write-Host "PROGRESS: Cancelled. No DWG files selected."
-  return
+  Write-Host "PROGRESS: CANCELLED: No DWG files selected."
+  exit 2
 }
 
 $files = @($sourceItems | ForEach-Object { Get-SourceItemDisplayPath -SourceItem $_ })
@@ -1175,9 +1175,11 @@ try {
       }
 
       $workingPath = $entry.WorkingPath
+      $stagedIncomingPath = ""
       $comparisonOldPath = ""
       if ($entry.StagedInXrefs) {
         $workingPath = New-IncomingWorkingCopy -SourcePath $transferSource -TargetDir $entry.TargetDir -SourceLabel $entry.StageLabel
+        $stagedIncomingPath = $workingPath
         if ($entry.ArchiveSelectedSource) {
           $archivedSelectedSourcePath = Move-FileToArchive -FilePath $entry.SourcePath -ArchiveRoot $entry.TargetDir -Message "Archived selected Xrefs source to"
           if ([string]::Equals(
@@ -1192,10 +1194,11 @@ try {
       }
       elseif ($transferSource -ne $entry.SourcePath) {
         $workingPath = New-IncomingWorkingCopy -SourcePath $transferSource -TargetDir $entry.TargetDir -SourceLabel 'prepared source'
+        $stagedIncomingPath = $workingPath
       }
 
       $existing = Get-ChildItem -LiteralPath $entry.TargetDir -File |
-        Where-Object { $_.BaseName -ieq $entry.TargetName }
+        Where-Object { $_.Extension -ieq ".dwg" -and $_.BaseName -ieq $entry.TargetName }
       Write-Host "PROGRESS: Checking exact target-name collisions for '$($entry.TargetName)' in $($entry.TargetDir)"
       foreach ($item in $existing) {
         if ($item.FullName -ne $workingPath) {
@@ -1209,6 +1212,7 @@ try {
       if ($workingPath -ne $entry.TargetPath) {
         Move-Item -LiteralPath $workingPath -Destination $entry.TargetPath -Force
         $workingPath = $entry.TargetPath
+        $stagedIncomingPath = ""
       }
       if ([string]::IsNullOrWhiteSpace($outputFolder)) {
         $outputFolder = Split-Path -Parent ([IO.Path]::GetFullPath($workingPath))
@@ -1241,6 +1245,12 @@ try {
       })
     }
     catch {
+      if (
+        -not [string]::IsNullOrWhiteSpace($stagedIncomingPath) -and
+        (Test-Path -LiteralPath $stagedIncomingPath -PathType Leaf)
+      ) {
+        Remove-Item -LiteralPath $stagedIncomingPath -Force -ErrorAction SilentlyContinue
+      }
       Write-Host "PROGRESS: ERROR: Failed to prepare $($entry.Name) - $_"
       $failed += $entry.DisplayPath
     }
@@ -1347,4 +1357,8 @@ foreach ($pair in @($comparisonPairs | Where-Object { $failed -notcontains ([str
 
 if (-not [string]::IsNullOrWhiteSpace($outputFolder)) {
   Write-Host "PROGRESS: OUTPUT_FOLDER: $outputFolder"
+}
+
+if ($failed.Count) {
+  exit 1
 }

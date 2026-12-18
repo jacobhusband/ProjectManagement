@@ -1610,20 +1610,48 @@
       listEl.appendChild(allBtn);
     }
 
-    // Sort pinned first, then by id descending
+    // Sort best search matches first when querying, then pinned first, then by id descending
+    const useSmart = typeof window.scoreProjectForPicker === "function" && typeof window.parseProjectSearchQuery === "function";
+    const parsedTerms = useSmart && q ? window.parseProjectSearchQuery(query) : null;
+    const normFallback = (value) =>
+      String(value || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/\p{M}/gu, "")
+        .replace(/['’ʼ`′]/g, "")
+        .replace(/[^\p{L}\p{N}]+/gu, " ")
+        .trim();
+    const fallbackTokens = !useSmart && q ? normFallback(q).split(" ").filter(Boolean) : [];
+
     const filtered = projects
-      .filter((p) => {
-        if (!p) return false;
-        if (!q) return true;
-        const hay = `${p.id || ""} ${p.name || ""} ${p.nick || ""}`.toLowerCase();
-        return hay.includes(q);
+      .filter((p) => Boolean(p))
+      .map((p) => {
+        let score = 0;
+        if (q) {
+          if (useSmart) {
+            score = window.scoreProjectForPicker(p, parsedTerms);
+          } else {
+            const hay = normFallback(`${p.id || ""} ${p.name || ""} ${p.nick || ""}`);
+            score = fallbackTokens.every((t) => hay.includes(t)) ? 0 : Infinity;
+          }
+        }
+        return { p, score };
       })
+      .filter(({ score }) => Number.isFinite(score))
       .sort((a, b) => {
-        const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+        if (q && a.score !== b.score) {
+          // Keep direct/alias matches above fuzzy-only matches, and exact matches first
+          const tierA = Math.floor(a.score);
+          const tierB = Math.floor(b.score);
+          if (tierA !== tierB) return tierA - tierB;
+        }
+        const pinDiff = (b.p.pinned ? 1 : 0) - (a.p.pinned ? 1 : 0);
         if (pinDiff !== 0) return pinDiff;
-        return String(b.id || "").localeCompare(String(a.id || ""));
+        if (q && a.score !== b.score) return a.score - b.score;
+        return String(b.p.id || "").localeCompare(String(a.p.id || ""));
       })
-      .slice(0, 60);
+      .slice(0, 60)
+      .map(({ p }) => p);
 
     for (const proj of filtered) {
       const pid = String(proj.id || "").trim();

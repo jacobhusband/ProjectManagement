@@ -2,6 +2,77 @@
 
 
 import os
+import sys
+
+spec_dir = globals().get('SPECPATH')
+project_root = os.path.abspath(spec_dir) if spec_dir else os.path.abspath(os.getcwd())
+build_config_dir = os.path.join(project_root, 'build-config')
+if build_config_dir not in sys.path:
+    sys.path.insert(0, build_config_dir)
+
+from version_info import build_version_info
+
+main_version_info = build_version_info(
+    project_root,
+    file_description='ACIES Scheduler',
+    internal_name='ACIES Scheduler',
+    original_filename='ACIES Scheduler.exe',
+)
+helper_version_info = build_version_info(
+    project_root,
+    file_description='ACIES Scheduler PDF Tools Helper',
+    internal_name='acies-pdf-tools',
+    original_filename='acies-pdf-tools.exe',
+)
+
+MAIN_EXCLUDES = [
+    'cv2',
+    'PIL._avif',
+    'PIL.AvifImagePlugin',
+    'tkinter',
+    '_tkinter',
+    'tcl',
+    'tk',
+    'pytest',
+    'pydoc_data',
+    'doctest',
+    'idlelib',
+    'lib2to3',
+    'turtledemo',
+    'pip',
+    'wheel',
+    'setuptools',
+    'pywin',
+    'pythonwin',
+    'win32ui',
+]
+
+HELPER_EXCLUDES = MAIN_EXCLUDES + [
+    'numpy',
+    'PIL',
+    'onnxruntime',
+    'tokenizers',
+    'scipy',
+    'matplotlib',
+    'unittest',
+    'yaml',
+    'pkg_resources',
+    'google',
+    'aiohttp',
+    'openpyxl',
+    'docx',
+    'cryptography',
+    'lxml',
+    'pydantic',
+    'pydantic_core',
+    'webview',
+    'clr',
+    'pythonnet',
+    'win32com',
+    'pythoncom',
+    'pywintypes',
+    'pillow_heif',
+]
 
 a = Analysis(
     ['main.py'],
@@ -12,10 +83,15 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=MAIN_EXCLUDES,
     noarchive=False,
     optimize=0,
 )
+# Drop unused Pillow AVIF native extension (7.5 MB) if pulled in by a hook.
+a.binaries = [
+    entry for entry in a.binaries
+    if not os.path.basename(entry[0]).lower().startswith('_avif')
+]
 pyz = PYZ(a.pure)
 
 exe = EXE(
@@ -27,13 +103,14 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=main_version_info,
     icon=['assets\\acies.ico'],
 )
 
@@ -49,7 +126,7 @@ helper_a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=HELPER_EXCLUDES,
     noarchive=False,
     optimize=0,
 )
@@ -63,13 +140,14 @@ helper_exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=helper_version_info,
     icon=['assets\\acies.ico'],
 )
 coll = COLLECT(
@@ -80,7 +158,7 @@ coll = COLLECT(
     helper_a.binaries,
     helper_a.datas,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     name='ACIES Scheduler',
 )

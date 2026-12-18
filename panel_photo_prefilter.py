@@ -3,16 +3,16 @@
 Narrows down large site survey folders (100–300+ photos of rooms, ceilings,
 exteriors, HVAC, and conduits) to just the electrical panelboard candidates
 (panel tags/nameplates, circuit breakers, circuit directories, main breakers)
-BEFORE calling ``gemini-decision-1`` or ``gemini-4-hydrogen``.
+BEFORE calling ``gemini-decision-2`` or ``gemini-4-hydrogen``.
 
 Runs 100% locally on Windows CPU using ``onnxruntime`` + ``Xenova/clip-vit-base-patch32``
 (int8 quantized, ~145 MB cached once in the app data directory). Also performs:
 - EXIF capture-timestamp chronological sorting
-- OpenCV Laplacian sharpness scoring (keeps the sharpest shot in duplicate bursts)
+- Laplacian variance sharpness scoring (keeps the sharpest shot in duplicate bursts)
 - Perceptual 64-bit dHash near-duplicate pruning
 - Timeline gap metadata (elapsed seconds + count of dropped non-panel photos
   between consecutive panel candidates) to dramatically improve downstream
-  multi-panel boundary detection in ``gemini-decision-1``.
+  multi-panel boundary detection in ``gemini-decision-2``.
 """
 
 from __future__ import annotations
@@ -500,12 +500,19 @@ def _preprocess_pil_for_clip(pil_img) -> np.ndarray:
 
 
 def _compute_sharpness_score(pil_img) -> float:
-    """Fast OpenCV Laplacian variance sharpness score on a 320px thumbnail."""
+    """Fast Laplacian variance sharpness score on a 320px thumbnail."""
     try:
-        import cv2
-
-        gray = np.asarray(pil_img.convert("L"), dtype=np.uint8)
-        lap = cv2.Laplacian(gray, cv2.CV_64F)
+        gray = np.asarray(pil_img.convert("L"), dtype=np.float64)
+        if gray.shape[0] < 2 or gray.shape[1] < 2:
+            return 100.0
+        padded = np.pad(gray, ((1, 1), (1, 1)), mode="reflect")
+        lap = (
+            padded[:-2, 1:-1]
+            + padded[2:, 1:-1]
+            + padded[1:-1, :-2]
+            + padded[1:-1, 2:]
+            - 4.0 * padded[1:-1, 1:-1]
+        )
         return float(round(lap.var(), 2))
     except Exception:
         return 100.0
@@ -693,7 +700,7 @@ def prefilter_survey_photos(
 ) -> Dict[str, Any]:
     """Screen raw survey photos locally ($0 tokens) into kept panel candidates vs dropped photos.
 
-    Returns ``kept`` (full source items ready for Studio buckets / gemini-decision-1),
+    Returns ``kept`` (full source items ready for Studio buckets / gemini-decision-2),
     ``dropped`` (lightweight entries with thumbnail + reason so the user can rescue any shot),
     and ``stats`` (counts, elapsed ms, estimated token savings).
     """

@@ -31,6 +31,10 @@ test('project search ranks exact numbers and matches terms across project fields
   assert.deepEqual(search('north 24101'), [clinic]);
   assert.deepEqual(search('   CLINIC   '), [other, clinic]);
   assert.deepEqual(search('survey'), []);
+
+  const maggies = { id: '26-105', name: "Maggie's Café", nick: '' };
+  assert.deepEqual(Array.from(searchTimesheetProjects([annex, maggies], 'Maggies')), [maggies]);
+  assert.deepEqual(Array.from(searchTimesheetProjects([annex, maggies], "maggie's")), [maggies]);
 });
 
 test('picker shows one option per project, expands on request, and adds a project-only row', () => {

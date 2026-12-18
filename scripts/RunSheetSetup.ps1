@@ -35,7 +35,7 @@ else {
 }
 
 $corePath = $AcadCore
-$coreYear = 2025
+$coreYear = 0
 if (-not $corePath -or -not (Test-Path -LiteralPath $corePath)) {
   $found = @(Find-AcadCoreConsole)
   if ($found.Count -eq 0) {
@@ -44,11 +44,23 @@ if (-not $corePath -or -not (Test-Path -LiteralPath $corePath)) {
   }
   $corePath = $found[0].Path
   $coreYear = [int]$found[0].Year
-} elseif ($corePath -match "AutoCAD\s+(20\d{2})") {
+} elseif ($corePath -match "AutoCAD(?:\s+[A-Za-z]+)*\s+(20\d{2})(?!\d)") {
   $coreYear = [int]$Matches[1]
 }
 
-$tfm = if ($coreYear -ge 2025) { "net8.0-windows" } else { "net48" }
+$tfm = "net8.0-windows"
+try {
+  $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($corePath)
+  if ($ver -and $ver.FileMajorPart -gt 0) {
+    $tfm = if ($ver.FileMajorPart -ge 25) { "net8.0-windows" } else { "net48" }
+  } elseif ($coreYear -gt 0) {
+    $tfm = if ($coreYear -ge 2025) { "net8.0-windows" } else { "net48" }
+  }
+} catch {
+  if ($coreYear -gt 0) {
+    $tfm = if ($coreYear -ge 2025) { "net8.0-windows" } else { "net48" }
+  }
+}
 $dllPath = Join-Path $PSScriptRoot "SheetSetup-bin\$tfm\SheetSetup.dll"
 if (-not (Test-Path -LiteralPath $dllPath)) {
   Write-Host "PROGRESS: ERROR: SheetSetup.dll not found at $dllPath. Build scripts/SheetSetup/SheetSetup.csproj first."

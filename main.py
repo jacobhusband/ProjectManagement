@@ -714,7 +714,7 @@ DELIVERABLE_PDF_ISSUE_DATE_SEARCH_RE = re.compile(
     r"(?<!\d)(\d{4})[.\-_ ](\d{1,2})[.\-_ ](\d{1,2})(?!\d)"
 )
 ARCH_SET_FOLDER_NAME = "Arch"
-ARCH_SET_DECISION_MODEL = "gemini-decision-1"
+ARCH_SET_DECISION_MODEL = "gemini-decision-2"
 ARCH_SET_DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 ARCH_SET_DECISION_MIN_CONFIDENCE = 0.75
 ARCH_SET_DECISION_BATCH_SIZE = 254  # Reserve the 255th choice for "unsuitable".
@@ -723,6 +723,7 @@ ISSUE_DATE_MAX_YEAR = 2100
 
 APP_UPDATE_REPO = "jacobhusband/ProjectManagement"
 APP_INSTALLER_NAME = "acies-scheduler-setup.exe"
+APP_PORTABLE_ARCHIVE_NAME = "acies-scheduler-portable.zip"
 GITHUB_API_BASE = "https://api.github.com"
 # GitHub allows an anonymous client 60 API requests an hour per IP address, and everyone
 # in an office shares one. Answers are therefore kept on disk: one younger than this is
@@ -1860,18 +1861,45 @@ def _apply_template_context(file_path, context=None, options=None):
 
 
 _APP_DATA_DIR_CACHE = {}
+PORTABLE_FLAG_FILENAME = "portable.flag"
+PORTABLE_DATA_DIRNAME = "data"
+
+
+def get_executable_dir():
+    """Return the directory containing the frozen executable or source script."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def get_portable_data_dir():
+    """Return the side-by-side data folder when portable mode is enabled, else None.
+
+    Portable mode activates when a ``portable.flag`` file sits next to the app
+    executable (or when ``ACIES_PORTABLE=1`` is set in the environment).
+    """
+    exe_dir = get_executable_dir()
+    env_flag = (os.environ.get("ACIES_PORTABLE") or "").strip().lower()
+    flag_path = os.path.join(exe_dir, PORTABLE_FLAG_FILENAME)
+    if env_flag in ("1", "true", "yes") or os.path.isfile(flag_path):
+        return os.path.join(exe_dir, PORTABLE_DATA_DIRNAME)
+    return None
 
 
 def get_app_data_dir():
     """
     Determines the correct, cross-platform directory for storing user data.
 
-    On Windows, we store data in the user's Documents folder to bypass
+    When portable mode is active (a ``portable.flag`` file beside the executable
+    or ``ACIES_PORTABLE=1``), data is kept in a ``data`` folder beside the app.
+    Otherwise on Windows, we store data in the user's Documents folder to bypass
     Windows Store Python's file system virtualization, which redirects
     writes to AppData to a package-specific virtualized location.
     """
+    portable_dir = get_portable_data_dir()
     cache_key = (
         sys.platform,
+        portable_dir,
         os.environ.get("USERPROFILE"),
         os.environ.get("APPDATA"),
         os.environ.get("HOME"),
@@ -1879,6 +1907,21 @@ def get_app_data_dir():
     cached = _APP_DATA_DIR_CACHE.get(cache_key)
     if cached and os.path.isdir(cached):
         return cached
+    if portable_dir:
+        try:
+            os.makedirs(portable_dir, exist_ok=True)
+            os.environ.setdefault(
+                "ACIES_DB_PATH",
+                os.path.join(portable_dir, "acies_project.db"),
+            )
+            _APP_DATA_DIR_CACHE[cache_key] = portable_dir
+            return portable_dir
+        except OSError as exc:
+            logging.warning(
+                "Portable data folder %s is not writable (%s); falling back to user profile.",
+                portable_dir,
+                exc,
+            )
     if sys.platform == "win32":
         _migrate_legacy_app_data()
         base_dir = _get_windows_documents_dir()
@@ -4173,7 +4216,7 @@ CAD_HANDOFF_MAX_AGE_SECONDS = 24 * 60 * 60
 # with scripts/AutoCadDiscovery.ps1, which the PowerShell scripts use when the app
 # does not pass them a Core Console path.
 AUTOCAD_MIN_YEAR = 2020
-_AUTOCAD_YEAR_RE = re.compile(r"AutoCAD\s+(\d{4})(?!\d)", re.IGNORECASE)
+_AUTOCAD_YEAR_RE = re.compile(r"AutoCAD(?:\s+[A-Za-z]+)*\s+(\d{4})(?!\d)", re.IGNORECASE)
 
 
 def _registry_subkey_names(winreg, key):
@@ -4244,7 +4287,7 @@ def _autocad_program_files_installs():
         except OSError:
             continue
         for entry in entries:
-            if entry.lower().startswith("autocad 20"):
+            if _AUTOCAD_YEAR_RE.search(entry):
                 yield os.path.join(autodesk_dir, entry), entry
 
 
@@ -4588,6 +4631,7 @@ class Api:
         self.app_version = APP_VERSION
         self.app_update_repo = APP_UPDATE_REPO
         self.app_installer_name = APP_INSTALLER_NAME
+        self.app_portable_archive_name = APP_PORTABLE_ARCHIVE_NAME
 
         appdata_path = os.getenv('APPDATA')
         if not appdata_path:
@@ -4768,7 +4812,7 @@ class Api:
     def panel_studio_start_prefilter(self, payload):
         """Run local zero-shot ONNX photo pre-filtering ($0 tokens) in a background thread.
 
-        Optionally chains directly into ``gemini-decision-1`` on ONLY the surviving
+        Optionally chains directly into ``gemini-decision-2`` on ONLY the surviving
         panel candidates (using EXIF + dropped non-panel gap cues to split panels).
         """
         try:
@@ -4838,7 +4882,7 @@ class Api:
                                 rec['progress'] = 84
                                 rec['message'] = (
                                     f'Local filter kept {len(kept)} of {pf_result["stats"]["totalScanned"]} photos. '
-                                    'Refining buckets & splitting panels with gemini-decision-1...'
+                                    'Refining buckets & splitting panels with gemini-decision-2...'
                                 )
                         try:
                             decision_result = panel_ai_module.sort_survey_photos_with_decision_api(
@@ -4849,7 +4893,7 @@ class Api:
                         except Exception as exc:
                             logging.warning("Decision API refinement after prefilter failed: %s", exc)
                             decision_warning = (
-                                f"Local ONNX filter succeeded, but gemini-decision-1 refinement failed ({exc}). "
+                                f"Local ONNX filter succeeded, but gemini-decision-2 refinement failed ({exc}). "
                                 "Using local ONNX bucket suggestions instead."
                             )
 
@@ -4926,7 +4970,7 @@ class Api:
             return {'status': 'error', 'message': str(e)}
 
     def panel_studio_auto_sort_photos(self, payload):
-        """Fast auto-bucketing of raw site survey photos using gemini-decision-1."""
+        """Fast auto-bucketing of raw site survey photos using gemini-decision-2."""
         try:
             payload = payload if isinstance(payload, dict) else {}
             sources = payload.get('sources') or []
@@ -5233,6 +5277,179 @@ class Api:
         _remember_github_api_answer(url, payload, now)
         return payload
 
+    def _is_portable_install(self):
+        """Return True when running from a frozen portable folder (no Inno Setup uninstaller)."""
+        if not getattr(sys, "frozen", False):
+            return False
+        exe_dir = Path(sys.executable).resolve().parent
+        # Inno Setup always writes unins000.exe (or unins*.exe) beside ACIES Scheduler.exe.
+        if any(exe_dir.glob("unins*.exe")):
+            return False
+        return True
+
+    @staticmethod
+    def _validate_portable_update_zip(zip_path):
+        """Verify a downloaded portable zip is readable, safe against zip-slip, and complete."""
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = set()
+            for info in zf.infolist():
+                normalized = info.filename.replace("\\", "/")
+                parts = [p for p in normalized.split("/") if p]
+                if (
+                    normalized.startswith("/")
+                    or (parts and ":" in parts[0])
+                    or ".." in parts
+                ):
+                    raise ValueError(f"Unsafe path in portable update archive: {info.filename}")
+                names.add(normalized.rstrip("/").lower())
+            nested_ok = (
+                "acies scheduler/acies scheduler.exe" in names
+                and "acies scheduler/acies-pdf-tools.exe" in names
+            )
+            root_ok = (
+                "acies scheduler.exe" in names
+                and "acies-pdf-tools.exe" in names
+            )
+            if not (nested_ok or root_ok):
+                raise ValueError(
+                    "The downloaded portable archive is missing ACIES Scheduler.exe or acies-pdf-tools.exe."
+                )
+
+    @staticmethod
+    def _build_portable_update_ps_script(
+        *,
+        app_pid,
+        zip_path,
+        app_dir,
+        exe_path,
+        relaunch=True,
+        show_dialogs=True,
+    ):
+        """Build a PowerShell helper script that updates a portable folder in place with rollback."""
+        ps_zip = str(zip_path).replace("'", "''")
+        ps_app_dir = str(app_dir).replace("'", "''")
+        ps_exe = str(exe_path).replace("'", "''")
+        relaunch_lit = "$true" if relaunch else "$false"
+        dialogs_lit = "$true" if show_dialogs else "$false"
+        pid_int = int(app_pid) if app_pid else 0
+
+        return f"""$ErrorActionPreference = 'Stop'
+$appPid = {pid_int}
+$zipPath = '{ps_zip}'
+$appDir = '{ps_app_dir}'
+$exePath = '{ps_exe}'
+$relaunch = {relaunch_lit}
+$showDialogs = {dialogs_lit}
+$scriptPath = $MyInvocation.MyCommand.Path
+
+function Show-UpdateMessage([string]$Text, [string]$Title, [string]$Icon) {{
+    if (-not $showDialogs) {{ return }}
+    try {{
+        Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
+        [System.Windows.MessageBox]::Show($Text, $Title, 'OK', $Icon) | Out-Null
+    }} catch {{}}
+}}
+
+$stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ('acies-portable-stage-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$backupDir = Join-Path $appDir ('.update-backup-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$movedNames = New-Object System.Collections.Generic.List[string]
+$copiedNames = New-Object System.Collections.Generic.List[string]
+
+try {{
+    if ($appPid -gt 0) {{
+        Wait-Process -Id $appPid -Timeout 30 -ErrorAction SilentlyContinue
+    }}
+    # Wait briefly for Windows to release file locks on the executable.
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Test-Path -LiteralPath $exePath) -and ((Get-Date) -lt $deadline)) {{
+        try {{
+            $stream = [System.IO.File]::Open($exePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $stream.Close()
+            break
+        }} catch {{
+            Start-Sleep -Milliseconds 400
+        }}
+    }}
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)
+
+    $nestedDir = Join-Path $stageDir 'ACIES Scheduler'
+    if (Test-Path -LiteralPath (Join-Path $nestedDir 'ACIES Scheduler.exe')) {{
+        $payloadDir = $nestedDir
+    }} elseif (Test-Path -LiteralPath (Join-Path $stageDir 'ACIES Scheduler.exe')) {{
+        $payloadDir = $stageDir
+    }} else {{
+        throw 'Portable update archive does not contain ACIES Scheduler.exe.'
+    }}
+
+    $preserved = @('data', 'portable.flag')
+    $payloadItems = @(Get-ChildItem -LiteralPath $payloadDir -Force | Where-Object {{ $preserved -notcontains $_.Name.ToLowerInvariant() }})
+    $replaceNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($known in @('ACIES Scheduler.exe', 'acies-pdf-tools.exe', 'ACIES Scheduler.exe.config', 'PORTABLE-README.txt', '_internal')) {{
+        [void]$replaceNames.Add($known)
+    }}
+    foreach ($item in $payloadItems) {{
+        [void]$replaceNames.Add($item.Name)
+    }}
+
+    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+    try {{
+        foreach ($name in $replaceNames) {{
+            if ($preserved -contains $name.ToLowerInvariant()) {{ continue }}
+            $existing = Join-Path $appDir $name
+            if (Test-Path -LiteralPath $existing) {{
+                Move-Item -LiteralPath $existing -Destination (Join-Path $backupDir $name) -Force
+                $movedNames.Add($name)
+            }}
+        }}
+
+        foreach ($item in $payloadItems) {{
+            $dest = Join-Path $appDir $item.Name
+            Copy-Item -LiteralPath $item.FullName -Destination $dest -Recurse -Force
+            $copiedNames.Add($item.Name)
+        }}
+    }} catch {{
+        $swapError = $_
+        foreach ($name in $copiedNames) {{
+            $partial = Join-Path $appDir $name
+            if (Test-Path -LiteralPath $partial) {{
+                Remove-Item -LiteralPath $partial -Recurse -Force -ErrorAction SilentlyContinue
+            }}
+        }}
+        foreach ($name in $movedNames) {{
+            $bak = Join-Path $backupDir $name
+            if (Test-Path -LiteralPath $bak) {{
+                Move-Item -LiteralPath $bak -Destination (Join-Path $appDir $name) -Force -ErrorAction SilentlyContinue
+            }}
+        }}
+        throw $swapError
+    }}
+
+    if (Test-Path -LiteralPath $backupDir) {{
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+    if (Test-Path -LiteralPath $zipPath) {{
+        Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
+    }}
+
+    if ($relaunch -and (Test-Path -LiteralPath $exePath)) {{
+        Start-Process -FilePath $exePath -WorkingDirectory $appDir
+    }}
+}} catch {{
+    Show-UpdateMessage ("ACIES Scheduler portable update failed and was rolled back:`n" + $_.Exception.Message) 'Update Failed' 'Error'
+    exit 1
+}} finally {{
+    if (Test-Path -LiteralPath $stageDir) {{
+        Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+    if ($scriptPath -and (Test-Path -LiteralPath $scriptPath)) {{
+        Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+    }}
+}}
+"""
+
     def _fetch_latest_release(self, max_age=GITHUB_API_CACHE_FRESH_SECONDS):
         """Fetch latest release metadata for this application.
 
@@ -5271,26 +5488,40 @@ class Api:
         tag_name = data.get('tag_name') or ''
         latest_version = _normalize_version(tag_name)
 
-        asset = None
+        installer_name = getattr(self, 'app_installer_name', APP_INSTALLER_NAME).lower()
+        portable_name = getattr(
+            self, 'app_portable_archive_name', APP_PORTABLE_ARCHIVE_NAME
+        ).lower()
+        installer_asset = None
+        portable_asset = None
         for a in data.get('assets', []):
-            if a.get('name', '').lower() == self.app_installer_name.lower():
-                asset = a
-                break
+            name = (a.get('name') or '').lower()
+            if name == installer_name:
+                installer_asset = a
+            elif name == portable_name:
+                portable_asset = a
 
-        download_url = asset.get('browser_download_url') if asset else None
+        is_portable = self._is_portable_install()
+        selected_asset = portable_asset if is_portable else installer_asset
+        download_url = selected_asset.get('browser_download_url') if selected_asset else None
 
         return {
             'tag': tag_name,
             'latest_version': latest_version,
             'download_url': download_url,
             # GitHub reports a "sha256:<hex>" digest for release assets.
-            'digest': (asset.get('digest') or '') if asset else '',
+            'digest': (selected_asset.get('digest') or '') if selected_asset else '',
+            'update_kind': 'portable' if is_portable else 'installer',
+            'installer_download_url': installer_asset.get('browser_download_url') if installer_asset else None,
+            'installer_digest': (installer_asset.get('digest') or '') if installer_asset else '',
+            'portable_download_url': portable_asset.get('browser_download_url') if portable_asset else None,
+            'portable_digest': (portable_asset.get('digest') or '') if portable_asset else '',
             'release_notes': data.get('body') or '',
             'html_url': data.get('html_url') or ''
         }
 
     def get_app_update_status(self, force=False):
-        """Check GitHub for a newer installer.
+        """Check GitHub for a newer installer or portable archive.
 
         force skips the saved answer: a person who just clicked "check for updates"
         expects the news from GitHub now, not from a few minutes ago.
@@ -5308,6 +5539,7 @@ class Api:
                 'latest_version': latest_version,
                 'update_available': update_available,
                 'download_url': download_url,
+                'update_kind': release.get('update_kind', 'installer'),
                 'release_notes': release['release_notes'],
                 'release_page': release['html_url'],
             }
@@ -5384,21 +5616,59 @@ class Api:
         ) from last_error
 
     def download_and_install_app_update(self, download_url=None):
-        """Download the newest installer and launch it silently.
+        """Download the newest release asset and update the app (installer or portable in-place).
 
         download_url is accepted for compatibility with the UI but never used: the
-        installer location is looked up again here, so nothing running in the page
+        release asset location is looked up again here, so nothing running in the page
         can make the app download and run a different program.
         """
-        target = Path(tempfile.gettempdir()) / self.app_installer_name
+        is_portable = self._is_portable_install()
         app_path = sys.executable if getattr(sys, "frozen", False) else None
+        portable_name = getattr(
+            self, "app_portable_archive_name", APP_PORTABLE_ARCHIVE_NAME
+        )
+        asset_name = portable_name if is_portable else self.app_installer_name
+        target = Path(tempfile.gettempdir()) / asset_name
 
         try:
             release = self._fetch_latest_release()
-            download_url = str(release.get('download_url') or '')
+            if is_portable:
+                download_url = str(
+                    release.get('portable_download_url') or release.get('download_url') or ''
+                )
+                digest = str(
+                    release.get('portable_digest') or release.get('digest') or ''
+                ).strip().lower()
+            else:
+                download_url = str(release.get('download_url') or '')
+                digest = str(release.get('digest') or '').strip().lower()
+
             expected_prefix = f"https://github.com/{self.app_update_repo}/releases/download/"
             if not download_url.startswith(expected_prefix):
-                return {'status': 'error', 'message': 'No download URL provided (publish a release asset named acies-scheduler-setup.exe).'}
+                return {
+                    'status': 'error',
+                    'message': f'No download URL provided (publish a release asset named {asset_name}).',
+                }
+
+            if is_portable:
+                if not app_path:
+                    return {
+                        'status': 'error',
+                        'message': 'Portable in-place updates require running the packaged executable.',
+                    }
+                app_dir = Path(app_path).resolve().parent
+                probe = app_dir / f".acies-update-write-test-{os.getpid()}"
+                try:
+                    probe.write_text("", encoding="utf-8")
+                    probe.unlink(missing_ok=True)
+                except OSError as exc:
+                    return {
+                        'status': 'error',
+                        'message': (
+                            f'Cannot update portable folder "{app_dir}" because it is not writable ({exc}). '
+                            'Copy the folder to a writable local directory and try again.'
+                        ),
+                    }
 
             sha256 = hashlib.sha256()
             with requests.get(download_url, stream=True, timeout=60) as r:
@@ -5409,10 +5679,62 @@ class Api:
                             f.write(chunk)
                             sha256.update(chunk)
 
-            digest = str(release.get('digest') or '').strip().lower()
             if digest.startswith('sha256:') and digest.split(':', 1)[1] != sha256.hexdigest():
                 target.unlink(missing_ok=True)
-                return {'status': 'error', 'message': 'The downloaded installer did not match the published release, so it was not run.'}
+                label = "portable archive" if is_portable else "installer"
+                return {
+                    'status': 'error',
+                    'message': f'The downloaded {label} did not match the published release, so it was not run.',
+                }
+
+            if is_portable:
+                try:
+                    self._validate_portable_update_zip(target)
+                except (zipfile.BadZipFile, ValueError, OSError) as exc:
+                    target.unlink(missing_ok=True)
+                    return {
+                        'status': 'error',
+                        'message': f'The downloaded portable update archive was invalid: {exc}',
+                    }
+
+                helper_script_path = Path(tempfile.gettempdir()) / (
+                    f"acies-portable-update-{os.getpid()}-{uuid.uuid4().hex[:8]}.ps1"
+                )
+                show_dialogs = (os.environ.get("ACIES_NONINTERACTIVE") or "").strip() not in ("1", "true", "yes")
+                ps_script = self._build_portable_update_ps_script(
+                    app_pid=os.getpid(),
+                    zip_path=target,
+                    app_dir=app_dir,
+                    exe_path=Path(app_path).resolve(),
+                    relaunch=True,
+                    show_dialogs=show_dialogs,
+                )
+                helper_script_path.write_text(ps_script, encoding="utf-8")
+                subprocess.Popen(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-File",
+                        str(helper_script_path),
+                    ],
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+
+                threading.Thread(
+                    target=lambda: (time.sleep(1), os._exit(0)),
+                    daemon=True,
+                ).start()
+
+                return {
+                    'status': 'success',
+                    'update_kind': 'portable',
+                    'message': 'Updating portable app in place. The app will reopen automatically.',
+                    'archive_path': str(target),
+                }
 
             # Escape single quotes for PowerShell single-quoted literals so paths
             # containing $, backticks, or spaces are never interpreted as variables.
@@ -5444,6 +5766,7 @@ class Api:
 
             return {
                 'status': 'success',
+                'update_kind': 'installer',
                 'message': 'Installer launched. Follow prompts to finish.',
                 'installer_path': str(target)
             }
@@ -6020,6 +6343,7 @@ class Api:
                     process.pid,
                 )
                 last_progress_error = ""
+                last_progress_cancelled = ""
                 # The file log is INFO-level, so the debug line below never reaches it.
                 # Keep the tail to record why a script failed without reporting an error.
                 output_tail = collections.deque(maxlen=80)
@@ -6051,6 +6375,9 @@ class Api:
                         if message.startswith("ERROR:"):
                             last_progress_error = message[len(
                                 "ERROR:"):].strip() or message
+                        elif message.startswith("CANCELLED:"):
+                            last_progress_cancelled = message[len(
+                                "CANCELLED:"):].strip() or "Cancelled by user."
                         if (
                             not self._script_shutdown_event.is_set()
                             and not self._is_activity_cancel_requested(normalized_activity_id)
@@ -6085,6 +6412,17 @@ class Api:
                             if self._script_shutdown_event.is_set()
                             else 'Activity cancelled by user.'
                         ),
+                        'returnCode': return_code,
+                    })
+                elif last_progress_cancelled:
+                    self._notify_tool_status(
+                        tool_id,
+                        f"CANCELLED: {last_progress_cancelled}",
+                        activity_id=activity_id,
+                    )
+                    result_holder.update({
+                        'status': 'cancelled',
+                        'message': last_progress_cancelled,
                         'returnCode': return_code,
                     })
                 elif return_code == 0:
@@ -14422,13 +14760,18 @@ Return ONLY the JSON object.
         return {'status': 'success', 'files': files, 'folder': folder, 'discipline': discipline}
 
     def list_project_titleblocks(self, launch_context=None):
-        """Scan separately so the picker can open before Core Console finishes."""
+        """Scan one sheet separately so the picker can open before Core Console finishes."""
         from project_setup_cad import TITLEBLOCK_RE
         listing = self.list_project_cad_files(launch_context)
         if listing['status'] != 'success':
             return listing
         sheets = listing['files']
-        rows = self._read_workflow_xref_scan_results(self.get_user_settings(), sheets)
+        sample_sheet = next(
+            (sheet for sheet in sheets if not TITLEBLOCK_RE.search(os.path.basename(sheet))),
+            sheets[0],
+        )
+        scan_sheets = [sample_sheet]
+        rows = self._read_workflow_xref_scan_results(self.get_user_settings(), scan_sheets)
         if not rows:
             return {'status': 'error', 'message': 'Could not check titleblocks. Check AutoCAD in Settings.'}
         folder = Path(listing['folder'])
@@ -14439,7 +14782,7 @@ Return ONLY the JSON object.
         missing = False
         for row in rows:
             source = row.get('sourceDwg')
-            if source not in sheets:
+            if source not in scan_sheets:
                 continue
             for ref in row.get('references') or []:
                 raw = str(ref.get('path') or ref.get('name') or '').strip()
@@ -14478,46 +14821,867 @@ Return ONLY the JSON object.
         self.__dict__.setdefault('_drawing_references', {})[folder] = found
         return {'status': 'success', 'references': list(found.values()),
                 'folder': listing['folder'], 'discipline': listing['discipline'],
-                'incomplete': missing or len(rows) < len(sheets)}
+                'incomplete': missing or len(rows) < len(scan_sheets),
+                'scannedSheet': sample_sheet}
+
+    _AUTOCAD_COM_POLL_SECONDS = 0.25
+    _AUTOCAD_COM_SETTLE_SECONDS = 0.35
+    _AUTOCAD_CONNECT_TIMEOUT_SECONDS = 15.0
+    _AUTOCAD_STARTUP_TIMEOUT_SECONDS = 120.0
+    _AUTOCAD_READY_TIMEOUT_SECONDS = 45.0
+    _AUTOCAD_OPEN_TIMEOUT_SECONDS = 90.0
+    _AUTOCAD_EMPTY_OPEN_GRACE_SECONDS = 1.5
+    _AUTOCAD_STARTFILE_HANDOFF_SECONDS = 8.0
+
+    @staticmethod
+    def _autocad_com_hresult(exc):
+        hresult = getattr(exc, 'hresult', None)
+        if isinstance(hresult, int):
+            return hresult
+        args = getattr(exc, 'args', ())
+        if args and isinstance(args[0], int):
+            return args[0]
+        return None
+
+    @classmethod
+    def _is_autocad_com_busy_error(cls, exc):
+        hresult = cls._autocad_com_hresult(exc)
+        # RPC_E_CALL_REJECTED (-2147418111) and RPC_E_SERVERCALL_RETRYLATER (-2147417846)
+        if hresult in (-2147418111, -2147417846):
+            return True
+        text = str(exc or '').lower()
+        return (
+            'call was rejected by callee' in text
+            or 'application is busy' in text
+            or 'retry later' in text
+        )
+
+    @classmethod
+    def _is_autocad_com_unavailable_error(cls, exc):
+        hresult = cls._autocad_com_hresult(exc)
+        # MK_E_UNAVAILABLE (-2147221021) and CO_E_CLASSSTRING (-2147221005)
+        if hresult in (-2147221021, -2147221005):
+            return True
+        text = str(exc or '').lower()
+        return 'operation unavailable' in text or 'invalid class string' in text
+
+    @staticmethod
+    def _normalize_cad_file_keys(path):
+        raw = str(path or '').strip()
+        if not raw:
+            return set()
+        keys = set()
+        try:
+            norm = os.path.normcase(os.path.normpath(os.path.abspath(raw)))
+            if norm:
+                keys.add(norm)
+        except OSError:
+            pass
+        try:
+            real = os.path.normcase(os.path.normpath(os.path.realpath(raw)))
+            if real:
+                keys.add(real)
+        except OSError:
+            pass
+        return keys
+
+    @staticmethod
+    def _autocad_progids():
+        progids = ['AutoCAD.Application']
+        installed = []
+        if sys.platform == 'win32':
+            try:
+                import winreg
+                for release, _product, _folder, _name in _autocad_registry_entries():
+                    rel = str(release or '').strip()
+                    if rel.upper().startswith('R'):
+                        ver = rel[1:].strip()
+                        if ver:
+                            installed.append(f'AutoCAD.Application.{ver}')
+                            if ver.endswith('.0'):
+                                installed.append(f'AutoCAD.Application.{ver[:-2]}')
+            except Exception:
+                pass
+        fallback = [
+            'AutoCAD.Application.26',
+            'AutoCAD.Application.25.1',
+            'AutoCAD.Application.25',
+            'AutoCAD.Application.24.3',
+            'AutoCAD.Application.24.2',
+            'AutoCAD.Application.24.1',
+            'AutoCAD.Application.24',
+            'AutoCAD.Application.23.1',
+            'AutoCAD.Application.23',
+            'AutoCAD.Application.22',
+        ]
+        seen = set()
+        ordered = []
+        for pid in [*progids, *installed, *fallback]:
+            if pid not in seen:
+                seen.add(pid)
+                ordered.append(pid)
+        return ordered
 
     @staticmethod
     def _active_autocad():
         import win32com.client
-        return win32com.client.GetActiveObject('AutoCAD.Application')
-
-    def _open_in_running_autocad(self, files):
-        with _com_initialized():
+        first_exc = None
+        for progid in Api._autocad_progids():
             try:
-                app = self._active_autocad()
-            except Exception:
-                if not self._is_autocad_running():
-                    return None
-                return {'status': 'error', 'message': 'Cannot connect to the running AutoCAD session. Finish any prompts and try again.'}
-            try:
-                app.Visible = True
-                documents = app.Documents
-                existing = {os.path.normcase(os.path.normpath(doc.FullName)): doc
-                            for doc in documents if doc.FullName}
+                return win32com.client.GetActiveObject(progid)
             except Exception as exc:
-                return {'status': 'error', 'message': f'Cannot access the open AutoCAD drawings: {exc}'}
-            opened, failed = [], []
-            for path in files:
+                if first_exc is None:
+                    first_exc = exc
+                # If AutoCAD is registered under this ProgID and just busy, surface
+                # the busy error immediately so callers retry instead of masking it.
+                if Api._is_autocad_com_busy_error(exc):
+                    raise
+                if not Api._is_autocad_com_unavailable_error(exc):
+                    raise
+        if first_exc is not None:
+            raise first_exc
+        raise RuntimeError('AutoCAD COM automation object is unavailable.')
+
+    @staticmethod
+    def _wait_interruptible(seconds, cancel_event=None):
+        delay = max(float(seconds or 0), 0.0)
+        if delay <= 0:
+            return bool(cancel_event and cancel_event.is_set())
+        if cancel_event is not None:
+            return cancel_event.wait(delay)
+        time.sleep(delay)
+        return False
+
+    def _emit_open_sheets_status(self, tool_id, activity_id, message, progress=None):
+        if not activity_id:
+            return
+        payload = {'status': 'running'}
+        if progress is not None:
+            payload['progress'] = max(0, min(99, int(progress)))
+        self._notify_tool_status(
+            tool_id or 'toolOpenCadFiles',
+            message,
+            activity_id=activity_id,
+            **payload,
+        )
+
+    def _call_autocad_com(self, fn, timeout=None, cancel_event=None, on_busy=None):
+        """Invoke an AutoCAD COM call, retrying transient RPC busy rejections."""
+        limit = self._AUTOCAD_READY_TIMEOUT_SECONDS if timeout is None else float(timeout)
+        deadline = time.monotonic() + max(limit, 0.0)
+        notified_busy = False
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError('Cancelled by user.')
+            try:
+                return fn()
+            except Exception as exc:
+                if not self._is_autocad_com_busy_error(exc):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        'AutoCAD remained busy and did not respond in time. '
+                        'Finish any open commands or dialogs in AutoCAD and try again.'
+                    ) from exc
+                if on_busy and not notified_busy:
+                    notified_busy = True
+                    on_busy()
+                if self._wait_interruptible(min(self._AUTOCAD_COM_POLL_SECONDS, remaining), cancel_event):
+                    raise InterruptedError('Cancelled by user.')
+
+    @classmethod
+    def _is_autocad_quiescent(cls, app):
+        """Return True when AutoCAD reports an idle/quiescent state with no active command."""
+        try:
+            get_state = getattr(app, 'GetAcadState', None)
+            if callable(get_state):
+                state = get_state()
+                if state is not None and not bool(getattr(state, 'IsQuiescent', True)):
+                    return False
+        except Exception as exc:
+            if cls._is_autocad_com_busy_error(exc):
+                return False
+            # If GetAcadState is unavailable on a stub/older wrapper, continue to CMDACTIVE check.
+
+        try:
+            documents = getattr(app, 'Documents', None)
+            doc_count = getattr(documents, 'Count', None) if documents is not None else None
+            if isinstance(doc_count, int) and doc_count == 0:
+                return True
+            active_doc = getattr(app, 'ActiveDocument', None)
+            get_var = getattr(active_doc, 'GetVariable', None) if active_doc is not None else None
+            if callable(get_var):
+                cmdactive = get_var('CMDACTIVE')
+                if isinstance(cmdactive, int) and not isinstance(cmdactive, bool):
+                    return cmdactive == 0
+        except Exception as exc:
+            if cls._is_autocad_com_busy_error(exc):
+                return False
+            # ActiveDocument can raise when AutoCAD is on the Start tab with no active drawing.
+        return True
+
+    def _wait_for_autocad_quiescent(self, app, timeout=None, cancel_event=None, on_wait=None):
+        limit = self._AUTOCAD_READY_TIMEOUT_SECONDS if timeout is None else float(timeout)
+        deadline = time.monotonic() + max(limit, 0.0)
+        notified = False
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return 'cancelled'
+            if self._is_autocad_quiescent(app):
+                return 'ready'
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 'timeout'
+            if on_wait and not notified:
+                notified = True
+                on_wait()
+            if self._wait_interruptible(min(self._AUTOCAD_COM_POLL_SECONDS, remaining), cancel_event):
+                return 'cancelled'
+
+    def _snapshot_autocad_documents(self, app, timeout=None, cancel_event=None, on_busy=None):
+        """Return (by_key, basename_counts, has_real_count) for currently open AutoCAD drawings."""
+        def _read():
+            documents = app.Documents
+            doc_count = getattr(documents, 'Count', None)
+            has_real_count = isinstance(doc_count, int) and not isinstance(doc_count, bool)
+            by_key = {}
+            basename_counts = {}
+            for doc in documents:
+                raw_full = getattr(doc, 'FullName', '')
+                raw_name = getattr(doc, 'Name', '')
+                full_name = raw_full.strip() if isinstance(raw_full, str) else ''
+                doc_name = raw_name.strip() if isinstance(raw_name, str) else ''
+                if full_name:
+                    for key in self._normalize_cad_file_keys(full_name):
+                        by_key[key] = doc
+                base = os.path.basename(full_name or doc_name).lower()
+                if base:
+                    basename_counts[base] = basename_counts.get(base, 0) + 1
+            return by_key, basename_counts, has_real_count
+
+        return self._call_autocad_com(
+            _read,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            on_busy=on_busy,
+        )
+
+    def _wait_for_document_opened(
+        self,
+        app,
+        path,
+        opened_doc=None,
+        before_basenames=None,
+        from_launch=False,
+        settle_after=False,
+        timeout=None,
+        cancel_event=None,
+        on_wait=None,
+    ):
+        """Wait until `path` is confirmed open in AutoCAD and AutoCAD is quiescent."""
+        limit = self._AUTOCAD_OPEN_TIMEOUT_SECONDS if timeout is None else float(timeout)
+        deadline = time.monotonic() + max(limit, 0.0)
+        target_keys = self._normalize_cad_file_keys(path)
+        target_base = os.path.basename(path).lower()
+        before_base_count = (before_basenames or {}).get(target_base, 0)
+        notified = False
+        quiescent_missing_since = None
+
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return 'cancelled'
+
+            quiescent = self._is_autocad_quiescent(app)
+            if quiescent:
                 try:
-                    doc = existing.get(os.path.normcase(os.path.normpath(path)))
-                    if doc is None:
-                        documents.Open(path)
-                    else:
-                        doc.Activate()
+                    by_key, basename_counts, has_real_count = self._snapshot_autocad_documents(
+                        app,
+                        timeout=min(self._AUTOCAD_COM_POLL_SECONDS, max(deadline - time.monotonic(), 0.0)),
+                        cancel_event=cancel_event,
+                    )
+                except InterruptedError:
+                    return 'cancelled'
+                except TimeoutError:
+                    by_key = None
+                except Exception as exc:
+                    if not self._is_autocad_com_busy_error(exc):
+                        logging.debug('Error polling AutoCAD documents for %s: %s', path, exc)
+                    by_key = None
+
+                if by_key is not None:
+                    matched = any(key in by_key for key in target_keys)
+                    if not matched and opened_doc is not None:
+                        try:
+                            raw_doc_full = getattr(opened_doc, 'FullName', '')
+                            doc_full = raw_doc_full.strip() if isinstance(raw_doc_full, str) else ''
+                            if doc_full and any(k in by_key for k in self._normalize_cad_file_keys(doc_full)):
+                                matched = True
+                        except Exception:
+                            pass
+                    if not matched and target_base:
+                        if basename_counts.get(target_base, 0) > before_base_count:
+                            matched = True
+                        elif from_launch and basename_counts.get(target_base, 0) > 0:
+                            matched = True
+                    if not matched and not has_real_count and opened_doc is not None:
+                        matched = True
+
+                    if matched:
+                        if settle_after and has_real_count and self._AUTOCAD_COM_SETTLE_SECONDS > 0:
+                            if self._wait_interruptible(self._AUTOCAD_COM_SETTLE_SECONDS, cancel_event):
+                                return 'cancelled'
+                            settle_status = self._wait_for_autocad_quiescent(
+                                app,
+                                timeout=max(deadline - time.monotonic(), 0.0),
+                                cancel_event=cancel_event,
+                                on_wait=on_wait,
+                            )
+                            if settle_status != 'ready':
+                                return settle_status
+                        return 'opened'
+
+                    # If Documents.Open returned None (e.g., user clicked Cancel on a
+                    # read-only prompt), do not stall for the full timeout once AutoCAD
+                    # stays quiescent without the file appearing.
+                    if not from_launch and opened_doc is None and has_real_count:
+                        now = time.monotonic()
+                        if quiescent_missing_since is None:
+                            quiescent_missing_since = now
+                        elif now - quiescent_missing_since >= self._AUTOCAD_EMPTY_OPEN_GRACE_SECONDS:
+                            return 'not_opened'
+            else:
+                quiescent_missing_since = None
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 'timeout'
+            if on_wait and not notified:
+                notified = True
+                on_wait()
+            if self._wait_interruptible(min(self._AUTOCAD_COM_POLL_SECONDS, remaining), cancel_event):
+                return 'cancelled'
+
+    def _connect_running_autocad(
+        self,
+        timeout=None,
+        launched_process=None,
+        cancel_event=None,
+        on_wait=None,
+    ):
+        """Connect to a running AutoCAD COM instance, retrying while busy or starting up."""
+        limit = (
+            self._AUTOCAD_STARTUP_TIMEOUT_SECONDS
+            if launched_process is not None
+            else self._AUTOCAD_CONNECT_TIMEOUT_SECONDS
+        ) if timeout is None else float(timeout)
+        deadline = time.monotonic() + max(limit, 0.0)
+        notified = False
+
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return None, 'cancelled', None
+            if launched_process is not None and launched_process.poll() is not None:
+                return None, 'exited', None
+            try:
+                return self._active_autocad(), 'connected', None
+            except Exception as exc:
+                is_transient = (
+                    self._is_autocad_com_busy_error(exc)
+                    or self._is_autocad_com_unavailable_error(exc)
+                )
+                if launched_process is None:
+                    if not self._is_autocad_running():
+                        return None, 'not_running', exc
+                    if not is_transient:
+                        return None, 'error', exc
+                elif not is_transient:
+                    return None, 'error', exc
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None, 'timeout', exc
+                if on_wait and not notified:
+                    notified = True
+                    on_wait()
+                if self._wait_interruptible(min(self._AUTOCAD_COM_POLL_SECONDS, remaining), cancel_event):
+                    return None, 'cancelled', None
+
+    def _format_open_sheets_summary(self, opened, activated, failed, cancelled=False, total=None):
+        opened_count = len(opened)
+        activated_count = len(activated)
+        total_count = total if total is not None else opened_count + len(failed)
+        newly_opened_count = max(opened_count - activated_count, 0)
+
+        if cancelled:
+            if opened_count:
+                message = f'Cancelled after opening {opened_count} of {total_count} drawing(s) in AutoCAD.'
+            else:
+                message = 'Cancelled opening drawings in AutoCAD.'
+        elif newly_opened_count and activated_count:
+            message = (
+                f'Opened {newly_opened_count} drawing(s) and activated '
+                f'{activated_count} already-open drawing(s) in AutoCAD.'
+            )
+        elif activated_count and not newly_opened_count:
+            message = f'Activated {activated_count} already-open drawing(s) in AutoCAD.'
+        else:
+            message = f'Opened {opened_count} drawing(s) in AutoCAD.'
+
+        if failed:
+            names = ', '.join(os.path.basename(item['path']) for item in failed)
+            first_reason = next(
+                (str(item.get('message') or '').strip() for item in failed if item.get('stopReason')),
+                '',
+            )
+            if first_reason:
+                message += f' {first_reason}'
+            else:
+                message += f' Could not open: {names}'
+        return message
+
+    def _open_files_sequentially_in_autocad(
+        self,
+        app,
+        files,
+        activity_id=None,
+        tool_id='toolOpenCadFiles',
+        cancel_event=None,
+        already_opened=None,
+        total_count=None,
+        start_index=1,
+    ):
+        opened = list(already_opened or [])
+        activated = []
+        failed = []
+        total = total_count if total_count is not None else len(opened) + len(files)
+
+        try:
+            self._call_autocad_com(
+                lambda: setattr(app, 'Visible', True),
+                timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+                on_busy=lambda: self._emit_open_sheets_status(
+                    tool_id, activity_id, 'Waiting for AutoCAD to become ready…', progress=15
+                ),
+            )
+            documents = self._call_autocad_com(
+                lambda: app.Documents,
+                timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+            )
+        except InterruptedError:
+            return {
+                'status': 'cancelled',
+                'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                'opened': opened,
+                'activated': activated,
+                'failed': failed,
+                'cancelled': True,
+            }
+        except Exception as exc:
+            return {
+                'status': 'error',
+                'message': f'Cannot access the open AutoCAD drawings: {exc}',
+                'opened': opened,
+                'activated': activated,
+                'failed': [{'path': p, 'message': str(exc)} for p in files],
+            }
+
+        for offset, path in enumerate(files):
+            index = start_index + offset
+            has_more = (offset + 1) < len(files)
+            name = os.path.basename(path)
+            step_progress = int(15 + (80 * (index - 1) / max(total, 1)))
+
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                    'opened': opened,
+                    'activated': activated,
+                    'failed': failed,
+                    'cancelled': True,
+                }
+
+            ready_status = self._wait_for_autocad_quiescent(
+                app,
+                timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+                on_wait=lambda n=name, i=index, p=step_progress: self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    f'Waiting for AutoCAD to finish its current task before opening {n} ({i}/{total})…',
+                    progress=p,
+                ),
+            )
+            if ready_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                    'opened': opened,
+                    'activated': activated,
+                    'failed': failed,
+                    'cancelled': True,
+                }
+            if ready_status == 'timeout':
+                reason = (
+                    f'AutoCAD stayed busy before opening {name}. '
+                    'Finish any active command or dialog in AutoCAD and try again.'
+                )
+                for remaining_path in files[offset:]:
+                    failed.append({'path': remaining_path, 'message': reason, 'stopReason': True})
+                break
+
+            try:
+                existing_map, before_basenames, _has_real_count = self._snapshot_autocad_documents(
+                    app,
+                    timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                    cancel_event=cancel_event,
+                )
+            except InterruptedError:
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                    'opened': opened,
+                    'activated': activated,
+                    'failed': failed,
+                    'cancelled': True,
+                }
+            except Exception as exc:
+                failed.append({'path': path, 'message': str(exc)})
+                continue
+
+            doc = None
+            for key in self._normalize_cad_file_keys(path):
+                if key in existing_map:
+                    doc = existing_map[key]
+                    break
+
+            if doc is not None:
+                self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    f'Activating {name} (already open, {index}/{total})…',
+                    progress=step_progress,
+                )
+                try:
+                    self._call_autocad_com(
+                        lambda d=doc: d.Activate(),
+                        timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                        cancel_event=cancel_event,
+                    )
+                    if has_more:
+                        activate_status = self._wait_for_autocad_quiescent(
+                            app,
+                            timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                            cancel_event=cancel_event,
+                        )
+                        if activate_status == 'cancelled':
+                            opened.append(path)
+                            activated.append(path)
+                            return {
+                                'status': 'cancelled',
+                                'message': self._format_open_sheets_summary(
+                                    opened, activated, failed, cancelled=True, total=total
+                                ),
+                                'opened': opened,
+                                'activated': activated,
+                                'failed': failed,
+                                'cancelled': True,
+                            }
                     opened.append(path)
+                    activated.append(path)
+                except InterruptedError:
+                    return {
+                        'status': 'cancelled',
+                        'message': self._format_open_sheets_summary(
+                            opened, activated, failed, cancelled=True, total=total
+                        ),
+                        'opened': opened,
+                        'activated': activated,
+                        'failed': failed,
+                        'cancelled': True,
+                    }
                 except Exception as exc:
                     failed.append({'path': path, 'message': str(exc)})
-            message = f'Opened or activated {len(opened)} drawing(s) in AutoCAD.'
-            if failed:
-                message += ' Could not open: ' + ', '.join(os.path.basename(f['path']) for f in failed)
-            return {'status': 'error' if failed else 'success', 'message': message,
-                    'opened': opened, 'failed': failed}
+                continue
 
-    def open_project_cad_files(self, launch_context=None, selected=None):
+            self._emit_open_sheets_status(
+                tool_id,
+                activity_id,
+                f'Opening {name} ({index}/{total})…',
+                progress=step_progress,
+            )
+            try:
+                opened_doc = self._call_autocad_com(
+                    lambda p=path: documents.Open(p),
+                    timeout=self._AUTOCAD_READY_TIMEOUT_SECONDS,
+                    cancel_event=cancel_event,
+                    on_busy=lambda n=name, i=index, p=step_progress: self._emit_open_sheets_status(
+                        tool_id,
+                        activity_id,
+                        f'Waiting for AutoCAD to accept {n} ({i}/{total})…',
+                        progress=p,
+                    ),
+                )
+            except InterruptedError:
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                    'opened': opened,
+                    'activated': activated,
+                    'failed': failed,
+                    'cancelled': True,
+                }
+            except TimeoutError as exc:
+                reason = str(exc)
+                for remaining_path in files[offset:]:
+                    failed.append({'path': remaining_path, 'message': reason, 'stopReason': True})
+                break
+            except Exception as exc:
+                failed.append({'path': path, 'message': str(exc)})
+                continue
+
+            wait_progress = int(15 + (80 * (index - 0.5) / max(total, 1)))
+            wait_status = self._wait_for_document_opened(
+                app,
+                path,
+                opened_doc=opened_doc,
+                before_basenames=before_basenames,
+                from_launch=False,
+                settle_after=has_more,
+                timeout=self._AUTOCAD_OPEN_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+                on_wait=lambda n=name, i=index, p=wait_progress: self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    f'Waiting for {n} to finish opening ({i}/{total})…',
+                    progress=p,
+                ),
+            )
+            if wait_status == 'opened':
+                opened.append(path)
+                continue
+            if wait_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(opened, activated, failed, cancelled=True, total=total),
+                    'opened': opened,
+                    'activated': activated,
+                    'failed': failed,
+                    'cancelled': True,
+                }
+            if wait_status == 'not_opened':
+                failed.append({
+                    'path': path,
+                    'message': f'{name} did not open in AutoCAD (it may have been cancelled at a prompt).',
+                })
+                continue
+
+            reason = (
+                f'Timed out waiting for {name} to finish opening in AutoCAD. '
+                'Check AutoCAD for any open dialogs or prompts.'
+            )
+            for remaining_path in files[offset:]:
+                failed.append({'path': remaining_path, 'message': reason, 'stopReason': True})
+            break
+
+        message = self._format_open_sheets_summary(opened, activated, failed, total=total)
+        return {
+            'status': 'error' if failed else 'success',
+            'message': message,
+            'opened': opened,
+            'activated': activated,
+            'failed': failed,
+        }
+
+    def _open_in_running_autocad(
+        self,
+        files,
+        activity_id=None,
+        tool_id='toolOpenCadFiles',
+        cancel_event=None,
+    ):
+        with _com_initialized():
+            app, conn_status, _exc = self._connect_running_autocad(
+                timeout=self._AUTOCAD_CONNECT_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+                on_wait=lambda: self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    'Waiting for running AutoCAD session to become ready…',
+                    progress=10,
+                ),
+            )
+            if conn_status == 'not_running':
+                return None
+            if conn_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'message': 'Cancelled opening drawings in AutoCAD.',
+                    'opened': [],
+                    'activated': [],
+                    'failed': [],
+                    'cancelled': True,
+                }
+            if conn_status != 'connected' or app is None:
+                return {
+                    'status': 'error',
+                    'message': 'Cannot connect to the running AutoCAD session. Finish any prompts and try again.',
+                }
+            return self._open_files_sequentially_in_autocad(
+                app,
+                files,
+                activity_id=activity_id,
+                tool_id=tool_id,
+                cancel_event=cancel_event,
+            )
+
+    def _launch_autocad_and_open_sequentially(
+        self,
+        acad,
+        files,
+        activity_id=None,
+        tool_id='toolOpenCadFiles',
+        cancel_event=None,
+    ):
+        first_file = files[0]
+        first_name = os.path.basename(first_file)
+        total = len(files)
+        self._emit_open_sheets_status(
+            tool_id,
+            activity_id,
+            (
+                f'Starting AutoCAD with {first_name}…'
+                if total == 1
+                else f'Starting AutoCAD with {first_name} (1/{total})…'
+            ),
+            progress=15,
+        )
+        try:
+            proc = subprocess.Popen([acad, first_file])
+        except OSError as exc:
+            return {'status': 'error', 'message': f'Could not start AutoCAD: {exc}'}
+
+        if total == 1:
+            return {
+                'status': 'success',
+                'message': f'Sent 1 drawing(s) to AutoCAD.',
+                'opened': [first_file],
+                'activated': [],
+                'failed': [],
+            }
+
+        if sys.platform != 'win32':
+            return {
+                'status': 'success',
+                'message': f'Started AutoCAD with {first_name}.',
+                'opened': [first_file],
+                'activated': [],
+                'failed': [],
+            }
+
+        with _com_initialized():
+            app, conn_status, _exc = self._connect_running_autocad(
+                timeout=self._AUTOCAD_STARTUP_TIMEOUT_SECONDS,
+                launched_process=proc,
+                cancel_event=cancel_event,
+                on_wait=lambda: self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    f'Waiting for AutoCAD to finish starting with {first_name} (1/{total})…',
+                    progress=20,
+                ),
+            )
+            if conn_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(
+                        [first_file], [], [], cancelled=True, total=total
+                    ),
+                    'opened': [first_file],
+                    'activated': [],
+                    'failed': [],
+                    'cancelled': True,
+                }
+            if conn_status != 'connected' or app is None:
+                reason = (
+                    'AutoCAD closed before the remaining drawings could be opened.'
+                    if conn_status == 'exited'
+                    else f'Started AutoCAD with {first_name}, but timed out waiting for AutoCAD to become ready for the remaining drawings.'
+                )
+                return {
+                    'status': 'error',
+                    'message': reason,
+                    'opened': [] if conn_status == 'exited' else [first_file],
+                    'activated': [],
+                    'failed': [
+                        {'path': p, 'message': reason, 'stopReason': True}
+                        for p in (files if conn_status == 'exited' else files[1:])
+                    ],
+                }
+
+            wait_status = self._wait_for_document_opened(
+                app,
+                first_file,
+                opened_doc=None,
+                before_basenames={},
+                from_launch=True,
+                settle_after=True,
+                timeout=self._AUTOCAD_OPEN_TIMEOUT_SECONDS,
+                cancel_event=cancel_event,
+                on_wait=lambda: self._emit_open_sheets_status(
+                    tool_id,
+                    activity_id,
+                    f'Waiting for {first_name} to finish opening (1/{total})…',
+                    progress=25,
+                ),
+            )
+            if wait_status == 'cancelled':
+                return {
+                    'status': 'cancelled',
+                    'message': self._format_open_sheets_summary(
+                        [first_file], [], [], cancelled=True, total=total
+                    ),
+                    'opened': [first_file],
+                    'activated': [],
+                    'failed': [],
+                    'cancelled': True,
+                }
+            if wait_status != 'opened':
+                reason = (
+                    f'Timed out waiting for {first_name} to finish opening in AutoCAD. '
+                    'Check AutoCAD for any open dialogs or prompts.'
+                )
+                return {
+                    'status': 'error',
+                    'message': reason,
+                    'opened': [first_file],
+                    'activated': [],
+                    'failed': [
+                        {'path': p, 'message': reason, 'stopReason': True}
+                        for p in files[1:]
+                    ],
+                }
+
+            return self._open_files_sequentially_in_autocad(
+                app,
+                files[1:],
+                activity_id=activity_id,
+                tool_id=tool_id,
+                cancel_event=cancel_event,
+                already_opened=[first_file],
+                total_count=total,
+                start_index=2,
+            )
+
+    @staticmethod
+    def _has_dwg_lock_file(path):
+        stem = os.path.splitext(path)[0]
+        return os.path.exists(stem + '.dwl') or os.path.exists(stem + '.dwl2')
+
+    def open_project_cad_files(self, launch_context=None, selected=None, activity_id=None, tool_id=None):
         listing = self.list_project_cad_files(launch_context)
         if listing['status'] != 'success':
             return listing
@@ -14530,36 +15694,183 @@ Return ONLY the JSON object.
         if any(not isinstance(path, str) or path not in allowed for path in selected):
             return {'status': 'error', 'message': 'The project drawings changed. Launch Open Sheets and select again.'}
         files = list(dict.fromkeys(selected))
-        if sys.platform == 'win32':
-            result = self._open_in_running_autocad(files)
-            if result is not None:
-                return result
-        acad = self._resolve_autocad_desktop_executable(self.get_user_settings().get('autocadPath'))
-        if acad:
-            try:
-                subprocess.Popen([acad, *files])
-                return {'status': 'success', 'message': f'Sent {len(files)} drawing(s) to AutoCAD.',
-                        'opened': files, 'failed': []}
-            except OSError as exc:
-                return {'status': 'error', 'message': f'Could not start AutoCAD: {exc}'}
-        # Use the system DWG launcher when no desktop installation is configured.
-        opened, failed = [], []
-        for path in files:
-            try:
-                if sys.platform == 'win32':
-                    os.startfile(path)
+        resolved_tool_id = str(tool_id or 'toolOpenCadFiles').strip() or 'toolOpenCadFiles'
+
+        with self._clean_activity_cancel_event(activity_id) as cancel_event:
+            if sys.platform == 'win32':
+                result = self._open_in_running_autocad(
+                    files,
+                    activity_id=activity_id,
+                    tool_id=resolved_tool_id,
+                    cancel_event=cancel_event,
+                )
+                if result is not None:
+                    return result
+
+            acad = self._resolve_autocad_desktop_executable(self.get_user_settings().get('autocadPath'))
+            if acad:
+                return self._launch_autocad_and_open_sequentially(
+                    acad,
+                    files,
+                    activity_id=activity_id,
+                    tool_id=resolved_tool_id,
+                    cancel_event=cancel_event,
+                )
+
+            # Use the system DWG launcher when no desktop installation is configured,
+            # opening sheets one by one and handing off to AutoCAD COM if it starts up.
+            opened, failed = [], []
+            total = len(files)
+            for idx, path in enumerate(files):
+                if cancel_event.is_set():
+                    return {
+                        'status': 'cancelled',
+                        'message': self._format_open_sheets_summary(
+                            opened, [], failed, cancelled=True, total=total
+                        ),
+                        'opened': opened,
+                        'failed': failed,
+                        'cancelled': True,
+                    }
+                name = os.path.basename(path)
+                self._emit_open_sheets_status(
+                    resolved_tool_id,
+                    activity_id,
+                    f'Opening {name} ({idx + 1}/{total})…',
+                    progress=int(15 + (80 * idx / max(total, 1))),
+                )
+                had_lock_before = self._has_dwg_lock_file(path)
+                try:
+                    if sys.platform == 'win32':
+                        os.startfile(path)
+                    else:
+                        subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', path],
+                                       check=True)
+                    opened.append(path)
+                except Exception as exc:
+                    logging.warning('Could not open CAD file %s: %s', path, exc)
+                    failed.append({'path': path, 'message': str(exc)})
+                    continue
+
+                remaining = files[idx + 1:]
+                if not remaining or sys.platform != 'win32':
+                    continue
+
+                # Wait for this drawing to open before launching the next one; if the OS
+                # handler launched AutoCAD, hand off remaining sheets to AutoCAD COM.
+                handoff_deadline = time.monotonic() + max(self._AUTOCAD_STARTFILE_HANDOFF_SECONDS, 0.0)
+                handed_off = False
+                while time.monotonic() < handoff_deadline:
+                    if cancel_event.is_set():
+                        return {
+                            'status': 'cancelled',
+                            'message': self._format_open_sheets_summary(
+                                opened, [], failed, cancelled=True, total=total
+                            ),
+                            'opened': opened,
+                            'failed': failed,
+                            'cancelled': True,
+                        }
+                    if self._is_autocad_running():
+                        with _com_initialized():
+                            app, conn_status, _exc = self._connect_running_autocad(
+                                timeout=self._AUTOCAD_STARTUP_TIMEOUT_SECONDS,
+                                cancel_event=cancel_event,
+                                on_wait=lambda n=name, i=idx + 1: self._emit_open_sheets_status(
+                                    resolved_tool_id,
+                                    activity_id,
+                                    f'Waiting for AutoCAD to finish opening {n} ({i}/{total})…',
+                                    progress=int(15 + (80 * (i - 0.5) / max(total, 1))),
+                                ),
+                            )
+                            if conn_status == 'cancelled':
+                                return {
+                                    'status': 'cancelled',
+                                    'message': self._format_open_sheets_summary(
+                                        opened, [], failed, cancelled=True, total=total
+                                    ),
+                                    'opened': opened,
+                                    'failed': failed,
+                                    'cancelled': True,
+                                }
+                            if conn_status == 'connected' and app is not None:
+                                wait_status = self._wait_for_document_opened(
+                                    app,
+                                    path,
+                                    opened_doc=None,
+                                    before_basenames={},
+                                    from_launch=True,
+                                    settle_after=True,
+                                    timeout=self._AUTOCAD_OPEN_TIMEOUT_SECONDS,
+                                    cancel_event=cancel_event,
+                                    on_wait=lambda n=name, i=idx + 1: self._emit_open_sheets_status(
+                                        resolved_tool_id,
+                                        activity_id,
+                                        f'Waiting for {n} to finish opening ({i}/{total})…',
+                                        progress=int(15 + (80 * (i - 0.5) / max(total, 1))),
+                                    ),
+                                )
+                                if wait_status == 'cancelled':
+                                    return {
+                                        'status': 'cancelled',
+                                        'message': self._format_open_sheets_summary(
+                                            opened, [], failed, cancelled=True, total=total
+                                        ),
+                                        'opened': opened,
+                                        'failed': failed,
+                                        'cancelled': True,
+                                    }
+                                if wait_status == 'opened':
+                                    com_result = self._open_files_sequentially_in_autocad(
+                                        app,
+                                        remaining,
+                                        activity_id=activity_id,
+                                        tool_id=resolved_tool_id,
+                                        cancel_event=cancel_event,
+                                        already_opened=opened,
+                                        total_count=total,
+                                        start_index=idx + 2,
+                                    )
+                                    if failed:
+                                        com_result['failed'] = failed + list(com_result.get('failed') or [])
+                                        com_result['status'] = 'error'
+                                        com_result['message'] = self._format_open_sheets_summary(
+                                            com_result.get('opened') or [],
+                                            com_result.get('activated') or [],
+                                            com_result['failed'],
+                                            cancelled=bool(com_result.get('cancelled')),
+                                            total=total,
+                                        )
+                                    return com_result
+                                reason = (
+                                    f'Timed out waiting for {name} to finish opening in AutoCAD. '
+                                    'Check AutoCAD for any open dialogs or prompts.'
+                                )
+                                for rem in remaining:
+                                    failed.append({'path': rem, 'message': reason, 'stopReason': True})
+                                handed_off = True
+                                break
+                    if not had_lock_before and self._has_dwg_lock_file(path):
+                        break
+                    self._wait_interruptible(
+                        min(self._AUTOCAD_COM_POLL_SECONDS, max(handoff_deadline - time.monotonic(), 0.0)),
+                        cancel_event,
+                    )
+                if handed_off:
+                    break
+
+            message = f'Opened {len(opened)} CAD file(s).'
+            if failed:
+                first_reason = next(
+                    (str(item.get('message') or '').strip() for item in failed if item.get('stopReason')),
+                    '',
+                )
+                if first_reason:
+                    message += f' {first_reason}'
                 else:
-                    subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', path],
-                                   check=True)
-                opened.append(path)
-            except Exception as exc:
-                logging.warning('Could not open CAD file %s: %s', path, exc)
-                failed.append({'path': path, 'message': str(exc)})
-        message = f'Opened {len(opened)} CAD file(s).'
-        if failed:
-            message += ' Could not open: ' + ', '.join(os.path.basename(item['path']) for item in failed)
-        return {'status': 'error' if failed else 'success', 'message': message,
-                'opened': opened, 'failed': failed}
+                    message += ' Could not open: ' + ', '.join(os.path.basename(item['path']) for item in failed)
+            return {'status': 'error' if failed else 'success', 'message': message,
+                    'opened': opened, 'failed': failed}
 
     def open_path(self, path):
         """Opens a path in the file explorer."""
@@ -16024,8 +17335,164 @@ Return ONLY the JSON object.
 
     def _get_copy_project_default_folder_names(self, settings):
         return self._normalize_copy_project_folder_names(
-            ['Arch', *self._get_copy_project_disciplines(settings), 'Xrefs', 'Documents', 'RFI']
+            [*self._get_copy_project_disciplines(settings), 'Xrefs']
         )
+
+    def _get_sync_archive_folder_names(self):
+        return {'archive', '0 archive'}
+
+    def _is_sync_archive_folder_name(self, folder_name):
+        return str(folder_name or '').strip().lower() in self._get_sync_archive_folder_names()
+
+    def _normalize_sync_scope_relative_path(self, raw_path):
+        text = str(raw_path or '').strip()
+        if not text:
+            return ''
+        parts = []
+        for part in re.split(r'[\\/]+', text):
+            clean = str(part or '').strip()
+            if not clean or clean == '.':
+                continue
+            if clean == '..':
+                return ''
+            parts.append(clean)
+        return os.sep.join(parts)
+
+    def _get_default_sync_scope(self, settings=None):
+        resolved_settings = settings
+        if resolved_settings is None:
+            try:
+                resolved_settings = self.get_user_settings()
+            except Exception:
+                resolved_settings = {}
+        return {
+            'includedPaths': self._get_copy_project_default_folder_names(resolved_settings),
+            'excludedPaths': [],
+            'excludeArchiveFolders': True,
+        }
+
+    def _normalize_sync_scope(self, sync_scope, settings=None):
+        if sync_scope is None or not isinstance(sync_scope, dict):
+            return None
+
+        raw_included = sync_scope.get('includedPaths')
+        if raw_included is None:
+            raw_included = self._get_default_sync_scope(settings).get('includedPaths', [])
+        raw_excluded = sync_scope.get('excludedPaths') or []
+        exclude_archive = (
+            True
+            if 'excludeArchiveFolders' not in sync_scope
+            else bool(sync_scope.get('excludeArchiveFolders'))
+        )
+
+        included_paths = []
+        included_keys = set()
+        for raw_item in (raw_included if isinstance(raw_included, (list, tuple, set)) else [raw_included]):
+            normalized = self._normalize_sync_scope_relative_path(raw_item)
+            if not normalized:
+                continue
+            key = normalized.lower()
+            if key in included_keys:
+                continue
+            included_keys.add(key)
+            included_paths.append(normalized)
+
+        excluded_paths = []
+        excluded_keys = set()
+        for raw_item in (raw_excluded if isinstance(raw_excluded, (list, tuple, set)) else [raw_excluded]):
+            normalized = self._normalize_sync_scope_relative_path(raw_item)
+            if not normalized:
+                continue
+            key = normalized.lower()
+            if key in excluded_keys or key in included_keys:
+                continue
+            excluded_keys.add(key)
+            excluded_paths.append(normalized)
+
+        return {
+            'includedPaths': included_paths,
+            'excludedPaths': excluded_paths,
+            'excludeArchiveFolders': exclude_archive,
+            '_includedKeys': included_keys,
+            '_excludedKeys': excluded_keys,
+            '_archiveKeys': self._get_sync_archive_folder_names(),
+        }
+
+    def _sync_scope_match_decision(self, relative_path, normalized_scope):
+        """Evaluate folder-based include/exclude rules with most-specific prefix winning."""
+        if not normalized_scope:
+            return True
+        normalized = self._normalize_sync_scope_relative_path(relative_path)
+        if not normalized:
+            return False
+        parts = [part.lower() for part in normalized.split(os.sep) if part]
+        if not parts:
+            return False
+
+        included_keys = normalized_scope.get('_includedKeys') or set()
+        excluded_keys = normalized_scope.get('_excludedKeys') or set()
+        exclude_archive = bool(normalized_scope.get('excludeArchiveFolders', True))
+        archive_keys = normalized_scope.get('_archiveKeys') or self._get_sync_archive_folder_names()
+
+        decision = False
+        for depth in range(1, len(parts) + 1):
+            prefix = os.sep.join(parts[:depth])
+            if prefix in included_keys:
+                decision = True
+            elif prefix in excluded_keys:
+                decision = False
+            elif exclude_archive and parts[depth - 1] in archive_keys:
+                decision = False
+        return decision
+
+    def _sync_scope_allows_file(self, relative_file_path, normalized_scope):
+        if not normalized_scope:
+            return True
+        normalized = self._normalize_sync_scope_relative_path(relative_file_path)
+        if not normalized:
+            return False
+        parent_dir = os.path.dirname(normalized)
+        if not parent_dir:
+            return False
+        return self._sync_scope_match_decision(parent_dir, normalized_scope)
+
+    def _sync_scope_should_descend(self, relative_dir_path, normalized_scope):
+        if not normalized_scope:
+            return True
+        normalized = self._normalize_sync_scope_relative_path(relative_dir_path)
+        if not normalized:
+            return True
+        if self._sync_scope_match_decision(normalized, normalized_scope):
+            return True
+        dir_prefix = normalized.lower() + os.sep
+        for inc_key in normalized_scope.get('_includedKeys') or ():
+            if inc_key.startswith(dir_prefix):
+                return True
+        return False
+
+    def _sync_scope_dir_state(self, relative_dir_path, normalized_scope):
+        """Return 'included', 'excluded', or 'partial' for a directory relative path."""
+        if not normalized_scope:
+            return 'included'
+        normalized = self._normalize_sync_scope_relative_path(relative_dir_path)
+        if not normalized:
+            return 'excluded'
+        dir_key = normalized.lower()
+        dir_prefix = dir_key + os.sep
+        self_included = self._sync_scope_match_decision(normalized, normalized_scope)
+        included_keys = normalized_scope.get('_includedKeys') or set()
+        excluded_keys = normalized_scope.get('_excludedKeys') or set()
+
+        if self_included:
+            for exc_key in excluded_keys:
+                if exc_key.startswith(dir_prefix):
+                    return 'partial'
+            return 'included'
+
+        for inc_key in included_keys:
+            if inc_key.startswith(dir_prefix):
+                return 'partial'
+        return 'excluded'
 
     def _normalize_copy_project_folder_requests(self, selected_folder_requests):
         if isinstance(selected_folder_requests, dict):
@@ -16396,6 +17863,8 @@ Return ONLY the JSON object.
         excluded_file_extensions=None,
         excluded_file_names=None,
         excluded_file_name_prefixes=None,
+        sync_scope=None,
+        cancel_event=None,
     ):
         normalized_root_path = os.path.normpath(str(root_path or '').strip())
         results = []
@@ -16430,11 +17899,25 @@ Return ONLY the JSON object.
 
         pending_paths = [('', normalized_root_path)]
         while pending_paths:
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    'files': results,
+                    'directories': directory_relative_paths,
+                    'scanErrors': scan_errors,
+                    'cancelled': True,
+                }
             relative_root, current_path = pending_paths.pop()
             current_copy_path = self._to_windows_extended_path(current_path)
             try:
                 with os.scandir(current_copy_path) as entries:
                     for entry in entries:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return {
+                                'files': results,
+                                'directories': directory_relative_paths,
+                                'scanErrors': scan_errors,
+                                'cancelled': True,
+                            }
                         entry_name = str(entry.name or '').strip()
                         if not entry_name:
                             continue
@@ -16468,7 +17951,10 @@ Return ONLY the JSON object.
 
                         try:
                             if entry.is_dir(follow_symlinks=False):
-                                if (
+                                if sync_scope is not None:
+                                    if not self._sync_scope_should_descend(relative_path, sync_scope):
+                                        continue
+                                elif (
                                     not relative_root
                                     and entry_name.lower() in excluded_root_name_keys
                                 ):
@@ -16479,6 +17965,10 @@ Return ONLY the JSON object.
                                 )
                                 continue
                             if entry.is_file(follow_symlinks=False):
+                                if sync_scope is not None and not self._sync_scope_allows_file(
+                                    relative_path, sync_scope
+                                ):
+                                    continue
                                 file_ext = os.path.splitext(entry_name)[1].lower()
                                 if file_ext in excluded_ext_keys:
                                     continue
@@ -17096,7 +18586,13 @@ Return ONLY the JSON object.
         return {'files': files, 'scanErrors': errors}
 
     def _compare_local_project_manager_files(
-        self, local_project_path, server_project_path, selected_relative_paths=None
+        self,
+        local_project_path,
+        server_project_path,
+        selected_relative_paths=None,
+        sync_scope=None,
+        cancel_event=None,
+        progress_callback=None,
     ):
         normalized_local_project_path = os.path.normpath(str(local_project_path or '').strip())
         normalized_server_project_path = os.path.normpath(str(server_project_path or '').strip())
@@ -17106,11 +18602,15 @@ Return ONLY the JSON object.
                 'message': 'Local and server project paths are required.',
             }
 
+        if cancel_event is not None and cancel_event.is_set():
+            return {'status': 'cancelled', 'message': 'Sync check cancelled.'}
+
         try:
             settings = self.get_user_settings()
         except Exception:
             settings = {}
         managed_root_names = self._get_local_project_manager_managed_root_names(settings)
+        normalized_scope = self._normalize_sync_scope(sync_scope, settings=settings)
         excluded_root_names = self._get_local_project_manager_excluded_root_names()
         scan_exclusions = {
             'excluded_root_names': excluded_root_names,
@@ -17124,15 +18624,35 @@ Return ONLY the JSON object.
             else self._scan_local_project_manager_selected_files
         )
         scan_args = () if full_scan else (selected_relative_paths,)
+        scan_kwargs = dict(scan_exclusions)
+        if full_scan:
+            if normalized_scope is not None:
+                scan_kwargs['sync_scope'] = normalized_scope
+            if cancel_event is not None:
+                scan_kwargs['cancel_event'] = cancel_event
+
+        if callable(progress_callback):
+            progress_callback('Scanning local and server folders...', 25)
+
         with ThreadPoolExecutor(max_workers=2) as scan_pool:
             local_future = scan_pool.submit(
-                scan_files, normalized_local_project_path, *scan_args, **scan_exclusions
+                scan_files, normalized_local_project_path, *scan_args, **scan_kwargs
             )
             server_future = scan_pool.submit(
-                scan_files, normalized_server_project_path, *scan_args, **scan_exclusions
+                scan_files, normalized_server_project_path, *scan_args, **scan_kwargs
             )
             local_scan = local_future.result()
             server_scan = server_future.result()
+
+        if (
+            (cancel_event is not None and cancel_event.is_set())
+            or local_scan.get('cancelled')
+            or server_scan.get('cancelled')
+        ):
+            return {'status': 'cancelled', 'message': 'Sync check cancelled.'}
+
+        if callable(progress_callback):
+            progress_callback('Comparing files and timestamps...', 72)
 
         local_files_by_relative_path = {
             str(entry.get('relativePath') or '').strip().lower(): entry
@@ -17263,6 +18783,8 @@ Return ONLY the JSON object.
             set(local_files_by_relative_path.keys()) | set(server_files_by_relative_path.keys())
         )
         for relative_path_key in all_relative_path_keys:
+            if cancel_event is not None and cancel_event.is_set():
+                return {'status': 'cancelled', 'message': 'Sync check cancelled.'}
             if relative_path_key in unreadable_selected_paths:
                 continue
             local_file = local_files_by_relative_path.get(relative_path_key)
@@ -17287,7 +18809,7 @@ Return ONLY the JSON object.
                     baseline,
                     comparison_tolerance_seconds,
                 )
-                if decision != 'equal' and scope_type != 'managed':
+                if decision != 'equal' and scope_type != 'managed' and normalized_scope is None:
                     # Outside the discipline and Xrefs folders (Arch, Photos, RFI,
                     # Documents, ...) files are only ever added. Two differing copies are
                     # left as they are on both sides, never replaced or flagged as a conflict.
@@ -17488,6 +19010,7 @@ Return ONLY the JSON object.
                     local_to_server_candidates.append(deletion_entry)
                 uncopied_root = (
                     full_scan
+                    and normalized_scope is None
                     and not baseline
                     and bool(root_folder)
                     and root_folder.lower() not in local_present_roots
@@ -17538,7 +19061,14 @@ Return ONLY the JSON object.
             stale_baseline_paths = [
                 str(entry.get('relativePath') or key)
                 for key, entry in baseline_files.items()
-                if key not in present_keys and isinstance(entry, dict)
+                if key not in present_keys
+                and isinstance(entry, dict)
+                and (
+                    normalized_scope is None
+                    or self._sync_scope_allows_file(
+                        str(entry.get('relativePath') or key), normalized_scope
+                    )
+                )
             ]
         if full_scan and (baseline_upserts or stale_baseline_paths):
             _update_sync_baseline_files(
@@ -17547,6 +19077,24 @@ Return ONLY the JSON object.
                 upsert_entries=baseline_upserts,
                 remove_relative_paths=stale_baseline_paths,
             )
+
+        missing_local_directories = []
+        if full_scan and normalized_scope is not None:
+            seen_missing_dirs = set()
+            for dir_rel in server_scan.get('directories', []) or []:
+                clean_dir = self._normalize_sync_scope_relative_path(dir_rel)
+                if not clean_dir:
+                    continue
+                dir_key = clean_dir.lower()
+                if dir_key in seen_missing_dirs or dir_key in local_directory_keys:
+                    continue
+                if dir_key in local_files_by_relative_path:
+                    continue
+                if not self._sync_scope_match_decision(clean_dir, normalized_scope):
+                    continue
+                seen_missing_dirs.add(dir_key)
+                missing_local_directories.append(clean_dir)
+            missing_local_directories.sort(key=lambda item: item.lower())
 
         return {
             'status': 'success',
@@ -17558,6 +19106,7 @@ Return ONLY the JSON object.
             'equalFiles': equal_files,
             'conflictCandidates': conflict_candidates,
             'conflictCandidateCount': len(conflict_candidates),
+            'missingLocalDirectories': missing_local_directories,
         }
 
     def _create_local_project_manager_backup(
@@ -17745,6 +19294,7 @@ Return ONLY the JSON object.
         server_project_path=None,
         launch_context=None,
         direction='to_server',
+        sync_scope=None,
     ):
         pair_resolution = self._resolve_local_project_manager_pair(
             local_project_path,
@@ -17754,9 +19304,15 @@ Return ONLY the JSON object.
         if pair_resolution.get('status') != 'success':
             return pair_resolution
 
+        resolved_scope = (
+            sync_scope
+            if sync_scope is not None
+            else (launch_context.get('syncScope') if isinstance(launch_context, dict) else None)
+        )
         comparison_result = self._compare_local_project_manager_files(
             pair_resolution.get('localProjectPath') or '',
             pair_resolution.get('serverProjectPath') or '',
+            sync_scope=resolved_scope,
         )
         if comparison_result.get('status') != 'success':
             return comparison_result
@@ -17870,10 +19426,15 @@ Return ONLY the JSON object.
 
         normalized_local_project_path = pair_resolution.get('localProjectPath') or ''
         normalized_server_project_path = pair_resolution.get('serverProjectPath') or ''
+        resolved_scope = (
+            launch_context.get('syncScope') if isinstance(launch_context, dict) else None
+        )
+        activity_key = str((launch_context or {}).get('activityId') or '').strip() if isinstance(launch_context, dict) else ''
         comparison_result = self._compare_local_project_manager_files(
             normalized_local_project_path,
             normalized_server_project_path,
             selected_relative_paths=normalized_relative_paths,
+            sync_scope=resolved_scope,
         )
         if comparison_result.get('status') != 'success':
             return comparison_result
@@ -18021,7 +19582,18 @@ Return ONLY the JSON object.
         report_progress = self._make_work_locally_progress_reporter(
             launch_context, 'Copying to local' if direction_key == 'to_local' else 'Copying to server'
         )
-        for index, candidate_entry in enumerate(pending_candidates, start=1):
+        cancelled = False
+        cancel_ctx = (
+            self._clean_activity_cancel_event(activity_key)
+            if activity_key and hasattr(self, '_clean_activity_cancel_event')
+            else None
+        )
+        cancel_event = cancel_ctx.__enter__() if cancel_ctx is not None else None
+        try:
+          for index, candidate_entry in enumerate(pending_candidates, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             relative_path = candidate_entry['relativePath']
             report_progress(index, len(pending_candidates), relative_path)
 
@@ -18080,7 +19652,10 @@ Return ONLY the JSON object.
                 continue
 
             if (
-                (candidate_entry['changeType'] == 'missing' or candidate_entry['scopeType'] != 'managed')
+                (
+                    candidate_entry['changeType'] == 'missing'
+                    or (candidate_entry['scopeType'] != 'managed' and resolved_scope is None)
+                )
                 and os.path.lexists(self._to_windows_extended_path(destination_path))
             ):
                 # A file that appeared after an addition was reviewed is left in place.
@@ -18135,6 +19710,9 @@ Return ONLY the JSON object.
                 )
             except OSError as exc:
                 logging.warning(f"Could not record the sync baseline for {relative_path}: {exc}")
+        finally:
+            if cancel_ctx is not None:
+                cancel_ctx.__exit__(None, None, None)
 
         if synced_baselines or deleted_files:
             _update_sync_baseline_files(
@@ -18143,6 +19721,24 @@ Return ONLY the JSON object.
                 upsert_entries=synced_baselines,
                 remove_relative_paths=[entry['relativePath'] for entry in deleted_files],
             )
+
+        if cancelled:
+            return {
+                'status': 'cancelled',
+                'message': f'Sync cancelled after {len(copied_files)} file(s).',
+                'localProjectPath': normalized_local_project_path,
+                'serverProjectPath': normalized_server_project_path,
+                'copiedFiles': copied_files,
+                'copiedFileCount': len(copied_files),
+                'deletedFiles': deleted_files,
+                'deletedFileCount': len(deleted_files),
+                'skippedFiles': skipped_files,
+                'skippedFileCount': len(skipped_files),
+                'failedFiles': failed_files,
+                'failedFileCount': len(failed_files),
+                'blockedEntries': blocked_entries,
+                'blockedEntryCount': len(blocked_entries),
+            }
 
         return {
             'status': 'success',
@@ -18470,6 +20066,7 @@ Return ONLY the JSON object.
     def _copy_folder_contents(
         self, source_folder, destination_folder, cancel_check=None,
         skip_existing=False, progress_callback=None, exclude_junk=False,
+        sync_scope=None, relative_root_prefix='',
     ):
         """Recursively copy a folder with per-file failure tracking.
 
@@ -18480,13 +20077,15 @@ Return ONLY the JSON object.
         destination_display_root = os.path.normpath(destination_folder)
         source_copy_root = self._to_windows_extended_path(source_display_root)
         destination_copy_root = self._to_windows_extended_path(destination_display_root)
+        normalized_prefix = self._normalize_sync_scope_relative_path(relative_root_prefix)
 
         copied_file_count = 0
         skipped_existing_count = 0
         failed_files = []
         copied_file_pairs = []
 
-        os.makedirs(destination_copy_root, exist_ok=True)
+        if sync_scope is None or self._sync_scope_match_decision(normalized_prefix, sync_scope):
+            os.makedirs(destination_copy_root, exist_ok=True)
 
         for current_root, child_dirs, child_files in os.walk(source_copy_root):
             if callable(cancel_check) and cancel_check():
@@ -18496,22 +20095,40 @@ Return ONLY the JSON object.
                     'copiedFilePairs': copied_file_pairs,
                     'cancelled': True,
                 }
-            if exclude_junk:
-                kept_dirs = []
-                for child_dir in child_dirs:
-                    dir_path = os.path.join(current_root, child_dir)
-                    try:
-                        dir_stat = os.lstat(dir_path)
-                        if os.path.islink(dir_path) or self._is_copy_project_reparse_point(dir_stat):
-                            continue
-                    except OSError:
-                        pass
-                    kept_dirs.append(child_dir)
-                child_dirs[:] = kept_dirs
-
             relative_root = os.path.relpath(current_root, source_copy_root)
             if relative_root in ('.', os.curdir):
                 relative_root = ''
+            project_relative_root = (
+                os.path.join(normalized_prefix, relative_root)
+                if normalized_prefix and relative_root
+                else (normalized_prefix or relative_root)
+            )
+            if exclude_junk or sync_scope is not None:
+                kept_dirs = []
+                for child_dir in child_dirs:
+                    if sync_scope is not None:
+                        child_project_rel = (
+                            os.path.join(project_relative_root, child_dir)
+                            if project_relative_root
+                            else child_dir
+                        )
+                        if not self._sync_scope_should_descend(child_project_rel, sync_scope):
+                            continue
+                    if exclude_junk:
+                        dir_path = os.path.join(current_root, child_dir)
+                        try:
+                            dir_stat = os.lstat(dir_path)
+                            if os.path.islink(dir_path) or self._is_copy_project_reparse_point(dir_stat):
+                                continue
+                        except OSError:
+                            pass
+                    kept_dirs.append(child_dir)
+                child_dirs[:] = kept_dirs
+
+            dir_allowed = (
+                sync_scope is None
+                or self._sync_scope_match_decision(project_relative_root, sync_scope)
+            )
 
             destination_root = destination_copy_root if not relative_root else os.path.join(
                 destination_copy_root, relative_root
@@ -18523,15 +20140,16 @@ Return ONLY the JSON object.
                 destination_display_root, relative_root
             )
 
-            try:
-                os.makedirs(destination_root, exist_ok=True)
-            except Exception as e:
-                failed_files.append({
-                    'source': source_display,
-                    'destination': destination_display,
-                    'error': str(e),
-                })
-                continue
+            if dir_allowed:
+                try:
+                    os.makedirs(destination_root, exist_ok=True)
+                except Exception as e:
+                    failed_files.append({
+                        'source': source_display,
+                        'destination': destination_display,
+                        'error': str(e),
+                    })
+                    continue
 
             for child_dir in child_dirs:
                 if callable(cancel_check) and cancel_check():
@@ -18541,6 +20159,14 @@ Return ONLY the JSON object.
                         'copiedFilePairs': copied_file_pairs,
                         'cancelled': True,
                     }
+                if sync_scope is not None:
+                    child_project_rel = (
+                        os.path.join(project_relative_root, child_dir)
+                        if project_relative_root
+                        else child_dir
+                    )
+                    if not self._sync_scope_match_decision(child_project_rel, sync_scope):
+                        continue
                 source_dir = os.path.join(source_display, child_dir)
                 destination_dir = os.path.join(destination_display, child_dir)
                 try:
@@ -18551,6 +20177,9 @@ Return ONLY the JSON object.
                         'destination': destination_dir,
                         'error': str(e),
                     })
+
+            if not dir_allowed:
+                continue
 
             for child_file in child_files:
                 if callable(cancel_check) and cancel_check():
@@ -18863,6 +20492,7 @@ Return ONLY the JSON object.
                 return {'status': 'error', 'message': 'Project root path does not exist.'}
 
             archive_root_path = os.path.normpath(os.path.join(normalized_project_root, 'Archive'))
+            archive_root_existed = os.path.isdir(self._to_windows_extended_path(archive_root_path))
             archive_path = self._reserve_unique_archive_folder(archive_root_path)
             required_folders = self._get_backup_drawings_folder_names(settings)
 
@@ -18872,6 +20502,17 @@ Return ONLY the JSON object.
             failed_files = []
             normalized_activity_id = str(activity_id or '').strip()
 
+            def _cleanup_aborted_archive():
+                shutil.rmtree(
+                    self._to_windows_extended_path(archive_path),
+                    ignore_errors=True,
+                )
+                if not archive_root_existed:
+                    try:
+                        os.rmdir(self._to_windows_extended_path(archive_root_path))
+                    except OSError:
+                        pass
+
             def _cancel_requested():
                 return bool(
                     normalized_activity_id
@@ -18880,41 +20521,45 @@ Return ONLY the JSON object.
 
             for folder_name in required_folders:
                 if _cancel_requested():
-                    shutil.rmtree(
-                        self._to_windows_extended_path(archive_path),
-                        ignore_errors=True,
-                    )
+                    _cleanup_aborted_archive()
                     return {
                         'status': 'cancelled',
                         'message': 'Drawing backup cancelled by user.',
                         'activityId': normalized_activity_id,
                     }
-                source_folder = os.path.join(normalized_project_root, folder_name)
-                destination_folder = os.path.join(archive_path, folder_name)
+                resolved_folder_name = folder_name
+                source_folder = os.path.join(normalized_project_root, resolved_folder_name)
+                if (
+                    resolved_folder_name.lower() == 'xrefs'
+                    and not os.path.isdir(self._to_windows_extended_path(source_folder))
+                ):
+                    singular_xref = os.path.join(normalized_project_root, 'Xref')
+                    if os.path.isdir(self._to_windows_extended_path(singular_xref)):
+                        resolved_folder_name = 'Xref'
+                        source_folder = singular_xref
+                destination_folder = os.path.join(archive_path, resolved_folder_name)
                 if os.path.isdir(self._to_windows_extended_path(source_folder)):
                     copy_result = self._copy_folder_contents(
                         source_folder,
                         destination_folder,
                         cancel_check=_cancel_requested,
+                        exclude_junk=True,
                     )
                     if copy_result.get('cancelled'):
-                        shutil.rmtree(
-                            self._to_windows_extended_path(archive_path),
-                            ignore_errors=True,
-                        )
+                        _cleanup_aborted_archive()
                         return {
                             'status': 'cancelled',
                             'message': 'Drawing backup cancelled by user.',
                             'activityId': normalized_activity_id,
                         }
-                    copied_folders.append(folder_name)
+                    copied_folders.append(resolved_folder_name)
                     copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                     failed_files.extend(copy_result.get('failedFiles', []))
                 else:
                     missing_source_folders.append(folder_name)
 
             if not copied_folders:
-                shutil.rmtree(self._to_windows_extended_path(archive_path), ignore_errors=True)
+                _cleanup_aborted_archive()
                 return {
                     'status': 'error',
                     'code': 'nothing_to_backup',
@@ -19130,6 +20775,8 @@ Return ONLY the JSON object.
                         'sizeBytes': size_info.get('sizeBytes'),
                         'sizeLabel': size_info.get('sizeLabel') or 'Size unavailable',
                         'sizeStatus': size_info.get('sizeStatus') or 'unavailable',
+                        'hasChildFolders': self._get_copy_project_has_child_folders(child_folder_path),
+                        'isArchiveFolder': self._is_sync_archive_folder_name(child_folder_name),
                     })
 
             child_folder_options.sort(key=lambda item: str(item.get('name') or '').lower())
@@ -19152,6 +20799,84 @@ Return ONLY the JSON object.
             }
         except Exception as e:
             logging.error(f"Error previewing child folders for local project copy: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def preview_sync_folder_children(
+        self,
+        server_project_path=None,
+        relative_folder_path='',
+        launch_context=None,
+        sync_scope=None,
+    ):
+        """Return immediate child directories of any relative project folder for the sync tree."""
+        try:
+            settings = self.get_user_settings()
+            source_resolution = self._resolve_copy_project_source_path(
+                server_project_path, launch_context, settings
+            )
+            if source_resolution.get('status') != 'success':
+                return source_resolution
+
+            normalized_server_path = source_resolution.get('path') or ''
+            if not os.path.isdir(self._to_windows_extended_path(normalized_server_path)):
+                return {'status': 'error', 'message': 'Server project path does not exist.'}
+
+            normalized_rel = self._normalize_sync_scope_relative_path(relative_folder_path)
+            target_dir = (
+                os.path.normpath(os.path.join(normalized_server_path, normalized_rel))
+                if normalized_rel
+                else normalized_server_path
+            )
+            if not os.path.isdir(self._to_windows_extended_path(target_dir)):
+                return {
+                    'status': 'error',
+                    'code': 'folder_not_found',
+                    'message': f'Folder was not found: {normalized_rel or normalized_server_path}',
+                }
+
+            active_scope = self._normalize_sync_scope(
+                sync_scope if sync_scope is not None else self._get_default_sync_scope(settings),
+                settings=settings,
+            )
+            excluded_root_keys = self._get_local_project_manager_excluded_root_names()
+            children = []
+            with os.scandir(self._to_windows_extended_path(target_dir)) as entries:
+                for entry in entries:
+                    if not self._is_copy_project_entry_directory(entry):
+                        continue
+                    child_name = str(entry.name or '').strip()
+                    if not child_name:
+                        continue
+                    if not normalized_rel and child_name.lower() in excluded_root_keys:
+                        continue
+                    child_rel = os.path.join(normalized_rel, child_name) if normalized_rel else child_name
+                    child_path = os.path.normpath(os.path.join(target_dir, child_name))
+                    state = self._sync_scope_dir_state(child_rel, active_scope)
+                    children.append({
+                        'name': child_name,
+                        'relativePath': child_rel,
+                        'path': child_path,
+                        'hasChildFolders': self._get_copy_project_has_child_folders(child_path),
+                        'isArchiveFolder': self._is_sync_archive_folder_name(child_name),
+                        'syncState': state,
+                    })
+
+            children.sort(
+                key=lambda item: (
+                    item.get('syncState') == 'excluded' and not normalized_rel,
+                    bool(item.get('isArchiveFolder')),
+                    str(item.get('name') or '').lower(),
+                )
+            )
+            return {
+                'status': 'success',
+                'serverProjectPath': normalized_server_path,
+                'relativeFolderPath': normalized_rel,
+                'children': children,
+                'defaultSyncScope': self._get_default_sync_scope(settings),
+            }
+        except Exception as e:
+            logging.error(f"Error previewing sync folder children: {e}")
             return {'status': 'error', 'message': str(e)}
 
     def _build_copy_project_folder_requests(self, settings, selected_folder_names=None, selected_folder_requests=None):
@@ -19663,6 +21388,7 @@ Return ONLY the JSON object.
         selected_folder_names=None,
         selected_folder_requests=None,
         replace_existing_local=False,
+        sync_scope=None,
     ):
         """Copy key project folders from server to local Documents\\Local Projects."""
         try:
@@ -19724,11 +21450,42 @@ Return ONLY the JSON object.
                     }
 
             disciplines = self._get_copy_project_disciplines(settings)
-            folder_requests = self._build_copy_project_folder_requests(
-                settings,
-                selected_folder_names=selected_folder_names,
-                selected_folder_requests=selected_folder_requests,
+            has_explicit_folder_selection = (
+                selected_folder_names is not None or selected_folder_requests is not None
             )
+            raw_scope = (
+                sync_scope
+                if sync_scope is not None
+                else (
+                    None
+                    if has_explicit_folder_selection
+                    else (launch_context.get('syncScope') if isinstance(launch_context, dict) else None)
+                )
+            )
+            normalized_scope = self._normalize_sync_scope(raw_scope, settings=settings)
+            if normalized_scope is not None and not has_explicit_folder_selection:
+                root_names = []
+                seen_roots = set()
+                for inc_path in normalized_scope.get('includedPaths') or []:
+                    first_part = str(inc_path).split(os.sep)[0].strip()
+                    if first_part and first_part.lower() not in seen_roots:
+                        seen_roots.add(first_part.lower())
+                        root_names.append(first_part)
+                folder_requests = [
+                    {
+                        'name': folder_name,
+                        'mode': 'all',
+                        'selectedChildNames': [],
+                        'includeParentRootFiles': False,
+                    }
+                    for folder_name in root_names
+                ]
+            else:
+                folder_requests = self._build_copy_project_folder_requests(
+                    settings,
+                    selected_folder_names=selected_folder_names,
+                    selected_folder_requests=selected_folder_requests,
+                )
 
             if not folder_requests:
                 return {
@@ -19798,6 +21555,10 @@ Return ONLY the JSON object.
             required_folders = [request.get('name') for request in folder_requests]
             os.makedirs(local_project_copy_path, exist_ok=True)
             for folder_name in required_folders:
+                if normalized_scope is not None and not self._sync_scope_match_decision(
+                    folder_name, normalized_scope
+                ):
+                    continue
                 folder_path = os.path.join(local_project_path, folder_name)
                 os.makedirs(self._to_windows_extended_path(folder_path), exist_ok=True)
 
@@ -19808,16 +21569,33 @@ Return ONLY the JSON object.
             failed_files = []
             copied_file_pairs = []
             report_progress = self._make_work_locally_progress_reporter(
-                launch_context, 'Copying locally'
+                launch_context, 'Downloading locally'
             )
             completed_files = 0
+            activity_key = (
+                str((launch_context or {}).get('activityId') or '').strip()
+                if isinstance(launch_context, dict)
+                else ''
+            )
+            cancelled = False
 
             def on_copied_file(file_name):
                 nonlocal completed_files
                 completed_files += 1
                 report_progress(completed_files, None, file_name)
 
-            for folder_request in folder_requests:
+            cancel_ctx = (
+                self._clean_activity_cancel_event(activity_key)
+                if activity_key and hasattr(self, '_clean_activity_cancel_event')
+                else None
+            )
+            cancel_event = cancel_ctx.__enter__() if cancel_ctx is not None else None
+            cancel_check = (lambda: cancel_event.is_set()) if cancel_event is not None else None
+            try:
+              for folder_request in folder_requests:
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    break
                 folder_name = folder_request.get('name') or ''
                 if not folder_name:
                     continue
@@ -19828,7 +21606,10 @@ Return ONLY the JSON object.
                 # a file already; those are left as they are.
                 skip_existing = folder_name.lower() not in managed_folder_keys
                 if os.path.isdir(self._to_windows_extended_path(source_folder)):
-                    if str(folder_request.get('mode') or '').strip().lower() == 'subset':
+                    if (
+                        normalized_scope is None
+                        and str(folder_request.get('mode') or '').strip().lower() == 'subset'
+                    ):
                         copy_result = self._copy_folder_selected_children(
                             source_folder,
                             destination_folder,
@@ -19849,17 +21630,26 @@ Return ONLY the JSON object.
                         copy_result = self._copy_folder_contents(
                             source_folder,
                             destination_folder,
+                            cancel_check=cancel_check,
                             skip_existing=skip_existing,
                             progress_callback=on_copied_file,
                             exclude_junk=True,
+                            sync_scope=normalized_scope,
+                            relative_root_prefix=folder_name,
                         )
                         copied_folders.append(folder_name)
                         copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                         skipped_existing_file_count += int(copy_result.get('skippedExistingCount', 0) or 0)
                         failed_files.extend(copy_result.get('failedFiles', []))
                         copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
+                        if copy_result.get('cancelled'):
+                            cancelled = True
+                            break
                 else:
                     missing_server_folders.append(folder_name)
+            finally:
+                if cancel_ctx is not None:
+                    cancel_ctx.__exit__(None, None, None)
 
             # Record baselines directly from the files just copied instead of re-walking
             # the entire server project tree over the network.
@@ -19882,6 +21672,19 @@ Return ONLY the JSON object.
                         )
                 except Exception as e:
                     logging.warning(f"Could not record sync baselines after copying locally: {e}")
+
+            if cancelled:
+                return {
+                    'status': 'cancelled',
+                    'message': f'Local download cancelled after {copied_file_count} file(s).',
+                    'serverProjectPath': normalized_server_path,
+                    'resolvedServerProjectPath': normalized_server_path,
+                    'localProjectPath': local_project_path,
+                    'projectName': project_name,
+                    'copiedFileCount': copied_file_count,
+                    'failedFileCount': len(failed_files),
+                    'failedFiles': failed_files,
+                }
 
             failed_file_count = len(failed_files)
             copy_warnings = []
@@ -19917,7 +21720,13 @@ Return ONLY the JSON object.
             logging.error(f"Error copying project locally: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    def compare_project_timestamps(self, local_project_path, server_project_path):
+    def compare_project_timestamps(
+        self,
+        local_project_path,
+        server_project_path,
+        sync_scope=None,
+        activity_id=None,
+    ):
         """Compare file timestamps between local and server project folders."""
         try:
             normalized_local = os.path.normpath(str(local_project_path or '').strip())
@@ -19936,10 +21745,32 @@ Return ONLY the JSON object.
             if not os.path.isdir(server_ext):
                 return {'status': 'error', 'message': 'Server project path does not exist.'}
 
-            comparison_result = self._compare_local_project_manager_files(
-                normalized_local,
-                normalized_server,
-            )
+            activity_key = str(activity_id or '').strip()
+
+            def report_progress(message, progress):
+                if activity_key and hasattr(self, '_notify_tool_status'):
+                    self._notify_tool_status(
+                        'toolProjectSyncCheck',
+                        message,
+                        activity_id=activity_key,
+                        progress=progress,
+                    )
+
+            def run_compare(cancel_event=None):
+                return self._compare_local_project_manager_files(
+                    normalized_local,
+                    normalized_server,
+                    sync_scope=sync_scope,
+                    cancel_event=cancel_event,
+                    progress_callback=report_progress if activity_key else None,
+                )
+
+            if activity_key and hasattr(self, '_clean_activity_cancel_event'):
+                with self._clean_activity_cancel_event(activity_key) as cancel_event:
+                    comparison_result = run_compare(cancel_event=cancel_event)
+            else:
+                comparison_result = run_compare(cancel_event=None)
+
             if comparison_result.get('status') != 'success':
                 return comparison_result
 
@@ -19988,11 +21819,76 @@ Return ONLY the JSON object.
                 'managedRootNames': list(
                     comparison_result.get('managedRootNames', []) or []
                 ),
+                'missingLocalDirectories': list(
+                    comparison_result.get('missingLocalDirectories', []) or []
+                ),
                 'localProjectPath': normalized_local,
                 'serverProjectPath': normalized_server,
             }
         except Exception as e:
             logging.error(f"Error comparing project timestamps: {e}")
+            return {'status': 'error', 'message': str(e)}
+
+    def ensure_sync_scope_local_directories(
+        self,
+        local_project_path,
+        server_project_path,
+        relative_directories=None,
+        sync_scope=None,
+    ):
+        """Create missing in-scope directories locally when they exist on the server."""
+        try:
+            normalized_local = os.path.normpath(str(local_project_path or '').strip())
+            normalized_server = os.path.normpath(str(server_project_path or '').strip())
+            if not normalized_local or not normalized_server:
+                return {'status': 'error', 'message': 'Local and server project paths are required.'}
+            if not os.path.isdir(self._to_windows_extended_path(normalized_local)):
+                return {'status': 'error', 'message': 'Local project path does not exist.'}
+            if not os.path.isdir(self._to_windows_extended_path(normalized_server)):
+                return {'status': 'error', 'message': 'Server project path does not exist.'}
+
+            try:
+                settings = self.get_user_settings()
+            except Exception:
+                settings = {}
+            normalized_scope = self._normalize_sync_scope(sync_scope, settings=settings)
+
+            created_directories = []
+            seen = set()
+            for raw_dir in relative_directories or []:
+                clean_rel = self._normalize_sync_scope_relative_path(raw_dir)
+                if not clean_rel:
+                    continue
+                key = clean_rel.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                if normalized_scope is not None and not self._sync_scope_match_decision(
+                    clean_rel, normalized_scope
+                ):
+                    continue
+                server_dir = os.path.normpath(os.path.join(normalized_server, clean_rel))
+                if not self._is_copy_project_path_directory(server_dir):
+                    continue
+                local_dir = os.path.normpath(os.path.join(normalized_local, clean_rel))
+                local_ext = self._to_windows_extended_path(local_dir)
+                if os.path.lexists(local_ext):
+                    continue
+                if self._get_local_project_manager_path_collision(normalized_local, clean_rel):
+                    continue
+                try:
+                    os.makedirs(local_ext, exist_ok=True)
+                    created_directories.append(clean_rel)
+                except OSError as exc:
+                    logging.warning("Could not create synced folder %s: %s", local_dir, exc)
+
+            return {
+                'status': 'success',
+                'createdDirectories': created_directories,
+                'createdDirectoryCount': len(created_directories),
+            }
+        except Exception as e:
+            logging.error(f"Error creating synced local directories: {e}")
             return {'status': 'error', 'message': str(e)}
 
     def _create_local_project_backup(self, source_path, backup_type='server'):
@@ -23453,6 +25349,42 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         saved = self._get_publish_print_order(folder)
         return self._merge_publish_print_order(saved, paths) if saved else paths
 
+    @staticmethod
+    def _is_dwg_open_in_autocad(dwg_path):
+        """Returns True if AutoCAD holds an exclusive lock on the drawing's .dwl/.dwl2 file."""
+        path_str = str(dwg_path or '').strip()
+        if not path_str:
+            return False
+        stem, _ext = os.path.splitext(path_str)
+        for lock_ext in ('.dwl', '.dwl2'):
+            lock_path = stem + lock_ext
+            if not os.path.isfile(lock_path):
+                continue
+            try:
+                if sys.platform == 'win32':
+                    import msvcrt
+                    with open(lock_path, 'r+b') as fh:
+                        try:
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        except OSError:
+                            return True
+                else:
+                    with open(lock_path, 'r+b'):
+                        pass
+            except (PermissionError, OSError):
+                return True
+        return False
+
+    def _get_publish_paper_size(self, folder_path):
+        if not str(folder_path or '').strip():
+            return ''
+        entry = self._load_publish_print_orders().get(
+            self._publish_print_order_key(folder_path))
+        if not isinstance(entry, dict):
+            return ''
+        return str(entry.get('paperSize') or '').strip()
+
     def get_publish_print_list(self, launch_context=None, folder_path=None):
         """The discipline folder's DWGs in the saved print order, for Publish's sheet list.
 
@@ -23475,6 +25407,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 return {
                     'status': 'success', 'folderPath': '', 'discipline': discipline,
                     'files': [],
+                    'rememberedPaperSize': '',
                     'message': message or 'No discipline folder was found.',
                 }
             ordered = self._merge_publish_print_order(
@@ -23483,12 +25416,20 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 'status': 'success',
                 'folderPath': folder,
                 'discipline': discipline,
-                'files': [{'name': os.path.basename(path), 'path': path} for path in ordered],
+                'rememberedPaperSize': self._get_publish_paper_size(folder),
+                'files': [
+                    {
+                        'name': os.path.basename(path),
+                        'path': path,
+                        'openInAutocad': self._is_dwg_open_in_autocad(path),
+                    }
+                    for path in ordered
+                ],
                 'message': '',
             }
         except Exception as e:
             logging.error("get_publish_print_list failed: %s", e)
-            return {'status': 'error', 'message': str(e), 'folderPath': '', 'files': []}
+            return {'status': 'error', 'message': str(e), 'folderPath': '', 'files': [], 'rememberedPaperSize': ''}
 
     def save_publish_print_order(self, folder_path, names):
         """Saves the sheet order Publish prints a discipline folder in."""
@@ -23506,16 +25447,232 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     order.append(present[key])
             with _get_data_file_lock(PUBLISH_PRINT_ORDER_FILE):
                 folders = dict(self._load_publish_print_orders())
-                folders[self._publish_print_order_key(folder)] = {
+                folder_key = self._publish_print_order_key(folder)
+                existing = folders.get(folder_key) if isinstance(folders.get(folder_key), dict) else {}
+                entry = {
+                    **existing,
                     'path': folder,
                     'order': order,
                     'updatedAt': datetime.datetime.now().isoformat(timespec='seconds'),
                 }
+                folders[folder_key] = entry
                 _write_data_file_safely(
                     PUBLISH_PRINT_ORDER_FILE, {'version': 1, 'folders': folders})
             return {'status': 'success', 'order': order}
         except Exception as e:
             logging.error("save_publish_print_order failed: %s", e)
+            return {'status': 'error', 'message': str(e)}
+
+    def save_publish_paper_size(self, folder_path, paper_size):
+        """Remembers the last manually chosen Publish paper size for a discipline folder."""
+        try:
+            folder = os.path.normpath(str(folder_path or '').strip())
+            if not str(folder_path or '').strip() or not os.path.isdir(folder):
+                return {'status': 'error', 'message': 'The discipline folder was not found.'}
+            cleaned_size = str(paper_size or '').strip()
+            with _get_data_file_lock(PUBLISH_PRINT_ORDER_FILE):
+                folders = dict(self._load_publish_print_orders())
+                folder_key = self._publish_print_order_key(folder)
+                existing = folders.get(folder_key) if isinstance(folders.get(folder_key), dict) else {}
+                entry = {
+                    **existing,
+                    'path': folder,
+                    'paperSize': cleaned_size,
+                    'updatedAt': datetime.datetime.now().isoformat(timespec='seconds'),
+                }
+                folders[folder_key] = entry
+                _write_data_file_safely(
+                    PUBLISH_PRINT_ORDER_FILE, {'version': 1, 'folders': folders})
+            return {'status': 'success', 'paperSize': cleaned_size}
+        except Exception as e:
+            logging.error("save_publish_paper_size failed: %s", e)
+            return {'status': 'error', 'message': str(e)}
+
+    def get_environment_readiness(self):
+        """Returns a structured setup health check for new and daily users."""
+        try:
+            settings = self.get_user_settings()
+            items = []
+
+            # 1. AutoCAD Core Console
+            acad_path = str(settings.get('autocadPath') or '').strip()
+            discovered = discover_autocad_installs()
+            if acad_path and os.path.isfile(acad_path):
+                acad_year = 0
+                m = _AUTOCAD_YEAR_RE.search(acad_path)
+                if m:
+                    acad_year = int(m.group(1))
+                items.append({
+                    'id': 'autocad',
+                    'label': 'AutoCAD Core Console',
+                    'status': 'ok',
+                    'detail': f'AutoCAD {acad_year} configured.' if acad_year else acad_path,
+                    'action': '',
+                })
+            else:
+                detail = (
+                    f'{len(discovered)} AutoCAD install(s) found — select one below.'
+                    if discovered
+                    else 'No AutoCAD 2020+ installation selected.'
+                )
+                items.append({
+                    'id': 'autocad',
+                    'label': 'AutoCAD Core Console',
+                    'status': 'missing',
+                    'detail': detail,
+                    'action': 'focus-autocad',
+                    'actionLabel': 'Select AutoCAD',
+                })
+
+            # 2. Plot style table (510-monochrome.ctb)
+            plot_check = find_plot_style_table(acad_path) if (acad_path and os.path.isfile(acad_path)) else {'status': 'unknown'}
+            if plot_check.get('status') == 'found':
+                items.append({
+                    'id': 'plotStyle',
+                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                    'status': 'ok',
+                    'detail': f"Installed in {os.path.dirname(plot_check.get('path') or '')}",
+                    'action': '',
+                })
+            elif plot_check.get('status') == 'missing':
+                searched = plot_check.get('searched') or []
+                target_dir = searched[0] if searched else ''
+                items.append({
+                    'id': 'plotStyle',
+                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                    'status': 'missing',
+                    'detail': (
+                        f'Missing for AutoCAD {plot_check.get("year")}. Import a copy from a coworker or network drive.'
+                    ),
+                    'targetDir': target_dir,
+                    'action': 'import-ctb' if target_dir else '',
+                    'actionLabel': 'Import .ctb…',
+                })
+            else:
+                items.append({
+                    'id': 'plotStyle',
+                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                    'status': 'info',
+                    'detail': 'Select an AutoCAD install to verify plot style availability.',
+                    'action': '',
+                })
+
+            # 3. ACIES AutoCAD Plugins
+            try:
+                plugin_dir = os.path.join(
+                    os.environ.get('APPDATA') or '',
+                    'Autodesk',
+                    'ApplicationPlugins',
+                    COMBINED_PLUGIN_BUNDLE,
+                )
+                plugins_ok = bool(os.environ.get('APPDATA')) and os.path.isdir(plugin_dir)
+            except Exception:
+                plugins_ok = False
+            items.append({
+                'id': 'plugins',
+                'label': 'ACIES AutoCAD Plugins',
+                'status': 'ok' if plugins_ok else 'warn',
+                'detail': 'Installed in AutoCAD ApplicationPlugins.' if plugins_ok else 'Not installed yet (install from the Tools tab).',
+                'action': '' if plugins_ok else 'open-tools-plugins',
+                'actionLabel': '' if plugins_ok else 'Go to Plugins',
+            })
+
+            # 4. CAD Template Folder (Start Project)
+            import project_setup
+            setup_prefs = settings.get('projectSetup') if isinstance(settings.get('projectSetup'), dict) else {}
+            tpl_folder = str(setup_prefs.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
+            tpl_ok = bool(tpl_folder) and os.path.isdir(tpl_folder)
+            items.append({
+                'id': 'cadTemplate',
+                'label': 'CAD Template Folder',
+                'status': 'ok' if tpl_ok else 'warn',
+                'detail': tpl_folder if tpl_ok else f'Not found at {tpl_folder}',
+                'action': '' if tpl_ok else 'pick-cad-template',
+                'actionLabel': '' if tpl_ok else 'Choose folder…',
+            })
+
+            # 5. Gemini API Key
+            has_key = bool(str(self._resolve_panel_schedule_api_key() or '').strip())
+            items.append({
+                'id': 'geminiApiKey',
+                'label': 'Gemini API Key (AI Tools)',
+                'status': 'ok' if has_key else 'warn',
+                'detail': 'Configured for Panel Schedule AI, RFI/Submittal, and Start Project.' if has_key else 'Not set — add a key in Account / Integrations for AI tools.',
+                'action': '' if has_key else 'focus-api-key',
+                'actionLabel': '' if has_key else 'Add API key',
+            })
+
+            # 6. ACIES PDF Editor (optional, for Submittal / RFI Reviews)
+            pdf_editor_path = ''
+            try:
+                import submittal_reviews
+                pdf_editor_path = str(submittal_reviews.find_pdf_editor() or '')
+            except Exception:
+                pdf_editor_path = ''
+            items.append({
+                'id': 'pdfEditor',
+                'label': 'ACIES PDF Editor (Reviews)',
+                'status': 'ok' if pdf_editor_path else 'info',
+                'detail': 'Available for Submittal and RFI markup reviews.' if pdf_editor_path else 'Not found on this PC (only needed for Submittal / RFI PDF markups).',
+                'action': '',
+            })
+
+            ready_count = sum(1 for item in items if item['status'] == 'ok')
+            missing_core = [item for item in items if item['status'] in ('missing', 'warn')]
+            return {
+                'status': 'success',
+                'items': items,
+                'readyCount': ready_count,
+                'totalCount': len(items),
+                'issueCount': len(missing_core),
+            }
+        except Exception as e:
+            logging.error("get_environment_readiness failed: %s", e)
+            return {'status': 'error', 'message': str(e), 'items': []}
+
+    def import_plot_style_table(self, source_path=''):
+        """Copies a user-chosen 510-monochrome.ctb into AutoCAD's Plot Styles folder."""
+        try:
+            settings = self.get_user_settings()
+            acad_path = str(settings.get('autocadPath') or '').strip()
+            if not acad_path or not os.path.isfile(acad_path):
+                return {'status': 'error', 'message': 'Select an AutoCAD installation first.'}
+            check = find_plot_style_table(acad_path)
+            if check.get('status') == 'found':
+                target_dir = os.path.dirname(check.get('path') or '')
+            elif check.get('status') == 'missing' and check.get('searched'):
+                target_dir = check['searched'][0]
+            else:
+                return {'status': 'error', 'message': 'Could not locate AutoCAD\'s Plot Styles folder on this PC.'}
+
+            chosen = str(source_path or '').strip()
+            if not chosen:
+                pick = self.select_files({
+                    'allow_multiple': False,
+                    'file_types': ['AutoCAD Plot Style Table (*.ctb)', 'All Files (*.*)'],
+                })
+                if not pick or pick.get('status') == 'cancelled':
+                    return {'status': 'cancelled'}
+                if pick.get('status') != 'success' or not pick.get('paths'):
+                    return {'status': 'error', 'message': pick.get('message') or 'No .ctb file selected.'}
+                chosen = str(pick['paths'][0] or '').strip()
+
+            if not chosen or not os.path.isfile(chosen):
+                return {'status': 'error', 'message': 'Selected plot style file does not exist.'}
+            if not chosen.lower().endswith('.ctb'):
+                return {'status': 'error', 'message': 'Choose a valid .ctb plot style table file.'}
+
+            os.makedirs(target_dir, exist_ok=True)
+            dest = os.path.join(target_dir, PUBLISH_PLOT_STYLE_NAME)
+            if os.path.normcase(os.path.abspath(chosen)) != os.path.normcase(os.path.abspath(dest)):
+                shutil.copy2(chosen, dest)
+            return {
+                'status': 'success',
+                'path': dest,
+                'message': f'Installed {PUBLISH_PLOT_STYLE_NAME} into {target_dir}.',
+            }
+        except Exception as e:
+            logging.error("import_plot_style_table failed: %s", e)
             return {'status': 'error', 'message': str(e)}
 
     def _notify_activity_status(self, payload):
@@ -23756,8 +25913,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             'activityId': str(activity_id or '').strip(),
         }
 
-    def _plot_style_problem(self, acad_path):
-        """Explains a missing plot style table, or returns '' when Publish DWGs can go ahead."""
+    def _plot_style_problem(self, acad_path, tool_name="Publish DWGs", retry_hint="then publish again."):
+        """Explains a missing plot style table, or returns '' when plotting can go ahead."""
         try:
             result = find_plot_style_table(acad_path)
         except Exception as exc:
@@ -23773,9 +25930,9 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         destination = f" into {searched[0]}" if searched else ""
         return (
             f"AutoCAD {result.get('year')} on this PC does not have the plot style table "
-            f"{PUBLISH_PLOT_STYLE_NAME}, which Publish DWGs plots with. Copy it from a "
+            f"{PUBLISH_PLOT_STYLE_NAME}, which {tool_name} plots with. Copy it from a "
             f"coworker's PC (their AutoCAD's Plotters\\Plot Styles folder){destination}, "
-            "then publish again."
+            f"{retry_hint}"
         )
 
     def run_publish_script(self, launch_context=None, activity_id=None, params_override=None):
@@ -23953,6 +26110,11 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'activityId': str(activity_id or '').strip(),
                 }
             auto_selection = picker_result['selection']
+        auto_accept_detected_paper_size = (
+            bool(publish_options['autoAcceptDetectedPaperSize'])
+            if 'autoAcceptDetectedPaperSize' in publish_options
+            else automatic_publish_succeeded
+        )
         command = self._build_powershell_script_command(
             script_path,
             '-AcadCore',
@@ -23960,7 +26122,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             '-AutoDetectPaperSize',
             _ps_bool(auto_detect),
             '-AutoAcceptDetectedPaperSize',
-            _ps_bool(automatic_publish_succeeded),
+            _ps_bool(auto_accept_detected_paper_size),
             '-ShrinkPercent',
             shrink_percent,
             '-StripPdfLayers',
@@ -24470,7 +26632,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             context = self._resolve_workroom_context(self.get_user_settings(), launch_context)
             project = context.get('project_path')
             if not project:
-                return {'status': 'error', 'message': 'Select a project in the Workroom before running Clean Drawings.'}
+                return {'status': 'error', 'message': "Select a project first (using 'Runs on' or from the Projects tab) before running Clean Drawings."}
             with self._clean_activity_cancel_event(activity_id) as cancel_event:
                 return dict(clean_drawings.preview(
                     project, self.get_user_settings().get('autocadPath', ''),
@@ -24490,11 +26652,15 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             context = self._resolve_workroom_context(settings, launch_context)
             project = context.get('project_path')
             if not project:
-                raise ValueError('Select a project in the Workroom first.')
+                raise ValueError("Select a project first before running Clean Drawings.")
             acad_path = settings.get('autocadPath', '')
             review_mode = str((selection or {}).get('reviewMode') or 'full').strip().lower()
             if review_mode != 'none':
-                plot_style_problem = self._plot_style_problem(acad_path)
+                plot_style_problem = self._plot_style_problem(
+                    acad_path,
+                    tool_name="Clean Drawings PDF comparison",
+                    retry_hint="then run Clean Drawings again (or choose 'Skip PDF comparison').",
+                )
                 if plot_style_problem:
                     self._notify_tool_status(
                         'toolCleanDrawings',
@@ -24679,16 +26845,28 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         import project_setup
 
         options = dict(options or {})
-        template_folder = str(options.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
+        template_folder = os.path.normpath(
+            str(options.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
+        )
         if 'panelsWorkbook' in options:
             panels_workbook = str(options.get('panelsWorkbook') or '').strip()
         else:
-            panels_workbook = project_setup.DEFAULT_PANELS_WORKBOOK
+            panels_workbook = ''
+            for candidate in (
+                os.path.join(os.path.dirname(template_folder), "Panels.xls"),
+                os.path.join(template_folder, "Panels.xls"),
+                project_setup.DEFAULT_PANELS_WORKBOOK,
+            ):
+                if candidate and os.path.isfile(candidate):
+                    panels_workbook = candidate
+                    break
+            if not panels_workbook:
+                panels_workbook = project_setup.DEFAULT_PANELS_WORKBOOK
         folders = options.get('folders')
         if not isinstance(folders, list):
             folders = list(project_setup.DEFAULT_FOLDERS)
         return {
-            'templateFolder': os.path.normpath(template_folder),
+            'templateFolder': template_folder,
             'panelsWorkbook': os.path.normpath(panels_workbook) if panels_workbook else '',
             'folders': [str(name or '').strip() for name in folders if str(name or '').strip()],
             'includeTitleblock': options.get('includeTitleblock', True) is not False,
@@ -24709,7 +26887,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         """Looks at the project and templates and proposes a naming style and copy plan.
 
         Writes nothing. The naming style comes from local evidence, refined by Google's
-        gemini-decision-1 when an API key is set and ``options.useAi`` is not false.
+        gemini-decision-2 when an API key is set and ``options.useAi`` is not false.
         """
         import project_setup
 
@@ -24820,8 +26998,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 decision['fallbackReason'] = 'Test mode — used local naming rules.'
             else:
                 if api_key:
-                    notify("Checking the naming convention with Google gemini-decision-1...")
-                ai, reason = project_setup.decide_with_decision_1(evidence, template_sets, api_key)
+                    notify("Checking the naming convention with Google gemini-decision-2...")
+                ai, reason = project_setup.decide_with_decision_2(evidence, template_sets, api_key)
                 if ai:
                     decision.update({
                         'style': ai['style'],
@@ -24870,6 +27048,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 'electricalExists': paths['electricalExists'],
                 'xrefsFolder': paths['xrefsFolder'],
                 'templateFolder': prefs['templateFolder'],
+                'defaultTemplateFolder': os.path.normpath(project_setup.DEFAULT_TEMPLATE_FOLDER),
                 'panelsWorkbook': prefs['panelsWorkbook'],
                 'panelsWorkbookExists': bool(prefs['panelsWorkbook']) and os.path.isfile(prefs['panelsWorkbook']),
                 'folders': prefs['folders'],
@@ -24976,15 +27155,17 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
 
             self._notify_tool_status(
                 'toolStartProject', 'Creating folders and copying templates...', activity_id=activity_id)
-            summary = project_setup.execute_plan(items)
+            pending_sheets = {} if request.get('autoSetupBackgrounds') else None
+            summary = project_setup.execute_plan(items, pending_sheets=pending_sheets)
             failed = list(summary['failed'])
             bg_summary = None
 
-            if request.get('autoSetupBackgrounds'):
+            if pending_sheets is not None:
                 import project_setup_cad
                 try:
                     bg_summary = project_setup_cad.apply_backgrounds(
                         copied_sheets=summary['copied'],
+                        pending_sheets=pending_sheets,
                         electrical_folder=paths['electricalFolder'],
                         xrefs_folder=paths['xrefsFolder'],
                         template_folder=prefs['templateFolder'],
@@ -24999,11 +27180,13 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                         notify=lambda msg: self._notify_tool_status(
                             'toolStartProject', msg, activity_id=activity_id),
                     )
+                    summary['copied'].extend(sheet['file'] for sheet in bg_summary['sheetsConfigured'])
                     if bg_summary.get('failed'):
                         failed.extend(bg_summary['failed'])
                 except Exception as bg_exc:
                     logging.exception("Autonomous CAD background setup failed")
-                    failed.append({'target': 'CAD Background Setup', 'reason': str(bg_exc)})
+                    failed.append({'target': 'CAD Background Setup',
+                                   'reason': f'No new sheets saved. {bg_exc}'})
 
             bg_note = (' Branch DWGs retain prior design and Xref paths. Update site content before plotting.'
                        if template_set.get('preserve') else '')
@@ -25018,6 +27201,9 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     if pdf := tb.get('pdfEvidence'):
                         bg_note += f" (size matched to {pdf['fileName']}, page {pdf['page']})"
                 bg_note += "."
+                if bg_summary.get('electricalBorder'):
+                    border_name = os.path.basename(bg_summary['electricalBorder'])
+                    bg_note += f" Electrical sheets use a separate titleblock copy in Xrefs ({border_name})."
                 if bg_summary.get('warnings'):
                     bg_note += " " + " ".join(bg_summary['warnings'])
 
@@ -25058,7 +27244,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
     def preview_new_backgrounds(self, launch_context=None, activity_id=None):
         """Inspects active discipline DWGs, Xrefs/, and Arch/ and builds a verified decision plan.
 
-        Uses Google's gemini-decision-1 Decisions API (falling back to local filename/date rules)
+        Uses Google's gemini-decision-2 Decisions API (falling back to local filename/date rules)
         so the user can inspect every proposed replacement, confidence score, and assumption
         before archiving existing XREFs or cleaning any new architectural drawings.
         """
@@ -25125,7 +27311,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
 
             api_key = self._resolve_panel_schedule_api_key()
             if api_key and raw_candidates and scan_results:
-                notify("Evaluating background replacements with Google gemini-decision-1...")
+                notify("Evaluating background replacements with Google gemini-decision-2...")
             else:
                 notify("Evaluating background replacements with local filename & date rules...")
 
@@ -25227,9 +27413,20 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             if not acad_path:
                 raise Exception("No AutoCAD version selected in settings.")
 
-            # Mirror the run's choice between asking and auto-selecting.
+            # Mirror the run's choice between asking and auto-selecting, unless
+            # the caller explicitly requested the manual picker (for example,
+            # clicking "Pick Files Manually..." in the preview modal).
+            force_manual = (
+                isinstance(launch_context, dict)
+                and launch_context.get('forceManualSelection') is True
+            )
             context = self._resolve_workroom_context(settings, launch_context)
-            if self._should_force_workroom_clean_xrefs_manual_selection(context):
+            if force_manual:
+                default_directory = (
+                    self._resolve_workroom_arch_folder(settings, launch_context)
+                    or self._resolve_launch_context_default_directory(launch_context)
+                )
+            elif self._should_force_workroom_clean_xrefs_manual_selection(context):
                 found_sources = self._find_new_background_sources(
                     settings, launch_context, context, activity_id=activity_id)
                 if found_sources:

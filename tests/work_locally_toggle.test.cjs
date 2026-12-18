@@ -321,11 +321,12 @@ test('dock checkbox saves the change, and springs back with a hint when there is
 test('the checkbox is part of the dock bar and styled for both themes of the dock', () => {
   const css = fs.readFileSync(require('node:path').join(__dirname, '../industry.css'), 'utf8');
   const modern = fs.readFileSync(require('node:path').join(__dirname, '../modern-workspace.css'), 'utf8');
-  assert.match(dockSource, /bar\.append\(context, input, pending, workLocally, hint, expand\);/);
+  assert.match(dockSource, /bar\.append\(context, input, pending, workLocally, syncSettingsBtn, hint, expand\);/);
   assert.match(dockSource, /workLocallyInput\.addEventListener\("change"/);
   assert.match(css, /\.cmd-work-locally \{/);
   assert.match(css, /\.cmd-work-locally\.is-checked \{/);
   assert.match(css, /\.cmd-work-locally\.is-disabled \{/);
+  assert.match(css, /\.plate-sync-notice \{/);
   assert.match(modern, /\.cmd-work-locally/);
 });
 
@@ -418,4 +419,328 @@ test('a successful first copy records the path and sync time and honors the mode
   assert.equal(target.workLocally, true);
   assert.equal(context.saveCount, 2);
   assert.deepEqual(activityIds, ['copy-activity', 'copy-activity', 'copy-activity']);
+});
+
+function loadSyncScopeContext(extra = {}) {
+  const dock = makeDock();
+  const context = loadContext({
+    ACTIVITY_STATUS: { SUCCESS: 'success', WARNING: 'warning', CANCELLED: 'cancelled', ERROR: 'error' },
+    debouncedSave: () => { context.debouncedSaveCount = (context.debouncedSaveCount || 0) + 1; },
+    ensureCommandDock: () => dock,
+    renderCommandDockItems: () => {},
+    renderProjectsPreservingExpandedDeliverables: () => {},
+    ...extra,
+  });
+  vm.runInContext(
+    [
+      extractConst('DEFAULT_SYNC_ARCHIVE_FOLDER_NAMES'),
+      'const projectSyncComparisonCache = new Map();',
+      'const activeProjectSyncChecks = new Map();',
+      ...[
+        'getProjectSyncKey',
+        'normalizeSyncScopeRelativePath',
+        'isSyncArchiveFolderName',
+        'getDefaultProjectSyncScope',
+        'normalizeProjectSyncScope',
+        'getEffectiveProjectSyncScope',
+        'doesSyncScopeIncludePath',
+        'getSyncScopeDirState',
+        'toggleSyncScopePath',
+        'normalizeProjectPendingSyncNotice',
+        'formatProjectSyncNoticeBadge',
+        'formatProjectSyncRecommendationMessage',
+        'buildProjectSyncNoticeFromComparison',
+        'getProjectPendingSyncNotice',
+        'isProjectSyncChecking',
+        'refreshProjectSyncViews',
+        'setProjectPendingSyncNotice',
+        'dismissProjectSyncNotice',
+        'saveProjectSyncNoticeForLater',
+        'cancelActiveProjectSyncCheck',
+        'runProjectSyncCheckActivity',
+        'startInitialProjectSyncDownload',
+      ].map((name) => extract(name)),
+    ].join('\n'),
+    context
+  );
+  return context;
+}
+
+test('default sync scope includes user discipline and Xrefs and excludes Archive at any depth', () => {
+  const c = loadSyncScopeContext();
+  const scope = c.getDefaultProjectSyncScope();
+  assert.deepEqual(Array.from(scope.includedPaths), ['Electrical', 'Xrefs']);
+  assert.equal(scope.excludeArchiveFolders, true);
+  assert.equal(c.getSyncScopeDirState('Electrical', scope), 'included');
+  assert.equal(c.getSyncScopeDirState('Xrefs', scope), 'included');
+  assert.equal(c.getSyncScopeDirState('Arch', scope), 'excluded');
+  assert.equal(c.getSyncScopeDirState('Electrical\\Archive', scope), 'excluded');
+  assert.equal(c.getSyncScopeDirState('Electrical\\Checkset', scope), 'included');
+
+  // Unchecking Electrical\Checkset marks Electrical partial and excludes Checkset.
+  const withoutCheckset = c.toggleSyncScopePath(scope, 'Electrical\\Checkset', false);
+  assert.equal(c.getSyncScopeDirState('Electrical', withoutCheckset), 'partial');
+  assert.equal(c.getSyncScopeDirState('Electrical\\Checkset', withoutCheckset), 'excluded');
+
+  // Explicitly opting into Electrical\Archive includes it; opting into Arch\Permit marks Arch partial.
+  const withArchiveAndArchSub = c.toggleSyncScopePath(
+    c.toggleSyncScopePath(scope, 'Electrical\\Archive', true),
+    'Arch\\2026-12-10 Permit',
+    true
+  );
+  assert.equal(c.getSyncScopeDirState('Electrical\\Archive', withArchiveAndArchSub), 'included');
+  assert.equal(c.getSyncScopeDirState('Arch', withArchiveAndArchSub), 'partial');
+  assert.equal(c.getSyncScopeDirState('Arch\\2026-12-10 Permit', withArchiveAndArchSub), 'included');
+});
+
+test('cancelable sync check attaches deliverable sync notices and supports Deny and Save for later', async () => {
+  const activities = [];
+  const completed = [];
+  const target = project({ workLocally: true });
+  const c = loadSyncScopeContext({
+    beginActivity: (opts) => { activities.push(opts); return 'sync-check-1'; },
+    completeActivity: (id, details) => completed.push({ id, ...details }),
+    failActivity: (_, details) => assert.fail(details.message),
+    window: {
+      pywebview: {
+        api: {
+          compare_project_timestamps: async () => ({
+            status: 'success',
+            summary: 'mixed',
+            recommendation: 'sync-to-server',
+            serverToLocalCandidates: [
+              { relativePath: 'Xrefs\\bg.dwg', selectedByDefault: true },
+              { relativePath: 'Electrical\\E01.dwg', selectedByDefault: true },
+            ],
+            localToServerCandidates: [
+              { relativePath: 'Electrical\\E02.dwg', selectedByDefault: true },
+            ],
+            conflictCandidateCount: 0,
+          }),
+        },
+      },
+    },
+  });
+
+  await c.runProjectSyncCheckActivity(target, { trigger: 'enable_local' });
+  assert.equal(activities.length, 1);
+  assert.equal(activities[0].toolId, 'toolProjectSyncCheck');
+  assert.equal(activities[0].canCancel, true);
+  assert.equal(target.pendingSyncNotice.downloadCount, 2);
+  assert.equal(target.pendingSyncNotice.uploadCount, 1);
+  assert.equal(c.formatProjectSyncNoticeBadge(target.pendingSyncNotice), '↓ 2 download · ↑ 1 upload');
+  assert.equal(completed[0].status, 'warning');
+  assert.ok(completed[0].syncRecommendation);
+
+  // Save for later keeps the notice persisted on the project for its deliverables.
+  await c.saveProjectSyncNoticeForLater(target);
+  assert.ok(target.pendingSyncNotice);
+  assert.equal(c.saveCount, 1);
+
+  // Deny / dismiss clears the notice.
+  await c.dismissProjectSyncNotice(target);
+  assert.equal(target.pendingSyncNotice, null);
+  assert.equal(c.saveCount, 2);
+});
+
+test('toggling Sync OFF only warns about unuploaded local edits, and cancellation leaves no notice', async () => {
+  const completed = [];
+  const target = project({ workLocally: false });
+  const c = loadSyncScopeContext({
+    beginActivity: () => 'sync-check-2',
+    completeActivity: (id, details) => completed.push({ id, ...details }),
+    failActivity: (_, details) => assert.fail(details.message),
+    window: {
+      pywebview: {
+        api: {
+          compare_project_timestamps: async () => ({
+            status: 'success',
+            summary: 'server-newer',
+            serverToLocalCandidates: [{ relativePath: 'Xrefs\\bg.dwg', selectedByDefault: true }],
+            localToServerCandidates: [],
+            conflictCandidateCount: 0,
+          }),
+        },
+      },
+    },
+  });
+
+  await c.runProjectSyncCheckActivity(target, { trigger: 'disable_local' });
+  assert.equal(target.pendingSyncNotice, null);
+  assert.equal(completed[0].status, 'success');
+
+  // Cancelled check produces cancelled activity and no notice.
+  c.window.pywebview.api.compare_project_timestamps = async () => ({ status: 'cancelled', message: 'Sync check cancelled.' });
+  await c.runProjectSyncCheckActivity(target, { trigger: 'enable_local' });
+  assert.equal(completed[1].status, 'cancelled');
+  assert.equal(target.pendingSyncNotice, null);
+});
+
+test('toggling Sync ON without a local copy downloads default folders immediately via cancelable activity', async () => {
+  const dock = makeDock({ project: project({ localProjectPath: '' }) });
+  const downloaded = [];
+  const context = loadDockContext(dock, {
+    renderCommandDockItems: () => {},
+    startInitialProjectSyncDownload: async (proj) => {
+      downloaded.push(proj.id);
+      proj.workLocally = true;
+      proj.localProjectPath = LOCAL;
+      return true;
+    },
+  });
+
+  dock.workLocallyInput.checked = true;
+  await context.toggleCommandDockWorkLocally(true);
+  assert.deepEqual(downloaded, ['260243']);
+  assert.equal(dock.project.workLocally, true);
+});
+
+test('Work Locally is no longer listed in the deliverable tool menu', () => {
+  assert.doesNotMatch(source, /"toolBackupDrawings",\s*"toolCopyProjectLocally"/);
+  assert.match(source, /id:\s*"toolCopyProjectLocally"[\s\S]*?includeInDeliverableMenu:\s*false/);
+});
+
+test('expanding synced folders on an existing local copy downloads missing files and empty folders automatically', async () => {
+  const completed = [];
+  const copiedRequests = [];
+  const ensuredDirs = [];
+  const target = project({
+    workLocally: true,
+    syncScope: {
+      includedPaths: ['Electrical', 'Xrefs', 'Mechanical', 'Plumbing'],
+      excludedPaths: [],
+      excludeArchiveFolders: true,
+    },
+  });
+  const c = loadSyncScopeContext({
+    beginActivity: () => 'sync-download-1',
+    updateActivity: () => {},
+    completeActivity: (id, details) => completed.push({ id, ...details }),
+    failActivity: (_, details) => assert.fail(details.message),
+    window: {
+      pywebview: {
+        api: {
+          compare_project_timestamps: async () => ({
+            status: 'success',
+            summary: 'server-additions',
+            recommendation: 'copy-to-local',
+            serverToLocalCandidates: [
+              { relativePath: 'Mechanical\\M01.dwg', changeType: 'missing', selectedByDefault: true },
+              { relativePath: 'Electrical\\deleted-local.dwg', changeType: 'missing', selectedByDefault: false },
+              { relativePath: 'Electrical\\E01.dwg', changeType: 'newer', selectedByDefault: true },
+            ],
+            localToServerCandidates: [],
+            conflictCandidateCount: 0,
+            missingLocalDirectories: ['Mechanical', 'Plumbing'],
+          }),
+          apply_local_project_manager_copy_to_local: async (localPath, serverPath, relPaths) => {
+            copiedRequests.push({ localPath, serverPath, relPaths });
+            return {
+              status: 'success',
+              copiedFiles: relPaths.map((relativePath) => ({ relativePath })),
+              copiedFileCount: relPaths.length,
+              failedFileCount: 0,
+              blockedEntryCount: 0,
+            };
+          },
+          ensure_sync_scope_local_directories: async (localPath, serverPath, dirs) => {
+            ensuredDirs.push({ localPath, serverPath, dirs });
+            return {
+              status: 'success',
+              createdDirectories: ['Plumbing'],
+              createdDirectoryCount: 1,
+            };
+          },
+        },
+      },
+    },
+  });
+
+  const outcome = await c.runProjectSyncCheckActivity(target, {
+    trigger: 'scope_change',
+    syncScope: target.syncScope,
+    downloadMissing: true,
+  });
+
+  // Only missing files selected by default are downloaded automatically; locally deleted and
+  // newer-on-server files are NOT overwritten or resurrected.
+  assert.equal(copiedRequests.length, 1);
+  assert.deepEqual(Array.from(copiedRequests[0].relPaths), ['Mechanical\\M01.dwg']);
+  assert.equal(ensuredDirs.length, 1);
+  assert.deepEqual(Array.from(ensuredDirs[0].dirs), ['Mechanical', 'Plumbing']);
+  assert.equal(outcome.copiedCount, 1);
+  assert.equal(outcome.createdDirCount, 1);
+  // The existing Electrical\E01.dwg update remains as a review notice.
+  assert.equal(target.pendingSyncNotice.downloadCount, 1);
+  assert.equal(completed[0].status, 'warning');
+  assert.match(completed[0].message, /Downloaded 1 file locally/i);
+  assert.ok(Number.isFinite(Date.parse(target.lastLocalSyncAt)));
+});
+
+test('saving synced folders with only newly added folders downloads everything and clears pending notice', async () => {
+  const completed = [];
+  const target = project({
+    workLocally: true,
+    pendingSyncNotice: {
+      summary: 'server-additions',
+      recommendation: 'copy-to-local',
+      downloadCount: 2,
+      uploadCount: 0,
+      conflictCount: 0,
+      trigger: 'scope_change',
+      message: 'Sync recommended: download 2 files from server.',
+    },
+    syncScope: {
+      includedPaths: ['Electrical', 'Xrefs', 'Mechanical', 'Plumbing'],
+      excludedPaths: [],
+      excludeArchiveFolders: true,
+    },
+  });
+  const c = loadSyncScopeContext({
+    beginActivity: () => 'sync-download-2',
+    updateActivity: () => {},
+    completeActivity: (id, details) => completed.push({ id, ...details }),
+    failActivity: (_, details) => assert.fail(details.message),
+    window: {
+      pywebview: {
+        api: {
+          compare_project_timestamps: async () => ({
+            status: 'success',
+            summary: 'server-additions',
+            recommendation: 'copy-to-local',
+            serverToLocalCandidates: [
+              { relativePath: 'Mechanical\\M01.dwg', changeType: 'missing', selectedByDefault: true },
+              { relativePath: 'Plumbing\\P01.dwg', changeType: 'missing', selectedByDefault: true },
+            ],
+            localToServerCandidates: [],
+            conflictCandidateCount: 0,
+            missingLocalDirectories: ['Mechanical', 'Plumbing'],
+          }),
+          apply_local_project_manager_copy_to_local: async (_local, _server, relPaths) => ({
+            status: 'success',
+            copiedFiles: relPaths.map((relativePath) => ({ relativePath })),
+            copiedFileCount: relPaths.length,
+            failedFileCount: 0,
+            blockedEntryCount: 0,
+          }),
+          ensure_sync_scope_local_directories: async () => ({
+            status: 'success',
+            createdDirectories: [],
+            createdDirectoryCount: 0,
+          }),
+        },
+      },
+    },
+  });
+
+  await c.runProjectSyncCheckActivity(target, {
+    trigger: 'scope_change',
+    syncScope: target.syncScope,
+    downloadMissing: true,
+  });
+
+  assert.equal(target.pendingSyncNotice, null);
+  assert.equal(completed[0].status, 'success');
+  assert.match(completed[0].message, /2 files downloaded/i);
+  assert.equal(completed[0].openFolderPath, LOCAL);
 });

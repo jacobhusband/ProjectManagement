@@ -483,11 +483,40 @@ function decorateProjectRegisterRow(tr, project, deliverable) {
     if (idBadge) meta.appendChild(idBadge);
     if (clientText) meta.appendChild(el("span", { textContent: `${idBadge ? " · " : ""}${clientText}` }));
     if (typeof isProjectWorkLocally === "function" && isProjectWorkLocally(project)) {
-      meta.appendChild(el("span", {
+      const syncedBadge = el("button", {
+        type: "button",
         className: "work-locally-badge",
-        textContent: "LOCAL",
-        title: `Working on local copy${project?.localProjectPath ? `: ${project.localProjectPath}` : ""}`,
-      }));
+        textContent: "SYNCED",
+        title: `Synced locally${project?.localProjectPath ? `: ${project.localProjectPath}` : ""} — click for Sync settings`,
+      });
+      syncedBadge.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (typeof openProjectSyncDialog === "function") {
+          void openProjectSyncDialog(project, { deliverable, initialView: "folders" });
+        }
+      });
+      meta.appendChild(syncedBadge);
+    }
+    const rowSyncNotice =
+      typeof getProjectPendingSyncNotice === "function" ? getProjectPendingSyncNotice(project) : null;
+    if (rowSyncNotice) {
+      const noticeText =
+        typeof formatProjectSyncNoticeBadge === "function"
+          ? formatProjectSyncNoticeBadge(rowSyncNotice)
+          : "Sync available";
+      const noticeBtn = el("button", {
+        type: "button",
+        className: `reg-sync-notice${rowSyncNotice.conflictCount > 0 ? " is-conflict" : ""}`,
+        textContent: noticeText,
+        title: `${rowSyncNotice.message || "Sync changes available"} — click to review, accept, deny, or save for later`,
+      });
+      noticeBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (typeof openProjectSyncDialog === "function") {
+          void openProjectSyncDialog(project, { deliverable, initialView: "review" });
+        }
+      });
+      meta.appendChild(noticeBtn);
     }
     main.appendChild(meta);
   }
@@ -568,28 +597,52 @@ function renderDeliverablePlateCard(deliverable, project, columnKey) {
   });
   identity.appendChild(title);
   head.appendChild(identity);
-  const locationSwitch = el("div", {
-    className: "plate-location", role: "group", "aria-label": "Project folder",
+  const syncControls = el("div", {
+    className: "plate-sync-controls",
+    role: "group",
+    "aria-label": "Project sync",
   });
-  for (const [label, local] of [["Local", true], ["Server", false]]) {
-    const button = el("button", {
-      type: "button", textContent: label[0],
-      title: `${label} folder for all deliverables in this project`,
-      "aria-label": label, "aria-pressed": isProjectWorkLocally(project) === local,
-    });
-    button.addEventListener("click", async event => {
-      event.stopPropagation();
-      if (isProjectWorkLocally(project) === local) return;
-      locationSwitch.inert = true;
-      try {
-        await toggleCommandDockWorkLocally(local, { project, deliverable });
-      } finally {
-        locationSwitch.inert = false;
-      }
-    });
-    locationSwitch.appendChild(button);
-  }
-  head.appendChild(locationSwitch);
+  const synced = isProjectWorkLocally(project);
+  const checkingSync =
+    typeof isProjectSyncChecking === "function" && isProjectSyncChecking(project);
+  const syncToggleBtn = el("button", {
+    type: "button",
+    className: `plate-sync-toggle${synced ? " is-synced" : ""}${checkingSync ? " is-checking" : ""}`,
+    "aria-pressed": String(synced),
+    title: synced
+      ? "Sync is ON (working locally). Click to turn Sync off and check for unuploaded local edits."
+      : "Sync is OFF (working on server). Click to turn Sync on and sync this project locally.",
+  });
+  syncToggleBtn.append(
+    createIcon("M21 2v6h-6 M3 12a9 9 0 0 1 15-6.7L21 8 M3 22v-6h6 M21 12a9 9 0 0 1-15 6.7L3 16", 12),
+    el("span", { textContent: checkingSync ? "Sync…" : "Sync" })
+  );
+  syncToggleBtn.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    syncControls.inert = true;
+    try {
+      await toggleCommandDockWorkLocally(!isProjectWorkLocally(project), { project, deliverable });
+    } finally {
+      syncControls.inert = false;
+    }
+  });
+  const syncSettingsBtn = el("button", {
+    type: "button",
+    className: "plate-sync-settings",
+    title: "Sync settings & folders for this project",
+    "aria-label": "Sync settings and folders",
+  });
+  syncSettingsBtn.appendChild(
+    createIcon("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z", 12)
+  );
+  syncSettingsBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (typeof openProjectSyncDialog === "function") {
+      void openProjectSyncDialog(project, { deliverable, initialView: "folders" });
+    }
+  });
+  syncControls.append(syncToggleBtn, syncSettingsBtn);
+  head.appendChild(syncControls);
   card.appendChild(head);
 
   // Project number and name retain the directory context menu.
@@ -617,6 +670,38 @@ function renderDeliverablePlateCard(deliverable, project, columnKey) {
     }));
     attachProjectDirectoryContextMenu(nameEl, project);
     card.appendChild(nameEl);
+  }
+
+  const plateSyncNotice =
+    typeof getProjectPendingSyncNotice === "function" ? getProjectPendingSyncNotice(project) : null;
+  if (plateSyncNotice) {
+    const noticeBadgeText =
+      typeof formatProjectSyncNoticeBadge === "function"
+        ? formatProjectSyncNoticeBadge(plateSyncNotice)
+        : "Sync recommended";
+    const noticeBtn = el("button", {
+      type: "button",
+      className: `plate-sync-notice${plateSyncNotice.conflictCount > 0 ? " is-conflict" : ""}`,
+      title: `${plateSyncNotice.message || "Sync changes detected."} Click to review options (Accept, Deny, or Save for later).`,
+      "aria-label": `Sync notification: ${noticeBadgeText}. Click to view sync options.`,
+    });
+    noticeBtn.append(
+      createIcon(
+        plateSyncNotice.conflictCount > 0
+          ? "M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z M12 9v4 M12 17h.01"
+          : "M21 2v6h-6 M3 12a9 9 0 0 1 15-6.7L21 8 M3 22v-6h6 M21 12a9 9 0 0 1-15 6.7L3 16",
+        13
+      ),
+      el("span", { className: "plate-sync-notice-label", textContent: noticeBadgeText }),
+      el("span", { className: "plate-sync-notice-action", textContent: "Review" })
+    );
+    noticeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (typeof openProjectSyncDialog === "function") {
+        void openProjectSyncDialog(project, { deliverable, initialView: "review" });
+      }
+    });
+    card.appendChild(noticeBtn);
   }
 
   const dueValue = getEffectiveDueStr(deliverable);
@@ -747,7 +832,7 @@ function ensureCommandDock() {
   });
   const pending = el("span", { className: "reg-kick cmd-pending" });
   pending.hidden = true;
-  // Per-project: it shows, and changes, Work locally for whichever project is
+  // Per-project: it shows, and changes, Sync (local copy) for whichever project is
   // selected, so commands run on its local copy instead of the server folder.
   const workLocally = el("label", { className: "reg-kick cmd-work-locally" });
   const workLocallyInput = el("input", {
@@ -755,7 +840,17 @@ function ensureCommandDock() {
     className: "cmd-work-locally-input",
     disabled: true,
   });
-  workLocally.append(workLocallyInput, el("span", { textContent: "Work locally" }));
+  workLocally.append(workLocallyInput, el("span", { textContent: "Sync" }));
+  const syncSettingsBtn = el("button", {
+    type: "button",
+    className: "cmd-sync-settings",
+    title: "Sync settings & folders for this project",
+    "aria-label": "Sync settings and folders",
+    disabled: true,
+  });
+  syncSettingsBtn.appendChild(
+    createIcon("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z", 14)
+  );
   const hint = el("span", { className: "reg-kick cmd-key", textContent: "Ctrl K" });
   const expand = el("button", {
     type: "button",
@@ -767,7 +862,7 @@ function ensureCommandDock() {
     el("span", { className: "reg-kick", textContent: "Actions" }),
     el("span", { className: "cmd-expand-chevron", "aria-hidden": "true", textContent: "▴" })
   );
-  bar.append(context, input, pending, workLocally, hint, expand);
+  bar.append(context, input, pending, workLocally, syncSettingsBtn, hint, expand);
 
   root.append(body, bar);
   document.body.appendChild(root);
@@ -789,6 +884,7 @@ function ensureCommandDock() {
     pending,
     workLocally,
     workLocallyInput,
+    syncSettingsBtn,
     expand,
     deliverable: null,
     project: null,
@@ -826,6 +922,16 @@ function ensureCommandDock() {
   input.addEventListener("keydown", handleCommandDockKeydown);
   workLocallyInput.addEventListener("change", () => {
     void toggleCommandDockWorkLocally(workLocallyInput.checked);
+  });
+  syncSettingsBtn.addEventListener("click", () => {
+    const dock = industryCommandDock;
+    if (!dock?.project || dock.multi.length > 1) return;
+    if (typeof openProjectSyncDialog === "function") {
+      void openProjectSyncDialog(dock.project, {
+        deliverable: dock.deliverable || null,
+        initialView: "folders",
+      });
+    }
   });
   // Capture before outside controls run: explicit status/action triggers can
   // still reopen the sheet, while ordinary outside clicks simply dismiss it.
@@ -996,10 +1102,16 @@ function updateCommandDockContext() {
   dock.workLocally.classList.toggle("is-checked", workLocally);
   dock.workLocally.classList.toggle("is-disabled", !workLocallyProject);
   dock.workLocally.title = workLocallyProject
-    ? `Work on the local copy: the folder, quick access and tools use this project's Local Projects folder instead of the server${
+    ? `Sync project locally: the folder, quick access and tools use this project's Local Projects folder instead of the server${
         syncAgeLabel ? ` (last ${syncAgeLabel})` : ""
       }`
-    : "Select a project to work on its local copy";
+    : "Select a project to sync locally";
+  if (dock.syncSettingsBtn) {
+    dock.syncSettingsBtn.disabled = !workLocallyProject;
+    dock.syncSettingsBtn.title = workLocallyProject
+      ? "Sync settings & folders for this project"
+      : "Select a project to configure synced folders";
+  }
   if (dock.pendingKey) {
     const pending = dock.items.find(item => item.key === dock.pendingKey);
     const targetLabel = pending?.scope === "project" ? "project" : "deliverable";
@@ -1033,8 +1145,9 @@ if (typeof window !== "undefined") {
   };
 }
 
-// Switching needs a local copy to point at; without one the box springs back
-// and the toast says how to make it.
+// Turning Sync ON downloads the default folders (discipline + Xrefs, minus Archive)
+// immediately when no local copy exists yet, or starts a cancelable sync check when
+// a local copy already exists. Turning Sync OFF checks for unuploaded local edits.
 async function toggleCommandDockWorkLocally(enabled, target = null) {
   const dock = ensureCommandDock();
   const { project, deliverable } = target || dock;
@@ -1042,22 +1155,34 @@ async function toggleCommandDockWorkLocally(enabled, target = null) {
   dock.workLocallyInput.disabled = true;
   try {
     if (!(await setProjectWorkLocally(project, enabled))) {
-      toast(WORK_LOCALLY_MISSING_COPY_MESSAGE, 6000);
-      if (
-        enabled &&
-        typeof runLocalProjectManager === "function" &&
-        typeof buildProjectsTabToolLaunchContext === "function"
-      ) {
-        void runLocalProjectManager(
-          buildProjectsTabToolLaunchContext(project, deliverable)
-        );
+      if (enabled && typeof startInitialProjectSyncDownload === "function") {
+        await startInitialProjectSyncDownload(project, deliverable);
+      } else {
+        toast(WORK_LOCALLY_MISSING_COPY_MESSAGE, 6000);
+        if (
+          enabled &&
+          typeof runLocalProjectManager === "function" &&
+          typeof buildProjectsTabToolLaunchContext === "function"
+        ) {
+          void runLocalProjectManager(
+            buildProjectsTabToolLaunchContext(project, deliverable)
+          );
+        }
       }
-    } else if (typeof renderProjectsPreservingExpandedDeliverables === "function") {
-      renderProjectsPreservingExpandedDeliverables();
+    } else {
+      if (typeof renderProjectsPreservingExpandedDeliverables === "function") {
+        renderProjectsPreservingExpandedDeliverables();
+      }
+      if (typeof runProjectSyncCheckActivity === "function") {
+        void runProjectSyncCheckActivity(project, {
+          deliverable,
+          trigger: enabled ? "enable_local" : "disable_local",
+        });
+      }
     }
   } catch (error) {
-    console.warn("Failed to change Work locally:", error);
-    toast(error?.message || "Unable to change Work locally.");
+    console.warn("Failed to change Sync:", error);
+    toast(error?.message || "Unable to change Sync.");
   } finally {
     // The folder command's label depends on the mode, so rebuild the list too.
     renderCommandDockItems();
@@ -1332,6 +1457,21 @@ function buildCommandDockGroups(
           toast("Opening folder...");
         } catch (error) {
           toast(error?.message || "Failed to open path.");
+        }
+      },
+    },
+    {
+      key: "sync-settings",
+      scope: "project",
+      label: "Sync settings & folders",
+      hidden: !project,
+      run: async (target) => {
+        if (!target.project) return;
+        if (typeof openProjectSyncDialog === "function") {
+          await openProjectSyncDialog(target.project, {
+            deliverable: target.deliverable || null,
+            initialView: "folders",
+          });
         }
       },
     },
@@ -1873,12 +2013,13 @@ const COMMAND_DOCK_INTENTS = Object.freeze({
   },
   "tool:toolTitleblock": {
     phrases: [
+      "open titleblock", "open title block", "open border",
       "title block", "titleblock", "update titleblock", "edit titleblock",
       "issue date", "sheet date", "sheet title", "revision date",
       "update border", "stamp sheet", "sheet info", "change titleblock",
     ],
     keywords:
-      "titleblock title block tb border stamp date issue revision attribute attributes sheet info field fields",
+      "open titleblock title block tb border stamp date issue revision attribute attributes sheet info field fields",
   },
   "tool:toolStartProject": {
     phrases: [
@@ -2232,18 +2373,70 @@ function smartPhraseMatched(phraseStems, queryStems) {
 }
 
 function scoreCommandDockTargetMatch(item, query, tokens) {
-  const label = String(item.label || "").toLowerCase();
-  const haystack = `${item.search || ""} ${label}`.toLowerCase();
-  if (label === query) return 0;
-  if (haystack.includes(query)) return 1;
-  const words = haystack.match(/[\p{L}\p{N}]+/gu) || [];
+  const fold = (value) =>
+    String(value || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/\p{M}/gu, "");
+  const collapse = (value) =>
+    fold(value)
+      .replace(/['’ʼ`′]/g, "")
+      .replace(/(?<=[\p{L}\p{N}])[.\-&]+(?=[\p{L}\p{N}])/gu, "")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+
+  const label = fold(item.label);
+  const haystack = fold(`${item.search || ""} ${item.label || ""}`);
+  const foldedQuery = fold(query);
+  const collapsedLabel = collapse(label);
+  const collapsedHaystack = collapse(haystack);
+  const collapsedQuery = collapse(foldedQuery);
+
+  if (label === foldedQuery || (collapsedQuery && collapsedLabel === collapsedQuery)) return 0;
+  if (haystack.includes(foldedQuery) || (collapsedQuery && collapsedHaystack.includes(collapsedQuery))) return 1;
+
+  const words = collapsedHaystack ? collapsedHaystack.split(" ") : [];
   let typos = 0;
-  for (const token of tokens) {
-    if (haystack.includes(token)) continue;
+  for (const rawToken of tokens) {
+    const token = fold(rawToken);
+    const collapsedToken = collapse(token);
+    const compactToken = collapsedToken.replaceAll(" ", "");
+    if (
+      haystack.includes(token) ||
+      (collapsedToken && collapsedHaystack.includes(collapsedToken))
+    ) {
+      continue;
+    }
+    // Cross-space word-boundary compound match (e.g., "tacobell" -> "Taco Bell")
+    if (compactToken.length >= 4 && /\p{L}/u.test(compactToken)) {
+      let compoundHit = false;
+      for (let i = 0; i < words.length && !compoundHit; i += 1) {
+        let concat = "";
+        for (let j = i; j < words.length && concat.length < compactToken.length + 12; j += 1) {
+          concat += words[j];
+          if (concat.startsWith(compactToken)) {
+            compoundHit = true;
+            break;
+          }
+          if (concat.length >= compactToken.length) break;
+        }
+      }
+      if (compoundHit) continue;
+    }
     // Short fragments and identifiers stay literal to avoid noisy matches.
-    if (token.length < 3 || !/^\p{L}+$/u.test(token) || !words.some(word =>
-      word.length >= 3 && /^\p{L}+$/u.test(word) && commandDockWithinOneEdit(token, word)
-    )) return Infinity;
+    const fuzzyToken = collapsedToken || token;
+    if (
+      fuzzyToken.length < 3 ||
+      !/^\p{L}+$/u.test(fuzzyToken) ||
+      !words.some(
+        (word) =>
+          word.length >= 3 &&
+          /^\p{L}+$/u.test(word) &&
+          commandDockWithinOneEdit(fuzzyToken, word)
+      )
+    ) {
+      return Infinity;
+    }
     typos++;
   }
   return typos ? 10 + typos : 2;

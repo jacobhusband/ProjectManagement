@@ -172,7 +172,7 @@ test('Partial Print dock entry, Freeze/Thaw settings inputs, and updated Help co
   assert.match(dockSource, /key:\s*"tool:toolPublishPartial"/);
   assert.match(dockSource, /publishMode:\s*"partial"/);
   assert.match(scriptSource, /const partialPrint = launchContext\?\.publishMode === "partial"/);
-  assert.match(scriptSource, /askPublishExcelRefresh\(launchContext, \{ requireSelection: partialPrint \}\)/);
+  assert.match(scriptSource, /askPublishExcelRefresh\(launchContext,\s*\{\s*requireSelection:\s*true,\s*allowExcelRefresh,\s*\}\)/);
 });
 
 test('toast supports interactive action buttons (Undo) and invokes onAction once', async () => {

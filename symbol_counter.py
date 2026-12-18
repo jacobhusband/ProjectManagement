@@ -35,20 +35,20 @@ def _load_fitz():
 
 
 def _load_vision_modules():
-    """Returns (cv2, numpy) on first use, or (None, None) when OpenCV is not installed."""
+    """Returns (PIL.Image, numpy) on first use, or (None, None) when unavailable."""
     global _vision_modules_cache
     if _vision_modules_cache is None:
         try:
-            import cv2
+            from PIL import Image
             import numpy as np
-            _vision_modules_cache = (cv2, np)
+            _vision_modules_cache = (Image, np)
         except ImportError:  # pragma: no cover - surfaced as an actionable runtime error
             _vision_modules_cache = (None, None)
     return _vision_modules_cache
 
 
 def preload_dependencies() -> None:
-    """Imports PyMuPDF, OpenCV and NumPy ahead of the first symbol count."""
+    """Imports PyMuPDF, Pillow and NumPy ahead of the first symbol count."""
     _load_fitz()
     _load_vision_modules()
 
@@ -133,17 +133,16 @@ def _encode_png(path: str) -> str:
 
 
 def _read_grayscale(path: str):
-    cv2, np = _load_vision_modules()
-    if cv2 is None or np is None:
+    Image, np = _load_vision_modules()
+    if Image is None or np is None:
         raise SymbolCounterError(
             "Symbol matching is unavailable. Install the Project Management requirements and restart the app."
         )
-    # np.fromfile + imdecode supports Windows paths containing non-ASCII characters.
-    encoded = np.fromfile(path, dtype=np.uint8)
-    image = cv2.imdecode(encoded, cv2.IMREAD_GRAYSCALE)
-    if image is None:
-        raise SymbolCounterError("The rendered drawing page could not be read.")
-    return image
+    try:
+        with Image.open(path) as img:
+            return np.asarray(img.convert("L"), dtype=np.uint8)
+    except Exception as exc:
+        raise SymbolCounterError("The rendered drawing page could not be read.") from exc
 
 
 def _trim_template(template):
@@ -224,8 +223,73 @@ def _non_maximum_suppression(candidates: list[tuple], iou_threshold: float = 0.2
     return accepted
 
 
+def _next_fast_fft_len(n: int) -> int:
+    """Return the smallest 5-smooth integer >= n for fast NumPy FFT."""
+    if n <= 1:
+        return 1
+    best = 1 << (n - 1).bit_length()
+    p5 = 1
+    while p5 < best:
+        p3 = p5
+        while p3 < best:
+            rem = (n + p3 - 1) // p3
+            p2 = 1 << (rem - 1).bit_length() if rem > 1 else 1
+            cand = p3 * p2
+            if cand < best:
+                best = cand
+            p3 *= 3
+        p5 *= 5
+    return best
+
+
+def _gaussian_blur_3x3(image, np, sigma: float = 0.45):
+    """Separable 3x3 Gaussian blur with reflect-101 borders (matches cv2.GaussianBlur)."""
+    w_side = math.exp(-1.0 / (2.0 * sigma * sigma))
+    norm = 1.0 + 2.0 * w_side
+    k0 = np.float32(w_side / norm)
+    k1 = np.float32(1.0 / norm)
+    arr = np.asarray(image, dtype=np.float32)
+    padded_x = np.pad(arr, ((0, 0), (1, 1)), mode="reflect" if arr.shape[1] >= 2 else "edge")
+    tmp = k0 * padded_x[:, :-2] + k1 * padded_x[:, 1:-1] + k0 * padded_x[:, 2:]
+    padded_y = np.pad(tmp, ((1, 1), (0, 0)), mode="reflect" if tmp.shape[0] >= 2 else "edge")
+    out = k0 * padded_y[:-2, :] + k1 * padded_y[1:-1, :] + k0 * padded_y[2:, :]
+    return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+
+
+def _dilate_max_1d(arr, k: int, np):
+    """Exact O(N) 1D sliding-window maximum along the last axis (Van Herk / Gil-Werman)."""
+    if k <= 1:
+        return arr
+    n = arr.shape[-1]
+    pad_left = k // 2
+    pad_right = k - 1 - pad_left
+    total = n + pad_left + pad_right
+    rem = total % k
+    extra = (k - rem) % k
+    padded = np.pad(
+        arr,
+        [(0, 0)] * (arr.ndim - 1) + [(pad_left, pad_right + extra)],
+        mode="constant",
+        constant_values=-np.inf,
+    )
+    blocks = padded.reshape(arr.shape[:-1] + (-1, k))
+    prefix = np.maximum.accumulate(blocks, axis=-1).reshape(padded.shape)
+    suffix = np.maximum.accumulate(blocks[..., ::-1], axis=-1)[..., ::-1].reshape(padded.shape)
+    return np.maximum(suffix[..., :n], prefix[..., k - 1 : n + k - 1])
+
+
+def _dilate_box_2d(arr, peak_height: int, peak_width: int, np):
+    """Separable 2D box dilation matching cv2.dilate(arr, np.ones((peak_height, peak_width)))."""
+    horiz = _dilate_max_1d(arr, peak_width, np)
+    return _dilate_max_1d(horiz.T, peak_height, np).T
+
+
+def _box_sum_2d(integral, h: int, w: int):
+    return integral[h:, w:] - integral[:-h, w:] - integral[h:, :-w] + integral[:-h, :-w]
+
+
 def _variant_templates(template, allow_rotations: bool, allow_scale_tolerance: bool):
-    cv2, _ = _load_vision_modules()
+    Image, np = _load_vision_modules()
     angles = (0, 90, 180, 270) if allow_rotations else (0,)
     scales = (0.92, 1.0, 1.08) if allow_scale_tolerance else (1.0,)
     variants = []
@@ -233,18 +297,22 @@ def _variant_templates(template, allow_rotations: bool, allow_scale_tolerance: b
     for angle in angles:
         rotated = template
         if angle == 90:
-            rotated = cv2.rotate(template, cv2.ROTATE_90_CLOCKWISE)
+            rotated = np.ascontiguousarray(np.rot90(template, k=-1))
         elif angle == 180:
-            rotated = cv2.rotate(template, cv2.ROTATE_180)
+            rotated = np.ascontiguousarray(np.rot90(template, k=2))
         elif angle == 270:
-            rotated = cv2.rotate(template, cv2.ROTATE_90_COUNTERCLOCKWISE)
+            rotated = np.ascontiguousarray(np.rot90(template, k=1))
         for scale in scales:
             if scale == 1.0:
                 variant = rotated
             else:
                 width = max(MIN_SELECTION_PIXELS, int(round(rotated.shape[1] * scale)))
                 height = max(MIN_SELECTION_PIXELS, int(round(rotated.shape[0] * scale)))
-                variant = cv2.resize(rotated, (width, height), interpolation=cv2.INTER_AREA)
+                resample = Image.Resampling.BOX if scale < 1.0 else Image.Resampling.BILINEAR
+                variant = np.asarray(
+                    Image.fromarray(rotated, mode="L").resize((width, height), resample),
+                    dtype=np.uint8,
+                )
             fingerprint = (angle, variant.shape[1], variant.shape[0])
             if fingerprint in seen_shapes:
                 continue
@@ -254,26 +322,62 @@ def _variant_templates(template, allow_rotations: bool, allow_scale_tolerance: b
 
 
 def _match_page(target_gray, template_gray, threshold: float, rotations: bool, scale_tolerance: bool):
-    cv2, np = _load_vision_modules()
-    target_ink = cv2.GaussianBlur(255 - target_gray, (3, 3), 0.45)
+    _, np = _load_vision_modules()
+    target_ink = _gaussian_blur_3x3(255 - target_gray, np, 0.45)
+    target_f32 = target_ink.astype(np.float32)
+    target_f64 = target_ink.astype(np.float64)
+    target_h, target_w = target_f32.shape
+
+    # Precompute float32 target FFT and float64 2D integral images once across all variants.
+    fft_h = _next_fast_fft_len(target_h)
+    fft_w = _next_fast_fft_len(target_w)
+    target_fft = np.fft.rfft2(target_f32, s=(fft_h, fft_w))
+
+    sum_i = np.zeros((target_h + 1, target_w + 1), dtype=np.float64)
+    np.cumsum(target_f64, axis=0, out=sum_i[1:, 1:])
+    np.cumsum(sum_i[1:, 1:], axis=1, out=sum_i[1:, 1:])
+
+    sum_i2 = np.zeros((target_h + 1, target_w + 1), dtype=np.float64)
+    np.cumsum(target_f64 * target_f64, axis=0, out=sum_i2[1:, 1:])
+    np.cumsum(sum_i2[1:, 1:], axis=1, out=sum_i2[1:, 1:])
+
     candidates: list[tuple] = []
 
     for angle, scale, gray_variant in _variant_templates(
         template_gray, rotations, scale_tolerance
     ):
         height, width = gray_variant.shape[:2]
-        if height > target_gray.shape[0] or width > target_gray.shape[1]:
+        if height > target_h or width > target_w:
             continue
-        template_ink = cv2.GaussianBlur(255 - gray_variant, (3, 3), 0.45)
+        template_ink = _gaussian_blur_3x3(255 - gray_variant, np, 0.45)
         if float(template_ink.std()) < 1.0:
             continue
-        response = cv2.matchTemplate(target_ink, template_ink, cv2.TM_CCOEFF_NORMED)
+
+        tmpl_f32 = template_ink.astype(np.float32)
+        tmpl_zm = tmpl_f32 - tmpl_f32.mean()
+        tmpl_energy = float(np.sum(tmpl_zm.astype(np.float64) ** 2))
+        if tmpl_energy <= 1e-12:
+            continue
+
+        out_h = target_h - height + 1
+        out_w = target_w - width + 1
+        # Transform only the template's non-zero rows along axis 1 before axis 0.
+        row_fft = np.fft.rfft(tmpl_zm, n=fft_w, axis=1)
+        tmpl_fft = np.fft.fft(row_fft, n=fft_h, axis=0)
+        numerator = np.fft.irfft2(target_fft * np.conj(tmpl_fft), s=(fft_h, fft_w))[:out_h, :out_w]
+
+        win_sum = _box_sum_2d(sum_i, height, width)
+        win_sq_sum = _box_sum_2d(sum_i2, height, width)
+        win_var = np.maximum(0.0, win_sq_sum - (win_sum * win_sum) / float(height * width))
+        denom = np.sqrt(win_var * tmpl_energy)
+
+        response = np.zeros((out_h, out_w), dtype=np.float32)
+        valid = denom > 1e-6
+        response[valid] = np.clip(numerator[valid] / denom[valid], -1.0, 1.0).astype(np.float32)
+
         peak_width = max(3, min(width, height) // 3)
         peak_height = peak_width
-        local_max = cv2.dilate(
-            response,
-            np.ones((peak_height, peak_width), dtype=np.uint8),
-        )
+        local_max = _dilate_box_2d(response, peak_height, peak_width, np)
         ys, xs = np.where((response >= threshold) & (response >= local_max - 1e-7))
         if len(xs) > MAX_MATCHES_PER_PAGE:
             scores = response[ys, xs]
@@ -443,8 +547,8 @@ class SymbolCounterService:
         }
 
     def count(self, session_id: Any, request: dict[str, Any]) -> dict[str, Any]:
-        cv2, np = _load_vision_modules()
-        if cv2 is None or np is None:
+        Image, np = _load_vision_modules()
+        if Image is None or np is None:
             raise SymbolCounterError(
                 "Symbol matching dependencies are missing. Install the Project Management requirements and restart."
             )

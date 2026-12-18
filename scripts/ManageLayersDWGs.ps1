@@ -286,7 +286,10 @@ if (-not $files -or $files.Count -eq 0) {
   Write-Host "PROGRESS: TRACE branch=manual_picker"
   Write-Host "PROGRESS: Waiting for user input..."
   $files = Show-DwgFileSelectionPrompt
-  if (-not $files -or $files.Count -eq 0) { exit }
+  if (-not $files -or $files.Count -eq 0) {
+    Write-Host "PROGRESS: CANCELLED: No files selected."
+    exit 2
+  }
 }
 
 # Normalize to a string array so single-file runs still behave like multi-file runs.
@@ -1288,7 +1291,10 @@ Refresh-LayerLists ""
 Write-Host "PROGRESS: Waiting for layer selection..."
 Write-Host "PROGRESS: Layer selection dialog should be visible on the primary display."
 Write-Host "PROGRESS: TRACE branch=layer_selection_dialog"
-if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit }
+if ($form.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+  Write-Host "PROGRESS: CANCELLED: Layer selection cancelled."
+  exit 2
+}
 }  # end of "if (-not $usePatternMode)" — GUI selection branch
 
 $layersToFreeze = @($layersToFreezeSet | Sort-Object)

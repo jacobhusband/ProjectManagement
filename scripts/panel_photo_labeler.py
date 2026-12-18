@@ -480,7 +480,7 @@ HTML_PAGE = r"""<!doctype html>
       <input id="folderInput" type="text" placeholder="Paste Survey/Photos folder path or click Browse..." />
       <button id="browseBtn" type="button">Browse Folder...</button>
       <button id="loadBtn" type="button">Load Folder</button>
-      <button id="prelabelBtn" type="button" title="Use gemini-decision-1 to suggest tags on next 18 photos">AI Suggest Next 18</button>
+      <button id="prelabelBtn" type="button" title="Use gemini-decision-2 to suggest tags on next 18 photos">AI Suggest Next 18</button>
       <button id="trainBtn" class="primary" type="button">Train ACIES Model Now</button>
     </div>
   </header>
@@ -760,7 +760,7 @@ HTML_PAGE = r"""<!doctype html>
 
   byId("prelabelBtn").addEventListener("click", async () => {
     busy = true;
-    setStatus("Asking gemini-decision-1 to pre-suggest the next 18 photos...");
+    setStatus("Asking gemini-decision-2 to pre-suggest the next 18 photos...");
     render();
     try {
       const res = await apiCall("/api/prelabel", { count: 18 });

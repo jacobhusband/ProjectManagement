@@ -72,7 +72,7 @@ function sampleCatalog() {
     { key: "quick:openLatestPdf", label: "Open Latest Electrical Set", group: "quick-access" },
     { key: "quick:openLatestArchSet", label: "Open Latest Arch Set", group: "quick-access" },
     { key: "tool:toolOpenCadFiles", label: "Open Sheets", group: "tools-all" },
-    { key: "tool:toolTitleblock", label: "Titleblock", group: "tools-all" },
+    { key: "tool:toolTitleblock", label: "Open titleblock", group: "tools-all" },
     { key: "tool:toolStartProject", label: "Start Project", group: "tools-all" },
     { key: "tool:toolCleanDrawings", label: "Clean Drawings", group: "tools-all" },
     { key: "tool:toolPublishDwgs", label: "Publish", group: "tools-all" },
@@ -152,6 +152,7 @@ test("infers the right CAD, review, and project commands from natural-language p
     ["clean cad for release", "tool:toolCleanDrawings"],
     ["update architectural backgrounds", "tool:toolCleanXrefs"],
     ["open dwgs in autocad", "tool:toolOpenCadFiles"],
+    ["open titleblock", "tool:toolTitleblock"],
     ["update title block date", "tool:toolTitleblock"],
     ["set up new project templates", "tool:toolStartProject"],
     ["new project", "tool:toolStartProject"],
@@ -211,10 +212,20 @@ test("target items (# search) stay literal + 1-edit without semantic expansion",
   const projects = [
     { key: "project:250421", kind: "project", label: "BofA Burbank", search: "250421 BofA Burbank Gensler" },
     { key: "project:251406", kind: "project", label: "BofA Peppertree Plaza", search: "251406 BofA Peppertree Plaza" },
+    { key: "project:260101", kind: "project", label: "Maggie's", search: "260101 Maggie's" },
+    { key: "project:260102", kind: "project", label: "Chick-fil-A", search: "260102 Chick-fil-A" },
   ];
   const { query, tokens } = ctx.parseCommandDockQuery("#250421");
   const hit = ctx.evaluateCommandDockSmartMatch(projects[0], query, tokens);
   const miss = ctx.evaluateCommandDockSmartMatch(projects[1], query, tokens);
   assert.ok(Number.isFinite(hit.score));
   assert.equal(miss.score, Infinity);
+
+  const maggiesParsed = ctx.parseCommandDockQuery("#Maggies");
+  const maggieHit = ctx.evaluateCommandDockSmartMatch(projects[2], maggiesParsed.query, maggiesParsed.tokens);
+  assert.equal(maggieHit.score, 0);
+
+  const cfaParsed = ctx.parseCommandDockQuery("#chickfila");
+  const cfaHit = ctx.evaluateCommandDockSmartMatch(projects[3], cfaParsed.query, cfaParsed.tokens);
+  assert.equal(cfaHit.score, 0);
 });

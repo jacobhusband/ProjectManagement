@@ -58,6 +58,16 @@ class PluginForTests(unittest.TestCase):
         self.installed('net48')
         self.assertEqual(clean.plugin_for(_core_console(self.base, 2024)), dll)
 
+    def test_only_start_project_needs_a_setup_capable_worker(self):
+        acad = _core_console(self.base, 2025)
+        bundled = _touch(self.bundled / 'net8.0-windows' / clean.WORKER_DLL)
+        installed = self.installed('net8.0-windows')
+        installed.write_bytes('setup-inspect\0setup-apply'.encode('utf-16-le'))
+        self.assertEqual(clean.plugin_for(acad), bundled)
+        self.assertEqual(clean.plugin_for(acad, project_setup=True), installed)
+        bundled.write_bytes(installed.read_bytes())
+        self.assertEqual(clean.plugin_for(acad, project_setup=True), bundled)
+
     def test_installed_plugin_is_the_fallback_for_source_runs(self):
         dll = self.installed('net48', 'ElectricalCommands.CleanCADCommands.bundle')
         self.assertEqual(clean.plugin_for(_core_console(self.base, 2023)), dll)
@@ -84,10 +94,13 @@ RELEASE_ENTRIES = [
     'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.Loader.dll',
     'ElectricalCommands.bundle/Contents/net48/Spire.Pdf.dll',
     'ElectricalCommands.bundle/Contents/net48/Magick.Native-Q16-x64.dll',
+    'ElectricalCommands.bundle/Contents/net48/DocumentFormat.OpenXml.dll',
+    'ElectricalCommands.bundle/Contents/net48/Microsoft.Office.Interop.Excel.dll',
     'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.CleanCADCommands.pdb',
     'ElectricalCommands.bundle/Contents/net48/x64/native.dll',
     'ElectricalCommands.bundle/Contents/net8.0-windows/AutoCADCommands.CleanCADCommands.dll',
     'ElectricalCommands.bundle/Contents/net8.0-windows/Magick.NET.Core.dll',
+    'ElectricalCommands.bundle/Contents/net8.0-windows/Microsoft.Office.Interop.Excel.dll',
 ]
 
 
