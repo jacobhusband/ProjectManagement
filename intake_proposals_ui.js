@@ -1485,8 +1485,14 @@
     browseBtn.addEventListener("click", async () => {
       if (!api()?.select_folder) return;
       const selected = await api().select_folder(draft.projectPath || null);
-      if (selected && typeof selected === "string") {
-        draft.projectPath = selected;
+      const selectedPath =
+        typeof selected === "string"
+          ? selected
+          : selected?.status === "success" && selected.path
+            ? selected.path
+            : "";
+      if (selectedPath) {
+        draft.projectPath = selectedPath;
         draft.projectPathEdited = true;
         renderDialog();
       }
@@ -1948,8 +1954,8 @@
       dismissAllBtn.disabled = state.busy;
     }
     if (clearReviewedBtn) {
-      const reviewedCount = counts.approved + counts.dismissed;
-      clearReviewedBtn.hidden = state.activeTab === "pending" || reviewedCount === 0;
+      const activeCount = counts[state.activeTab] || 0;
+      clearReviewedBtn.hidden = state.activeTab === "pending" || activeCount === 0;
       clearReviewedBtn.disabled = state.busy;
     }
 
@@ -2131,6 +2137,8 @@
     state.busy = true;
     setStatusBanner("");
     renderDialog();
+    const projects = getProjectsDb();
+    const dbBackup = JSON.parse(JSON.stringify(projects));
     try {
       const appliedTarget = applyDraftToDatabase(proposal, draft);
       await persistDatabase();
@@ -2155,6 +2163,11 @@
       notify(`✓ ${appliedTarget.label}`);
       setStatusBanner(`Confirmed: ${appliedTarget.label}`, false);
     } catch (err) {
+      // Roll back in-memory mutations so retrying Confirm cannot create duplicates.
+      projects.splice(0, projects.length, ...dbBackup);
+      if (typeof render === "function") {
+        try { render(); } catch {}
+      }
       setStatusBanner(err?.message || "Could not confirm proposal.", true);
     } finally {
       state.busy = false;
@@ -2177,15 +2190,29 @@
     ];
 
     const readyItems = [];
+    const warnItems = [];
     const skippedReasons = [];
     for (const proposal of orderedPending) {
       const draft = getOrCreateDraft(proposal);
       const validation = validateDraft(proposal, draft);
       if (validation.ok) {
-        readyItems.push({ proposal, draft });
+        const matchInfo = buildMatchAssessment(proposal, draft);
+        if (matchInfo?.level === "warn") {
+          warnItems.push({ proposal, draft, reason: matchInfo.message || "Possible duplicate" });
+        } else {
+          readyItems.push({ proposal, draft });
+        }
       } else {
         skippedReasons.push(validation.error);
       }
+    }
+
+    if (!readyItems.length && warnItems.length) {
+      setStatusBanner(
+        `${warnItems.length} proposal${warnItems.length === 1 ? " has" : "s have"} a warning (e.g. possible duplicate). Review and confirm individually.`,
+        true
+      );
+      return;
     }
 
     if (!readyItems.length) {
@@ -2196,8 +2223,28 @@
       return;
     }
 
+    if (typeof window.confirmAction === "function") {
+      const skipBits = [];
+      if (warnItems.length) skipBits.push(`${warnItems.length} with warnings skipped`);
+      if (skippedReasons.length) skipBits.push(`${skippedReasons.length} incomplete skipped`);
+      const detailLines = readyItems.slice(0, 8).map(({ draft }) => {
+        if (draft.type === "new_project") return `• New project: ${draft.projectId || ""} ${draft.projectName || ""}`.trim();
+        if (draft.type === "update_deliverable") return `• Update: ${draft.targetDeliverableName || draft.deliverableName || "deliverable"}`;
+        return `• Add deliverable: ${draft.deliverableName || "deliverable"}`;
+      });
+      if (readyItems.length > 8) detailLines.push(`…and ${readyItems.length - 8} more`);
+      const note = `${detailLines.join("\n")}${skipBits.length ? `\n\n(${skipBits.join(" · ")})` : ""}`;
+      const ok = await window.confirmAction(note, {
+        title: `Confirm ${readyItems.length} ready proposal${readyItems.length === 1 ? "" : "s"}?`,
+        confirmLabel: `Confirm ${readyItems.length}`,
+      });
+      if (!ok || state.busy) return;
+    }
+
     state.busy = true;
     renderDialog();
+    const projects = getProjectsDb();
+    const dbBackup = JSON.parse(JSON.stringify(projects));
     try {
       const bulkUpdates = [];
       for (const { proposal, draft } of readyItems) {
@@ -2225,13 +2272,18 @@
       }
 
       bulkUpdates.forEach((u) => state.drafts.delete(u.id));
-      const skippedMsg = skippedReasons.length
-        ? ` (${skippedReasons.length} still need review)`
+      const leftover = skippedReasons.length + warnItems.length;
+      const skippedMsg = leftover
+        ? ` (${leftover} still need review)`
         : "";
       const summary = `Confirmed ${bulkUpdates.length} proposal${bulkUpdates.length === 1 ? "" : "s"}${skippedMsg}.`;
       notify(`✓ ${summary}`);
       setStatusBanner(summary, false);
     } catch (err) {
+      projects.splice(0, projects.length, ...dbBackup);
+      if (typeof render === "function") {
+        try { render(); } catch {}
+      }
       setStatusBanner(err?.message || "Bulk confirmation failed.", true);
     } finally {
       state.busy = false;
@@ -2245,10 +2297,11 @@
     try {
       if (api()?.update_intake_proposal_status) {
         const res = await api().update_intake_proposal_status(proposalId, "dismissed", null);
-        if (res?.status === "success") {
-          state.proposals = res.proposals || state.proposals;
-          state.pendingCount = Number(res.pendingCount ?? 0);
+        if (res?.status !== "success") {
+          throw new Error(res?.message || "Could not dismiss proposal.");
         }
+        state.proposals = res.proposals || state.proposals;
+        state.pendingCount = Number(res.pendingCount ?? 0);
       } else {
         const target = state.proposals.find((p) => p.id === proposalId);
         if (target) target.status = "dismissed";
@@ -2256,6 +2309,8 @@
       }
       state.drafts.delete(proposalId);
       setStatusBanner("Proposal dismissed. You can restore it from the Dismissed tab.", false);
+    } catch (err) {
+      setStatusBanner(err?.message || "Could not dismiss proposal.", true);
     } finally {
       state.busy = false;
       renderDialog();
@@ -2273,21 +2328,27 @@
             title: `Dismiss all ${pending.length} pending proposal${plural}?`,
             confirmLabel: "Dismiss all",
           })
-        : typeof window.confirm !== "function" ||
-          window.confirm(`Dismiss all ${pending.length} pending proposal${plural}?`);
+        : true;
     if (!dismissAll || state.busy) return;
     state.busy = true;
     try {
       const updates = pending.map((p) => ({ id: p.id, status: "dismissed" }));
       if (api()?.update_intake_proposals_bulk) {
         const res = await api().update_intake_proposals_bulk(updates);
-        if (res?.status === "success") {
-          state.proposals = res.proposals || state.proposals;
-          state.pendingCount = Number(res.pendingCount ?? 0);
+        if (res?.status !== "success") {
+          throw new Error(res?.message || "Could not dismiss pending proposals.");
         }
+        state.proposals = res.proposals || state.proposals;
+        state.pendingCount = Number(res.pendingCount ?? 0);
+      } else {
+        const ids = new Set(updates.map((u) => u.id));
+        state.proposals.forEach((p) => { if (ids.has(p.id)) p.status = "dismissed"; });
+        state.pendingCount = state.proposals.filter((p) => p.status === "pending").length;
       }
       updates.forEach((u) => state.drafts.delete(u.id));
       setStatusBanner(`Dismissed ${updates.length} proposal${updates.length === 1 ? "" : "s"}.`, false);
+    } catch (err) {
+      setStatusBanner(err?.message || "Could not dismiss pending proposals.", true);
     } finally {
       state.busy = false;
       renderDialog();
@@ -2300,13 +2361,20 @@
     try {
       if (api()?.update_intake_proposal_status) {
         const res = await api().update_intake_proposal_status(proposalId, "pending", null);
-        if (res?.status === "success") {
-          state.proposals = res.proposals || state.proposals;
-          state.pendingCount = Number(res.pendingCount ?? 0);
+        if (res?.status !== "success") {
+          throw new Error(res?.message || "Could not restore proposal.");
         }
+        state.proposals = res.proposals || state.proposals;
+        state.pendingCount = Number(res.pendingCount ?? 0);
+      } else {
+        const target = state.proposals.find((p) => p.id === proposalId);
+        if (target) target.status = "pending";
+        state.pendingCount = state.proposals.filter((p) => p.status === "pending").length;
       }
       state.activeTab = "pending";
       setStatusBanner("Proposal restored to Pending.", false);
+    } catch (err) {
+      setStatusBanner(err?.message || "Could not restore proposal.", true);
     } finally {
       state.busy = false;
       renderDialog();
@@ -2315,17 +2383,32 @@
 
   async function handleClearReviewed() {
     if (state.busy || !api()?.clear_reviewed_intake_proposals) return;
+    const tab = state.activeTab;
+    const count = state.proposals.filter((p) => p.status === tab).length;
+    if (!count) return;
+    if (typeof window.confirmAction === "function") {
+      const label = tab === "approved" ? "approved" : "dismissed";
+      const ok = await window.confirmAction("This removes them from the intake review history. Projects already updated are not affected.", {
+        title: `Clear ${count} ${label} proposal${count === 1 ? "" : "s"}?`,
+        confirmLabel: "Clear history",
+        danger: true,
+      });
+      if (!ok || state.busy) return;
+    }
     state.busy = true;
     try {
-      const res = await api().clear_reviewed_intake_proposals(state.activeTab);
-      if (res?.status === "success") {
-        state.proposals = res.proposals || state.proposals;
-        state.pendingCount = Number(res.pendingCount ?? 0);
-        setStatusBanner(
-          `Cleared ${res.removedCount || 0} reviewed item${res.removedCount === 1 ? "" : "s"}.`,
-          false
-        );
+      const res = await api().clear_reviewed_intake_proposals(tab);
+      if (res?.status !== "success") {
+        throw new Error(res?.message || "Could not clear reviewed proposals.");
       }
+      state.proposals = res.proposals || state.proposals;
+      state.pendingCount = Number(res.pendingCount ?? 0);
+      setStatusBanner(
+        `Cleared ${res.removedCount || 0} reviewed item${res.removedCount === 1 ? "" : "s"}.`,
+        false
+      );
+    } catch (err) {
+      setStatusBanner(err?.message || "Could not clear reviewed proposals.", true);
     } finally {
       state.busy = false;
       renderDialog();

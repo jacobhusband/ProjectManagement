@@ -242,11 +242,12 @@
       focusDeliverableId,
       focusDeliverableName,
       contextSources: explicitSources || defaultContextSources(),
-      allowOutputWrites: false,
+      allowOutputWrites: Boolean(seed.allowOutputWrites),
       manualScopeOverride: Boolean(seed.manualScopeOverride),
       manualContextOverride: Boolean(seed.manualContextOverride),
       messages: Array.isArray(seed.messages) ? seed.messages : [],
       busy: false,
+      cancelRequested: false,
       activeRunId: null,
       streamText: "",
       activity: [],
@@ -1565,6 +1566,8 @@
 
   function syncFromSelection({ project = null, deliverable = null } = {}) {
     if (state.busy) return;
+    // Never silently jump scope in the middle of an active conversation.
+    if (state.messages.length > 0) return;
     const pid = String(project?.id || "").trim();
     const dlvId = pid ? String(deliverable?.id || "").trim() : "";
     const dlvName = pid && dlvId ? String(deliverable?.name || "Deliverable").trim() : "";
@@ -1577,7 +1580,7 @@
         manual: false,
         announce: true,
       });
-    } else if (!state.manualScopeOverride && state.messages.length === 0) {
+    } else if (!state.manualScopeOverride) {
       setFocusProject("", { manual: false, announce: false });
     }
   }
@@ -2550,8 +2553,24 @@
     if (chat.busy || msg.writeAccessGranted) return;
     chat.allowOutputWrites = true;
     msg.writeAccessGranted = true;
+    refreshWriteAccessChip();
     renderTranscript();
     await sendMessage("File writing is allowed now. Go ahead and save the files.");
+  }
+
+  function refreshWriteAccessChip() {
+    const chip = byId("aiWriteAccessChip");
+    if (!chip) return;
+    const chat = getActiveChat();
+    chip.hidden = !chat?.allowOutputWrites;
+  }
+
+  function revokeWriteAccess() {
+    const chat = getActiveChat();
+    if (!chat || !chat.allowOutputWrites) return;
+    chat.allowOutputWrites = false;
+    refreshWriteAccessChip();
+    notify("File writing turned off for this chat.", 2500);
   }
 
   function buildPdfEditorActionCard(pdfActions) {
@@ -2950,7 +2969,17 @@
     ]);
   }
 
-  function renderMessageNode(msg) {
+  function findPreviousUserMessage(msgIndex) {
+    if (!Number.isInteger(msgIndex) || msgIndex <= 0) return null;
+    for (let i = msgIndex - 1; i >= 0; i -= 1) {
+      if (state.messages[i]?.role === "user" && state.messages[i]?.text) {
+        return state.messages[i];
+      }
+    }
+    return null;
+  }
+
+  function renderMessageNode(msg, msgIndex = -1) {
     if (msg.role === "system") {
       return el("div", { className: "ai-msg-row is-system" }, [
         el("div", { className: "ai-system-pill", textContent: msg.text }),
@@ -3055,6 +3084,26 @@
       );
     }
 
+    if ((msg.isError || msg.isCancelled) && !msg.isAuthError) {
+      const prevUser = findPreviousUserMessage(msgIndex);
+      if (prevUser) {
+        const retryBtn = el("button", {
+          type: "button",
+          className: "btn tiny",
+          textContent: "↻ Retry prompt",
+          disabled: Boolean(state.busy),
+        });
+        retryBtn.addEventListener("click", () => {
+          if (state.busy) return;
+          void sendMessage(prevUser.text, prevUser.images || [], {
+            quickCommand: prevUser.quickCommand || "",
+            files: prevUser.files || [],
+          });
+        });
+        card.appendChild(el("div", { className: "ai-retry-row" }, [retryBtn]));
+      }
+    }
+
     const actions = msg.actions || {};
     const proposalsPayload = actions.proposals || msg.proposals;
     if (proposalsPayload) {
@@ -3093,8 +3142,8 @@
     const host = byId("aiMessagesHost");
     if (!host) return;
     host.textContent = "";
-    state.messages.forEach((msg) => {
-      host.appendChild(renderMessageNode(msg));
+    state.messages.forEach((msg, idx) => {
+      host.appendChild(renderMessageNode(msg, idx));
     });
     if (activeAssistantNodes?.row) {
       host.appendChild(activeAssistantNodes.row);
@@ -3185,6 +3234,7 @@
     state.activeRunId = active.activeRunId || null;
     updateAgentHeader();
     updateSendButton();
+    refreshWriteAccessChip();
     const attachBtn = byId("aiAttachImageBtn");
     if (attachBtn) attachBtn.disabled = state.busy;
     document.querySelectorAll(".ai-suggestion-card").forEach((b) => {
@@ -3199,12 +3249,15 @@
     const input = byId("aiChatInput");
     if (!sendBtn) return;
 
+    const active = getActiveChat();
+    const stopping = Boolean(state.busy && active?.cancelRequested);
     if (sendIcon) sendIcon.hidden = state.busy;
     if (stopIcon) stopIcon.hidden = !state.busy;
     const hasContent = Boolean(input?.value.trim()) || hasPendingAttachments();
     const uploading = isUploadingAttachments();
-    sendBtn.disabled = !state.busy && (!hasContent || uploading);
-    sendBtn.title = state.busy ? "Stop this chat (Esc)" : uploading ? "Attaching files…" : "Send (Enter)";
+    sendBtn.disabled = stopping || (!state.busy && (!hasContent || uploading));
+    sendBtn.title = stopping ? "Stopping…" : state.busy ? "Stop this chat (Esc)" : uploading ? "Attaching files…" : "Send (Enter)";
+    sendBtn.setAttribute("aria-label", stopping ? "Stopping response" : state.busy ? "Stop response" : "Send message");
   }
 
   function autoResizeInput() {
@@ -3611,6 +3664,7 @@
       // Terminal state for this chat (completed | error | cancelled)
       tabsNeedRefresh = true;
       chat.busy = false;
+      chat.cancelRequested = false;
       chat.activeRunId = null;
 
       if (res.status === "cancelled") {
@@ -3619,6 +3673,7 @@
           role: "assistant",
           agentDisplayName: res.agentDisplayName || chat.agentDisplayName || "Assistant",
           text: partial ? `${partial}\n\n*(Stopped by user)*` : "*(Stopped by user)*",
+          isCancelled: true,
           elapsedSeconds: res.elapsedSeconds || 0,
           activity: res.activity || [],
         });
@@ -3692,10 +3747,18 @@
 
   async function cancelActiveRun() {
     const chat = getActiveChat();
-    if (!chat.busy || !chat.activeRunId) return;
+    if (!chat.busy || !chat.activeRunId || chat.cancelRequested) return;
+    chat.cancelRequested = true;
+    updateSendButton();
     const bridge = api();
-    if (bridge?.ai_agent_cancel_run) {
-      await bridge.ai_agent_cancel_run(chat.activeRunId);
+    try {
+      if (bridge?.ai_agent_cancel_run) {
+        await bridge.ai_agent_cancel_run(chat.activeRunId);
+      }
+    } catch (err) {
+      chat.cancelRequested = false;
+      updateSendButton();
+      notify(err?.message || "Could not stop the active run.", 3500);
     }
   }
 
@@ -4157,6 +4220,14 @@
       });
       delBtn.addEventListener("click", async (e) => {
         e.stopPropagation();
+        if (typeof window.confirmAction === "function") {
+          const ok = await window.confirmAction("This permanently removes the saved conversation from history.", {
+            title: `Delete "${item.title || "Untitled chat"}"?`,
+            confirmLabel: "Delete chat",
+            danger: true,
+          });
+          if (!ok) return;
+        }
         const bridge = api();
         if (bridge?.ai_agent_delete_history) {
           await bridge.ai_agent_delete_history(item.id);
@@ -4398,8 +4469,14 @@
     return window.innerWidth || document.documentElement.clientWidth || 1280;
   }
 
+  function activeScratchpadWidth() {
+    return document.body.classList.contains("scratchpad-open")
+      ? byId("scratchpadPanel")?.offsetWidth || 0
+      : 0;
+  }
+
   function dockFits() {
-    return viewportWidth() >= MIN_PANEL_WIDTH + MIN_PAGE_WIDTH;
+    return viewportWidth() >= MIN_PANEL_WIDTH + MIN_PAGE_WIDTH + activeScratchpadWidth();
   }
 
   function isEffectivelyDocked() {
@@ -4408,7 +4485,8 @@
 
   function maxPanelWidth(docked = isEffectivelyDocked()) {
     const vw = viewportWidth();
-    return Math.max(MIN_PANEL_WIDTH, docked ? vw - MIN_PAGE_WIDTH : vw - 48);
+    const reserve = docked ? MIN_PAGE_WIDTH + activeScratchpadWidth() : 48;
+    return Math.max(MIN_PANEL_WIDTH, vw - reserve);
   }
 
   // Expanded: docked, the page keeps a usable column; floating, the panel
@@ -4593,6 +4671,7 @@
       focusDeliverableId: c.focusDeliverableId,
       focusDeliverableName: c.focusDeliverableName,
       contextSources: { ...(c.contextSources || {}) },
+      allowOutputWrites: Boolean(c.allowOutputWrites),
       manualScopeOverride: c.manualScopeOverride,
       manualContextOverride: Boolean(c.manualContextOverride),
       messages: c.messages,
@@ -5206,6 +5285,7 @@
     });
 
     byId("aiAttachImageBtn")?.addEventListener("click", () => void pickAttachmentsViaDialog());
+    byId("aiRevokeWriteBtn")?.addEventListener("click", () => revokeWriteAccess());
     byId("aiDictateBtn")?.addEventListener("click", () => void startDictation());
     byId("aiSendBtn")?.addEventListener("click", () => {
       if (state.busy) void cancelActiveRun();
@@ -5379,6 +5459,7 @@
       if (typeof expanded === "boolean") setExpanded(expanded);
     },
     getLayout: () => ({ ...layout, docked: isEffectivelyDocked(), width: currentPanelWidth() }),
+    refreshLayout: () => applyLayout(),
     // Cross-window plumbing (called by the desktop app or the other window).
     receiveDockBack,
     handleFromPopout,

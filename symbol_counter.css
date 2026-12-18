@@ -14,7 +14,7 @@
 }
 
 .symbol-counter-dialog::backdrop {
-  background: rgba(2, 8, 6, 0.78);
+  background: var(--backdrop-bg, rgba(2, 8, 6, 0.78));
   backdrop-filter: blur(3px);
 }
 
@@ -654,11 +654,19 @@
 
 @media (max-width: 1180px) {
   .symbol-counter-body {
-    grid-template-columns: 196px minmax(360px, 1fr) 260px;
+    grid-template-columns: 180px minmax(260px, 1fr) 230px;
   }
 
   .symbol-counter-footer span:nth-child(2),
   .symbol-counter-footer span:nth-child(3) {
     display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .symbol-counter-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(320px, 1fr) auto;
+    overflow: auto;
   }
 }

@@ -144,12 +144,16 @@ body.ai-assistant-docked.scratchpad-open .app-header {
 
 /* The scratchpad sits just left of a docked assistant rather than under it. */
 body.ai-assistant-docked .scratchpad-panel {
-  right: var(--ai-drawer-width);
+  right: calc(var(--ai-drawer-width) + 12px);
 }
 
 /* Full-window project/deliverable pages leave room for a docked assistant. */
 body.ai-assistant-docked .page-view {
   right: var(--ai-drawer-width);
+}
+
+body.ai-assistant-docked.scratchpad-open .page-view {
+  right: calc(var(--ai-drawer-width) + var(--scratchpad-width));
 }
 
 /* The Projects command dock is fixed full-width at a higher z-index; while the
@@ -159,8 +163,25 @@ body.ai-assistant-open .cmd-dock {
   right: min(var(--ai-drawer-width, 460px), calc(100vw - 24px));
 }
 
+body.ai-assistant-open.scratchpad-open:not(.ai-assistant-docked) .cmd-dock {
+  right: max(min(var(--ai-drawer-width, 460px), calc(100vw - 24px)), var(--scratchpad-width));
+}
+
 body.ai-assistant-docked.scratchpad-open .cmd-dock {
   right: calc(var(--scratchpad-width) + var(--ai-drawer-width));
+}
+
+/* Keep the bottom-right update indicator clear of the AI composer and scratchpad. */
+body.ai-assistant-open .corner-status {
+  right: calc(min(var(--ai-drawer-width, 460px), calc(100vw - 24px)) + 16px);
+}
+
+body.ai-assistant-open.scratchpad-open:not(.ai-assistant-docked) .corner-status {
+  right: calc(max(min(var(--ai-drawer-width, 460px), calc(100vw - 24px)), var(--scratchpad-width)) + 16px);
+}
+
+body.ai-assistant-docked.scratchpad-open .corner-status {
+  right: calc(var(--scratchpad-width) + var(--ai-drawer-width) + 16px);
 }
 
 /* The Activity tray is pinned bottom-right above everything (z 1100), which
@@ -1883,7 +1904,8 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
 
 .ai-send-btn:disabled {
   background: var(--bg-tertiary, #334155);
-  opacity: 0.55;
+  color: var(--text-secondary, #94a3b8);
+  opacity: 0.72;
   cursor: not-allowed;
   transform: none;
 }
@@ -2292,4 +2314,46 @@ html.ai-popout-root body {
 .ai-popout-toast.is-visible {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+.ai-write-access-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  color: var(--warning, #fbbf24);
+  border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 35%, transparent);
+}
+
+.ai-write-access-chip[hidden] {
+  display: none;
+}
+
+.ai-write-access-revoke {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.ai-write-access-revoke:hover {
+  background: color-mix(in srgb, var(--warning, #f59e0b) 18%, transparent);
+}
+
+.ai-retry-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
 }

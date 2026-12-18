@@ -173,7 +173,55 @@ const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
   toolWireSizer: "Sizes conductors and checks voltage drop and conduit fill.",
   toolLightingSchedule: "Preview",
   toolTitle24Compliance: "Preview",
+  toolSymbolCounter: "Counts repeated symbols across PDF drawings from a selected sample.",
+  toolPanelScheduleManager: "Reads, edits, and checks project Excel panel schedule workbooks.",
+  toolPanelScheduleExport: "Exports Excel panel schedules to Markdown or JSON for review and AI.",
+  toolCircuitBreaker: "Checks breaker sizing and trip settings against NEC requirements.",
 });
+
+const ELECTRICAL_ONLY_TOOL_IDS = new Set([
+  "toolPanelScheduleStudio",
+  "toolPanelScheduleManager",
+  "toolPanelScheduleExport",
+  "toolWireSizer",
+  "toolCircuitBreaker",
+  "toolLightingSchedule",
+  "toolTitle24Compliance",
+]);
+
+function getActiveDisciplineLabel() {
+  if (typeof getActiveDiscipline === "function") {
+    const raw = String(getActiveDiscipline() || "Electrical").trim();
+    if (raw) return raw;
+  }
+  return "Electrical";
+}
+
+function getIndustryToolCaption(cardId) {
+  const discipline = getActiveDisciplineLabel();
+  const discLower = discipline.toLowerCase();
+  if (cardId === "toolRFI") {
+    return `Draft a response to contractor questions with references to the ${discLower} plans.`;
+  }
+  if (cardId === "toolStartProject") {
+    return discLower === "electrical"
+      ? INDUSTRY_TOOL_CAPTIONS.toolStartProject
+      : `Copies the ${discLower} CAD templates and standard folders into a new project.`;
+  }
+  const base = INDUSTRY_TOOL_CAPTIONS[cardId] || "";
+  if (base && discLower !== "electrical" && ELECTRICAL_ONLY_TOOL_IDS.has(cardId)) {
+    return `${base} (Electrical workflow)`;
+  }
+  return base;
+}
+
+window.refreshIndustryToolCaptions = function refreshIndustryToolCaptions() {
+  document.querySelectorAll("#tools-panel .tool-card").forEach((card) => {
+    const captionEl = card.querySelector(".tl-caption");
+    const next = getIndustryToolCaption(card.id);
+    if (captionEl && next) captionEl.textContent = next;
+  });
+};
 
 function decorateToolCard(card) {
   if (!card || card.dataset.industryReady === "true") return;
@@ -181,7 +229,7 @@ function decorateToolCard(card) {
   if (!info) return; // script.js has not built the wrappers yet
   card.dataset.industryReady = "true";
 
-  const caption = INDUSTRY_TOOL_CAPTIONS[card.id];
+  const caption = getIndustryToolCaption(card.id);
   if (caption && !info.querySelector(".tl-caption")) {
     info.appendChild(el("div", { className: "tl-caption", textContent: caption }));
   }
@@ -248,6 +296,21 @@ function updateToolsSectionCounts() {
     }
     count.textContent = String(section.querySelectorAll(".tool-card").length);
   });
+  updateToolsPluginsShortcutBadge();
+}
+
+function updateToolsPluginsShortcutBadge() {
+  const badge = document.getElementById("toolsPluginsUpdateBadge");
+  const container = document.getElementById("commands-container");
+  if (!badge || !container) return;
+  const updates = container.querySelectorAll(".tl-plugin-avail.is-new").length;
+  if (updates > 0) {
+    badge.textContent = `${industryPlural(updates, "update")} available`;
+    badge.hidden = false;
+  } else {
+    badge.textContent = "";
+    badge.hidden = true;
+  }
 }
 
 // The preview band is drawn as a caution plate: a hatched rail, the note, then

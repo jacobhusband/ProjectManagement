@@ -50,7 +50,7 @@ class ActiveDisciplineUiTests(unittest.TestCase):
         self.assertIn("return [getActiveWorkroomDiscipline()];", script)
         self.assertIn("getActiveDisciplineList()", script)
         self.assertIn(
-            'return ["general", "templates", getActiveDisciplineCategoryKey()].includes(category);',
+            'return ["general", "ai-review", getActiveDisciplineCategoryKey()].includes(category);',
             script,
         )
 

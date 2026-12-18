@@ -7648,7 +7648,8 @@ function renderTimesheetEntries(entries) {
       refresh();
       header.appendChild(el("td", { colSpan: 7 }, [toggle]));
       for (const day of ["mon", "tue", "wed", "thu", "fri", "sat", "sun", "week"]) {
-        header.appendChild(el("td", { "data-total": day }));
+        const cls = day === "sat" || day === "sun" ? "ts-weekend" : "";
+        header.appendChild(el("td", cls ? { "data-total": day, className: cls } : { "data-total": day }));
       }
       header.appendChild(el("td"));
       header.updateTotals = () => {
@@ -7802,7 +7803,8 @@ function createTimesheetRow(entry, index) {
   // Hour cells for each day (Mon-Sun)
   const dayOrder = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
   dayOrder.forEach((day) => {
-    const cell = el("td", { className: "ts-hour-cell" });
+    const isWeekend = day === "sat" || day === "sun";
+    const cell = el("td", { className: isWeekend ? "ts-hour-cell ts-weekend" : "ts-hour-cell" });
     const hours = normalizeTimesheetHours(entry.hours?.[day] || 0);
     cell.appendChild(createHourInput(entry, day, hours, row));
     row.appendChild(cell);
@@ -13859,7 +13861,11 @@ async function resolveEmailRefFromDrop(event, context = {}) {
 }
 
 async function promptForEmailLinkRef() {
-  const raw = prompt("Paste an Outlook/OWA email link.");
+  const raw = await promptAction("Paste an Outlook/OWA email link.", {
+    title: "Link email",
+    placeholder: "https://outlook.office.com/...",
+    confirmLabel: "Attach link",
+  });
   if (raw == null) return null;
   const emailRef = buildEmailRefFromRawInput(raw, "url");
   if (!emailRef) {
@@ -14355,6 +14361,97 @@ async function confirmAction(message, { title = "", confirmLabel = "OK", cancelL
     choices: [{ value: true, label: confirmLabel, danger, primary: !danger }],
   });
   return choice === true;
+}
+
+function promptAction(
+  message,
+  {
+    title = "",
+    placeholder = "",
+    defaultValue = "",
+    confirmLabel = "OK",
+    cancelLabel = "Cancel",
+  } = {}
+) {
+  const canShow =
+    typeof document !== "undefined" &&
+    typeof HTMLDialogElement === "function" &&
+    typeof HTMLDialogElement.prototype.showModal === "function";
+  if (!canShow) {
+    return Promise.resolve(
+      typeof prompt === "function" ? prompt(message || title, defaultValue) : null
+    );
+  }
+  const show = () =>
+    new Promise((resolve) => {
+      const returnFocus = document.activeElement;
+      const dialogId = createId("prompt");
+      const dialog = el("dialog", {
+        className: "app-choice-dialog",
+        "aria-labelledby": `${dialogId}-title`,
+        "aria-describedby": `${dialogId}-message`,
+      });
+      const input = el("input", {
+        type: "text",
+        className: "app-prompt-input",
+        id: `${dialogId}-input`,
+        value: String(defaultValue ?? ""),
+        placeholder: String(placeholder ?? ""),
+        autocomplete: "off",
+        style: "width:100%;margin-top:10px;padding:8px 10px;border-radius:6px;border:1px solid var(--input-border,var(--glass-border));background:var(--input-bg,var(--bg-secondary));color:var(--text);font:inherit;box-sizing:border-box;",
+      });
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        if (returnFocus && returnFocus.isConnected && typeof returnFocus.focus === "function") {
+          returnFocus.focus({ preventScroll: true });
+        }
+        resolve(value);
+      };
+      const cancelBtn = el("button", {
+        type: "button",
+        className: "btn ghost",
+        textContent: cancelLabel,
+        onclick: () => finish(null),
+      });
+      const okBtn = el("button", {
+        type: "submit",
+        className: "btn btn-primary",
+        textContent: confirmLabel,
+      });
+      const form = el("form", {
+        className: "app-choice-body",
+        onsubmit: (event) => {
+          event.preventDefault();
+          finish(input.value);
+        },
+      }, [
+        el("h2", { className: "app-choice-title", id: `${dialogId}-title`, textContent: title || "Enter value" }),
+        message
+          ? el("label", { className: "app-choice-message", id: `${dialogId}-message`, htmlFor: input.id, textContent: message })
+          : el("span", { id: `${dialogId}-message`, hidden: true }),
+        input,
+        el("div", { className: "app-choice-actions" }, [cancelBtn, okBtn]),
+      ]);
+      dialog.appendChild(form);
+      dialog.addEventListener("cancel", (event) => {
+        event.preventDefault();
+        finish(null);
+      });
+      dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) finish(null);
+      });
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      input.focus();
+      input.select();
+    });
+  const next = appChoiceDialogQueue.then(show, show);
+  appChoiceDialogQueue = next.catch(() => {});
+  return next;
 }
 
 const PROJECT_UNDO_LIMIT = 25;
@@ -15878,6 +15975,9 @@ function upsertActivity(nextItem, { autoExpandReason = "update" } = {}) {
     canvasPanelReview: Boolean(
       incoming.canvasPanelReview ?? existing?.canvasPanelReview ?? false
     ),
+    syncRecommendation: Object.prototype.hasOwnProperty.call(incoming, "syncRecommendation")
+      ? incoming.syncRecommendation || null
+      : existing?.syncRecommendation || null,
     createdAt,
     startedAt,
     endedAt,
@@ -18452,6 +18552,7 @@ function refreshActiveDisciplineDependentUi() {
   renderHeaderDisciplineSwitcher();
   syncToolVisibilityForActiveDiscipline();
   if (typeof updateToolsRunsOnBar === "function") updateToolsRunsOnBar();
+  if (typeof window.refreshIndustryToolCaptions === "function") window.refreshIndustryToolCaptions();
 
   const activeTab =
     document.body?.dataset.activeTab ||
@@ -19518,12 +19619,25 @@ function showProjectDataLoadError() {
   ].filter(Boolean);
   if (!failures.length) return;
   const details = failures.map(([file, msg]) => `• ${file}: ${msg}`).join("\n");
-  alert(
+  const message =
     "ACIES could not read some saved data, so saving for those files is paused to protect them.\n\n" +
-      `${details}\n\n` +
-      "Nothing has been overwritten. Close the app and check your data files and backups " +
-      "in Documents\\ProjectManagementApp before continuing."
-  );
+    `${details}\n\n` +
+    "Nothing has been overwritten. Close the app and check your data files and backups " +
+    "in Documents\\ProjectManagementApp before continuing.";
+  const choices = window.pywebview?.api?.open_data_folder
+    ? [
+        { value: "open", label: "Open data folder" },
+        { value: "ok", label: "OK", primary: true },
+      ]
+    : [{ value: "ok", label: "OK", primary: true }];
+  void chooseAction({
+    title: "Saved data could not be loaded",
+    message,
+    cancelLabel: "Dismiss",
+    choices,
+  }).then((choice) => {
+    if (choice === "open") void window.pywebview?.api?.open_data_folder?.();
+  });
 }
 
 async function showDataRecoveryNotices() {
@@ -19571,6 +19685,16 @@ async function flushPendingProjectSave() {
   }
   return true;
 }
+
+window.addEventListener("beforeunload", (event) => {
+  const hasPendingProjectSave = Boolean(saveTimeout || projectSaveInFlight || projectSaveFollowUp);
+  const hasPendingTimesheetSave =
+    typeof timesheetSaveTimeout !== "undefined" && Boolean(timesheetSaveTimeout);
+  if (hasPendingProjectSave || hasPendingTimesheetSave) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
 
 async function refreshAppUpdateStatus({ manual = false } = {}) {
   const versionLabel = document.getElementById("appVersionLabel");
@@ -20206,10 +20330,12 @@ async function refreshEnvironmentReadiness() {
               actionBtn.disabled = false;
             }
           } else if (act === "open-tools-plugins") {
-            closeDlg("settingsDlg");
+            const dlg = document.getElementById("settingsDlg");
+            if (dlg && !dlg.open) dlg.showModal();
             document
-              .querySelector('.main-tab-btn[data-tab="tools"]')
+              .querySelector('#settingsDlg [aria-controls="settings-page-tools"]')
               ?.click();
+            if (typeof ensureBundlesRendered === "function") void ensureBundlesRendered();
             setTimeout(() => {
               document
                 .getElementById("commands-container")
@@ -24288,7 +24414,7 @@ function filterLocalProjectManagerReviewItems(items, query = "") {
   });
 }
 
-function createLocalProjectManagerFilterBar() {
+function createLocalProjectManagerFilterBar(onFilterChange = null) {
   const input = el("input", {
     type: "search",
     className: "local-project-manager-filter-input",
@@ -24297,6 +24423,10 @@ function createLocalProjectManagerFilterBar() {
     value: copyProjectLocallyDialogState.reviewFilterQuery || "",
     oninput: (event) => {
       copyProjectLocallyDialogState.reviewFilterQuery = String(event?.target?.value || "");
+      if (typeof onFilterChange === "function") {
+        onFilterChange(copyProjectLocallyDialogState.reviewFilterQuery);
+        return;
+      }
       const cursorPos = event?.target?.selectionStart;
       renderCopyProjectLocallyDialog();
       const refreshedInput = document.querySelector(".local-project-manager-filter-input");
@@ -24368,97 +24498,102 @@ function renderLocalProjectManagerCopyToServerReview(container, syncState = null
 
   const { replaceFiles, addFiles, deleteFiles, skippedFiles } =
     getLocalProjectManagerCopyToServerReviewGroups(syncState);
-  const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
   const hasAnyCandidates =
     replaceFiles.length + addFiles.length + deleteFiles.length + skippedFiles.length > 0;
-  const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
-  const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
-  const filteredDelete = filterLocalProjectManagerReviewItems(deleteFiles, filterQuery);
-  const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
-  const selectableSkipped = filteredSkipped.filter(
-    (item) => String(item?.changeType || "").toLowerCase() !== "deleted" && !item?.lockWarning
-  );
-  const skippedSection = filteredSkipped.length
-    ? createLocalProjectManagerReviewSection(
-        "Not copied",
-        filteredSkipped,
-        "",
-        describeSkippedLocalProjectManagerReviewFile,
-        {
-          selectable: true,
-          onToggle: toggleLocalProjectManagerReviewCandidate,
-          bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
-          onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
-        }
-      )
-    : null;
-  const totalFiles = replaceFiles.length + addFiles.length + deleteFiles.length;
-  if (!totalFiles) {
-    if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
-    container.appendChild(
+  const resultsHost = el("div", { className: "local-project-manager-review-results" });
+  const renderResults = () => {
+    const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
+    const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
+    const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
+    const filteredDelete = filterLocalProjectManagerReviewItems(deleteFiles, filterQuery);
+    const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
+    const selectableSkipped = filteredSkipped.filter(
+      (item) => String(item?.changeType || "").toLowerCase() !== "deleted" && !item?.lockWarning
+    );
+    const skippedSection = filteredSkipped.length
+      ? createLocalProjectManagerReviewSection(
+          "Not copied",
+          filteredSkipped,
+          "",
+          describeSkippedLocalProjectManagerReviewFile,
+          {
+            selectable: true,
+            onToggle: toggleLocalProjectManagerReviewCandidate,
+            bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
+            onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
+          }
+        )
+      : null;
+    const totalFiles = replaceFiles.length + addFiles.length + deleteFiles.length;
+    resultsHost.replaceChildren();
+    if (!totalFiles) {
+      resultsHost.appendChild(
+        el("div", {
+          className: "local-project-manager-empty",
+          textContent: skippedFiles.length
+            ? "No local changes are selected. Check items below to include them."
+            : "No local changes are ready to copy to the server.",
+        })
+      );
+      if (skippedSection) resultsHost.appendChild(skippedSection);
+      return;
+    }
+
+    const activeSectionOpts = {
+      selectable: true,
+      onToggle: toggleLocalProjectManagerReviewCandidate,
+      bulkActionLabel: "Clear all",
+      onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
+    };
+
+    resultsHost.appendChild(
       el("div", {
-        className: "local-project-manager-empty",
-        textContent: skippedFiles.length
-          ? "No local changes are selected. Check items below to include them."
-          : "No local changes are ready to copy to the server.",
+        className: "local-project-manager-review-summary",
+        textContent: `${replaceFiles.length} file${
+          replaceFiles.length === 1 ? "" : "s"
+        } will replace server files. ${addFiles.length} file${
+          addFiles.length === 1 ? "" : "s"
+        } will be added to the server.${
+          deleteFiles.length
+            ? ` ${deleteFiles.length} file${deleteFiles.length === 1 ? "" : "s"} will be deleted from the server.`
+            : ""
+        }`,
       })
     );
-    if (skippedSection) container.appendChild(skippedSection);
-    return;
-  }
-
-  const activeSectionOpts = {
-    selectable: true,
-    onToggle: toggleLocalProjectManagerReviewCandidate,
-    bulkActionLabel: "Clear all",
-    onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
-  };
-
-  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
-  container.appendChild(
-    el("div", {
-      className: "local-project-manager-review-summary",
-      textContent: `${replaceFiles.length} file${
-        replaceFiles.length === 1 ? "" : "s"
-      } will replace server files. ${addFiles.length} file${
-        addFiles.length === 1 ? "" : "s"
-      } will be added to the server.${
-        deleteFiles.length
-          ? ` ${deleteFiles.length} file${deleteFiles.length === 1 ? "" : "s"} will be deleted from the server.`
-          : ""
-      }`,
-    })
-  );
-  container.appendChild(
-    createLocalProjectManagerReviewSection(
-      "Replace on server",
-      filteredReplace,
-      filterQuery ? "No matching server replacements." : "No server files will be replaced.",
-      "Will replace server file",
-      activeSectionOpts
-    )
-  );
-  container.appendChild(
-    createLocalProjectManagerReviewSection(
-      "Add to server",
-      filteredAdd,
-      filterQuery ? "No matching additions." : "No files will be added to the server.",
-      "Will be added to server",
-      activeSectionOpts
-    )
-  );
-  if (filteredDelete.length) {
-    container.appendChild(
+    resultsHost.appendChild(
       createLocalProjectManagerReviewSection(
-        "Delete from server",
-        filteredDelete,
-        "",
-        "Deleted locally. Will be deleted from the server (a backup is kept)",
+        "Replace on server",
+        filteredReplace,
+        filterQuery ? "No matching server replacements." : "No server files will be replaced.",
+        "Will replace server file",
         activeSectionOpts
       )
     );
-  }
-  if (skippedSection) container.appendChild(skippedSection);
+    resultsHost.appendChild(
+      createLocalProjectManagerReviewSection(
+        "Add to server",
+        filteredAdd,
+        filterQuery ? "No matching additions." : "No files will be added to the server.",
+        "Will be added to server",
+        activeSectionOpts
+      )
+    );
+    if (filteredDelete.length) {
+      resultsHost.appendChild(
+        createLocalProjectManagerReviewSection(
+          "Delete from server",
+          filteredDelete,
+          "",
+          "Deleted locally. Will be deleted from the server (a backup is kept)",
+          activeSectionOpts
+        )
+      );
+    }
+    if (skippedSection) resultsHost.appendChild(skippedSection);
+  };
+  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar(renderResults));
+  renderResults();
+  container.appendChild(resultsHost);
 }
 
 function getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState = null) {
@@ -24515,78 +24650,83 @@ function renderLocalProjectManagerPullFromServerReview(container, copyToLocalSta
 
   const { replaceFiles, addFiles, skippedFiles } =
     getLocalProjectManagerPullFromServerReviewGroups(copyToLocalState);
-  const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
   const hasAnyCandidates = replaceFiles.length + addFiles.length + skippedFiles.length > 0;
-  const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
-  const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
-  const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
-  const selectableSkipped = filteredSkipped.filter((item) => !item?.lockWarning);
-  const skippedSection = filteredSkipped.length
-    ? createLocalProjectManagerReviewSection(
-        "Not copied",
-        filteredSkipped,
-        "",
-        describeSkippedLocalProjectManagerPullFile,
-        {
-          selectable: true,
-          onToggle: toggleLocalProjectManagerReviewCandidate,
-          bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
-          onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
-        }
-      )
-    : null;
-  const totalFiles = replaceFiles.length + addFiles.length;
-  if (!totalFiles) {
-    if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
-    container.appendChild(
+  const resultsHost = el("div", { className: "local-project-manager-review-results" });
+  const renderResults = () => {
+    const filterQuery = copyProjectLocallyDialogState.reviewFilterQuery || "";
+    const filteredReplace = filterLocalProjectManagerReviewItems(replaceFiles, filterQuery);
+    const filteredAdd = filterLocalProjectManagerReviewItems(addFiles, filterQuery);
+    const filteredSkipped = filterLocalProjectManagerReviewItems(skippedFiles, filterQuery);
+    const selectableSkipped = filteredSkipped.filter((item) => !item?.lockWarning);
+    const skippedSection = filteredSkipped.length
+      ? createLocalProjectManagerReviewSection(
+          "Not copied",
+          filteredSkipped,
+          "",
+          describeSkippedLocalProjectManagerPullFile,
+          {
+            selectable: true,
+            onToggle: toggleLocalProjectManagerReviewCandidate,
+            bulkActionLabel: selectableSkipped.length > 1 ? "Select all" : "",
+            onBulkAction: () => setLocalProjectManagerReviewCandidatesSelected(selectableSkipped, true),
+          }
+        )
+      : null;
+    const totalFiles = replaceFiles.length + addFiles.length;
+    resultsHost.replaceChildren();
+    if (!totalFiles) {
+      resultsHost.appendChild(
+        el("div", {
+          className: "local-project-manager-empty",
+          textContent: skippedFiles.length
+            ? "No server updates are selected. Check items below to include them."
+            : "No server updates are ready to pull locally.",
+        })
+      );
+      if (skippedSection) resultsHost.appendChild(skippedSection);
+      return;
+    }
+
+    const activeSectionOpts = {
+      selectable: true,
+      onToggle: toggleLocalProjectManagerReviewCandidate,
+      bulkActionLabel: "Clear all",
+      onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
+    };
+
+    resultsHost.appendChild(
       el("div", {
-        className: "local-project-manager-empty",
-        textContent: skippedFiles.length
-          ? "No server updates are selected. Check items below to include them."
-          : "No server updates are ready to pull locally.",
+        className: "local-project-manager-review-summary",
+        textContent: `${replaceFiles.length} file${
+          replaceFiles.length === 1 ? "" : "s"
+        } will update local copies (backed up first). ${addFiles.length} file${
+          addFiles.length === 1 ? "" : "s"
+        } will be added locally.`,
       })
     );
-    if (skippedSection) container.appendChild(skippedSection);
-    return;
-  }
-
-  const activeSectionOpts = {
-    selectable: true,
-    onToggle: toggleLocalProjectManagerReviewCandidate,
-    bulkActionLabel: "Clear all",
-    onBulkAction: (items) => setLocalProjectManagerReviewCandidatesSelected(items, false),
+    resultsHost.appendChild(
+      createLocalProjectManagerReviewSection(
+        "Update local copy",
+        filteredReplace,
+        filterQuery ? "No matching local updates." : "No local files will be replaced.",
+        "Newer on server — will update local copy",
+        activeSectionOpts
+      )
+    );
+    resultsHost.appendChild(
+      createLocalProjectManagerReviewSection(
+        "Add to local copy",
+        filteredAdd,
+        filterQuery ? "No matching additions." : "No new files will be added locally.",
+        "Missing locally — will be copied from server",
+        activeSectionOpts
+      )
+    );
+    if (skippedSection) resultsHost.appendChild(skippedSection);
   };
-
-  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar());
-  container.appendChild(
-    el("div", {
-      className: "local-project-manager-review-summary",
-      textContent: `${replaceFiles.length} file${
-        replaceFiles.length === 1 ? "" : "s"
-      } will update local copies (backed up first). ${addFiles.length} file${
-        addFiles.length === 1 ? "" : "s"
-      } will be added locally.`,
-    })
-  );
-  container.appendChild(
-    createLocalProjectManagerReviewSection(
-      "Update local copy",
-      filteredReplace,
-      filterQuery ? "No matching local updates." : "No local files will be replaced.",
-      "Newer on server — will update local copy",
-      activeSectionOpts
-    )
-  );
-  container.appendChild(
-    createLocalProjectManagerReviewSection(
-      "Add to local copy",
-      filteredAdd,
-      filterQuery ? "No matching additions." : "No new files will be added locally.",
-      "Missing locally — will be copied from server",
-      activeSectionOpts
-    )
-  );
-  if (skippedSection) container.appendChild(skippedSection);
+  if (hasAnyCandidates) container.appendChild(createLocalProjectManagerFilterBar(renderResults));
+  renderResults();
+  container.appendChild(resultsHost);
 }
 
 async function openLocalProjectManagerConflictFile(filePath) {
@@ -34651,13 +34791,36 @@ function removeProject(i, { skipConfirm = false } = {}) {
       closePageView();
     }
 
-    // 3. Delete managed page workbooks
+    // 3. Remove from in-memory db and save BEFORE destroying backend workbooks/records
+    const currentIndex = db.indexOf(project);
+    if (currentIndex >= 0) {
+      db.splice(currentIndex, 1);
+    }
+
+    const cachedLocalChanges =
+      window.localProjectChanges && project.id ? window.localProjectChanges[project.id] : undefined;
+    if (cachedLocalChanges !== undefined) {
+      delete window.localProjectChanges[project.id];
+    }
+
+    const savedOk = await save();
+    if (savedOk === false) {
+      if (currentIndex >= 0) db.splice(currentIndex, 0, project);
+      if (cachedLocalChanges !== undefined && project.id) {
+        window.localProjectChanges[project.id] = cachedLocalChanges;
+      }
+      render();
+      toast(`Could not delete "${projectTitle}" — failed to save tasks.json.`, 6000);
+      return;
+    }
+
+    // 4. Delete managed page workbooks now that the DB removal is persisted
     const cleanupResult = await deleteManagedPageWorkbooks([
       project,
       ...getProjectSubpages(project),
     ]);
 
-    // 4. Backend database / checklist cleanup
+    // 5. Backend database / checklist cleanup
     if (window.pywebview?.api?.delete_project) {
       try {
         await window.pywebview.api.delete_project(project.id, project.name);
@@ -34666,23 +34829,7 @@ function removeProject(i, { skipConfirm = false } = {}) {
       }
     }
 
-    // 5. Remove from in-memory db
-    const currentIndex = db.indexOf(project);
-    if (currentIndex >= 0) {
-      db.splice(currentIndex, 1);
-    }
-
-    // 6. Clean local changes cache
-    if (
-      window.localProjectChanges &&
-      project.id &&
-      window.localProjectChanges[project.id]
-    ) {
-      delete window.localProjectChanges[project.id];
-    }
-
-    // 7. Save and re-render
-    await save();
+    // 6. Re-render and notify
     render();
     toast(`Project "${projectTitle}" deleted.`);
     reportPageWorkbookCleanup(cleanupResult);
@@ -34756,25 +34903,26 @@ function onSaveProject() {
   const mode = dlg?.dataset.mode || "full";
   if (typeof validateProjectTutorialForm === "function" && !validateProjectTutorialForm(mode)) return;
 
+  clearModalFieldErrors();
+  const idVal = document.getElementById("f_id").value.trim();
+  const nameVal = document.getElementById("f_name").value.trim();
+  let hasError = false;
+  if (!idVal) {
+    showModalFieldError("f_id", "Project ID is required.");
+    hasError = true;
+  }
+  if (!nameVal) {
+    showModalFieldError("f_name", "Project Name is required.");
+    hasError = true;
+  }
+  if (hasError) {
+    const firstErr = document.querySelector("#editDlg input.has-field-error");
+    firstErr?.focus();
+    toast("Fill required fields to continue.");
+    return;
+  }
+
   if (mode === "create-basics") {
-    clearModalFieldErrors();
-    const idVal = document.getElementById("f_id").value.trim();
-    const nameVal = document.getElementById("f_name").value.trim();
-    let hasError = false;
-    if (!idVal) {
-      showModalFieldError("f_id", "Project ID is required.");
-      hasError = true;
-    }
-    if (!nameVal) {
-      showModalFieldError("f_name", "Project Name is required.");
-      hasError = true;
-    }
-    if (hasError) {
-      const firstErr = document.querySelector("#editDlg input.has-field-error");
-      firstErr?.focus();
-      toast("Fill required fields to continue.");
-      return;
-    }
     const data = readForm();
     _aiMatchSnapshot = null;
     db.push(data);
@@ -35187,14 +35335,14 @@ function addDeliverableCard(deliverable, options = {}) {
     dateInput.addEventListener('change', handleDateEdit);
   });
 
-  // Wire summary row toggle, leaving nested action buttons to handle their own input.
-  const summary = card.querySelector(".deliverable-card-summary");
-  if (summary) {
-    summary.addEventListener("click", (e) => {
+  // Wire summary row toggle on the sibling toggle element (valid ARIA, separate from Remove button).
+  const toggle = card.querySelector(".deliverable-card-toggle") || card.querySelector(".deliverable-card-summary");
+  if (toggle) {
+    toggle.addEventListener("click", (e) => {
       if (e.target.closest("button")) return;
       toggleModalDeliverableCard(card);
     });
-    summary.addEventListener("keydown", (e) => {
+    toggle.addEventListener("keydown", (e) => {
       if (e.target.closest("button")) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -35293,12 +35441,12 @@ function refreshModalDeliverableSummary(card) {
 
 function toggleModalDeliverableCard(card, expanded) {
   if (!card) return;
-  const summary = card.querySelector(".deliverable-card-summary");
-  const chevron = summary?.querySelector(".deliverable-card-chevron");
+  const toggle = card.querySelector(".deliverable-card-toggle") || card.querySelector(".deliverable-card-summary");
+  const chevron = card.querySelector(".deliverable-card-chevron");
   const next =
     expanded === undefined ? !card.classList.contains("is-expanded") : !!expanded;
   card.classList.toggle("is-expanded", next);
-  if (summary) summary.setAttribute("aria-expanded", String(next));
+  if (toggle) toggle.setAttribute("aria-expanded", String(next));
   if (chevron) chevron.textContent = next ? "▾" : "▸";
 }
 
@@ -36291,9 +36439,13 @@ function openGlobalPageCreateMenu(anchor) {
   menu.querySelector("button")?.focus();
 }
 
-function promptCreateGlobalPage(kind = "") {
+async function promptCreateGlobalPage(kind = "") {
   const label = kind === "canvas" ? "canvas" : "page";
-  const name = prompt(`Enter a title for the new ${label}:`);
+  const name = await promptAction(`Enter a title for the new ${label}:`, {
+    title: kind === "canvas" ? "New canvas" : "New page",
+    placeholder: "Untitled",
+    confirmLabel: "Create",
+  });
   if (name === null) return;
   const page = createGlobalPage({ title: name.trim() || "Untitled", kind });
   globalPages.push(page);
@@ -36464,9 +36616,13 @@ function syncChecklistMenuUi() {
   });
 }
 
-function handleCreateBlankChecklist() {
+async function handleCreateBlankChecklist() {
   checklistCreateMenuOpen = false;
-  const name = prompt("Enter name for new checklist:");
+  const name = await promptAction("Enter name for new checklist:", {
+    title: "New checklist",
+    placeholder: "Checklist name",
+    confirmLabel: "Create",
+  });
   if (!name || !name.trim()) {
     renderChecklistTabs();
     renderChecklistsView();
@@ -44504,6 +44660,7 @@ function setScratchpadOpen(open) {
     if (btn) btn.classList.remove("is-active");
     clearScratchpadSelectedImage();
   }
+  window.aciesAiAssistant?.refreshLayout?.();
 }
 function toggleScratchpad() {
   const panel = document.getElementById("scratchpadPanel");
@@ -45336,7 +45493,12 @@ function initTabbedInterfaces() {
 
     document
       .querySelectorAll(".main-tab-btn")
-      .forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+      .forEach((b) => {
+        const isActive = b.dataset.tab === tab;
+        b.classList.toggle("active", isActive);
+        if (isActive) b.setAttribute("aria-current", "page");
+        else b.removeAttribute("aria-current");
+      });
     document.querySelectorAll(".tab-panel").forEach((p) => {
       p.hidden = p.id !== `${tab}-panel`;
       p.classList.toggle("active", p.id === `${tab}-panel`);
@@ -45392,12 +45554,11 @@ function initToolCardDetailsToggles() {
       }
     }
 
-    // If description exists, create question mark help hover menu
+    // If description exists, create question mark help hover menu as a real <button>
     if (descriptionText && !card.querySelector(".tool-card-help")) {
-      const helpBtn = document.createElement("div");
+      const helpBtn = document.createElement("button");
+      helpBtn.type = "button";
       helpBtn.className = "tool-card-help";
-      helpBtn.setAttribute("role", "button");
-      helpBtn.setAttribute("tabindex", "0");
       helpBtn.setAttribute("aria-label", `${headerText} info`);
 
       const helpIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -45424,6 +45585,26 @@ function initToolCardDetailsToggles() {
 
     // Wrap header and status inside tool-card-info so status renders cleanly under the title
     const content = card.querySelector(".tool-card-content");
+    if (content) {
+      // Keep the primary launch action separate from .tool-card-actions buttons (valid ARIA).
+      card.removeAttribute("role");
+      card.removeAttribute("tabindex");
+      if (!content.hasAttribute("role")) content.setAttribute("role", "button");
+      if (!content.hasAttribute("tabindex")) content.setAttribute("tabindex", "0");
+      if (headerText && !content.hasAttribute("aria-label")) {
+        content.setAttribute("aria-label", headerText);
+      }
+      if (content.dataset.toolLaunchKeyReady !== "true") {
+        content.dataset.toolLaunchKeyReady = "true";
+        content.addEventListener("keydown", (event) => {
+          if (event.target !== content) return;
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          event.stopPropagation();
+          content.click();
+        });
+      }
+    }
     if (content && headerEl) {
       let infoWrap = content.querySelector(".tool-card-info");
       if (!infoWrap) {
@@ -47184,8 +47365,48 @@ function initEventListeners() {
   document.getElementById("settingsBtn").onclick = async () => {
     hideSetupHelpBanner(); // Hide the banner when user manually opens settings
     await populateSettingsModal();
+    if (typeof ensureBundlesRendered === "function") void ensureBundlesRendered();
     document.getElementById("settingsDlg").showModal();
   };
+  document.getElementById("openToolsPluginsSettingsBtn")?.addEventListener("click", async () => {
+    hideSetupHelpBanner();
+    await populateSettingsModal();
+    if (typeof ensureBundlesRendered === "function") void ensureBundlesRendered();
+    const dlg = document.getElementById("settingsDlg");
+    if (dlg && !dlg.open) dlg.showModal();
+    document.querySelector('#settingsDlg [aria-controls="settings-page-tools"]')?.click();
+    setTimeout(() => {
+      document.getElementById("commands-container")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 100);
+  });
+  document.getElementById("tsToolbarAddBtn")?.addEventListener("click", () => {
+    document.getElementById("addTimesheetEntryBtn")?.click();
+  });
+  const tsPanel = document.getElementById("timesheets-panel");
+  const tsWeekendsBtn = document.getElementById("tsToggleWeekendsBtn");
+  const applyWeekendsPreference = (showWeekends) => {
+    if (tsPanel) {
+      if (showWeekends) delete tsPanel.dataset.hideWeekends;
+      else tsPanel.dataset.hideWeekends = "true";
+    }
+    if (tsWeekendsBtn) {
+      tsWeekendsBtn.textContent = showWeekends ? "Hide weekends" : "Show weekends";
+      tsWeekendsBtn.setAttribute("aria-pressed", String(!showWeekends));
+    }
+  };
+  let initialShowWeekends = true;
+  try {
+    initialShowWeekends = localStorage.getItem("acies-timesheets-show-weekends") !== "0";
+  } catch (_) {}
+  applyWeekendsPreference(initialShowWeekends);
+  tsWeekendsBtn?.addEventListener("click", () => {
+    const currentlyHidden = tsPanel?.dataset.hideWeekends === "true";
+    const nextShow = currentlyHidden;
+    applyWeekendsPreference(nextShow);
+    try {
+      localStorage.setItem("acies-timesheets-show-weekends", nextShow ? "1" : "0");
+    } catch (_) {}
+  });
   document.getElementById("settingsDlg").addEventListener("close", () => {
     if (typeof debouncedSaveUserSettings?.flush === "function") {
       debouncedSaveUserSettings.flush();
@@ -49414,11 +49635,28 @@ function initEventListeners() {
     document.getElementById("btnDeleteConfirm").disabled =
       e.target.value !== "DELETE";
   };
-  document.getElementById("btnDeleteConfirm").onclick = () => {
-    db = [];
-    save();
-    render();
-    closeDlg("deleteDlg");
+  document.getElementById("btnDeleteConfirm").onclick = async () => {
+    const btn = document.getElementById("btnDeleteConfirm");
+    if (btn?.disabled) return;
+    const backup = db.slice();
+    if (btn) btn.disabled = true;
+    try {
+      db = [];
+      const ok = await save();
+      if (ok === false) {
+        db = backup;
+        toast("Could not delete projects — failed to save tasks.json.", 6000);
+        return;
+      }
+      render();
+      toast("All projects deleted.");
+      closeDlg("deleteDlg");
+    } catch (e) {
+      db = backup;
+      toast("Error deleting projects.", 6000);
+    } finally {
+      if (btn) btn.disabled = document.getElementById("deleteConfirmInput")?.value !== "DELETE";
+    }
   };
 
   document.getElementById("btnDeleteAllNotes").onclick = () => {
@@ -49431,6 +49669,9 @@ function initEventListeners() {
       e.target.value !== "DELETE";
   };
   document.getElementById("btnDeleteNotesConfirm").onclick = async () => {
+    const btn = document.getElementById("btnDeleteNotesConfirm");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       const response = await window.pywebview.api.delete_all_notes();
       if (response.status === "success") {
@@ -49443,6 +49684,8 @@ function initEventListeners() {
       }
     } catch (e) {
       toast("Error deleting notes data.");
+    } finally {
+      if (btn) btn.disabled = document.getElementById("deleteNotesConfirmInput")?.value !== "DELETE";
     }
     closeDlg("deleteNotesDlg");
   };
@@ -49468,6 +49711,9 @@ function initEventListeners() {
       e.target.value !== "UNINSTALL";
   };
   document.getElementById("btnUninstallPluginsConfirm").onclick = async () => {
+    const btn = document.getElementById("btnUninstallPluginsConfirm");
+    if (btn?.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       const response = await window.pywebview.api.uninstall_all_plugins();
       if (response.status === "success") {
@@ -49481,6 +49727,8 @@ function initEventListeners() {
       }
     } catch (e) {
       toast("Error uninstalling plugins.");
+    } finally {
+      if (btn) btn.disabled = document.getElementById("uninstallPluginsConfirmInput")?.value !== "UNINSTALL";
     }
     closeDlg("uninstallPluginsDlg");
   };
@@ -51217,6 +51465,7 @@ function handlePageSlashKeydown(event) {
   const commands = getPageSlashCommands(pageSlashState.query);
   if (event.key === "Escape") {
     event.preventDefault();
+    event.stopPropagation();
     closePageSlashMenu();
     return true;
   }
@@ -51415,12 +51664,17 @@ function normalizePageLinkHref(url) {
   if (/^\/\//.test(raw)) return `https:${raw}`;
   return `https://${raw}`;
 }
-function insertPageLink() {
+async function insertPageLink() {
   const editor = getPageEditorEl();
   if (!editor) return;
-  // Capture the selection BEFORE prompt() steals focus and collapses it.
+  // Capture the selection BEFORE opening the modal steals focus and collapses it.
   savePageSelection(editor);
-  const url = window.prompt("Link URL", "https://");
+  const url = await promptAction("Enter the link URL:", {
+    title: "Insert link",
+    defaultValue: "https://",
+    placeholder: "https://example.com",
+    confirmLabel: "Insert link",
+  });
   if (!url || !url.trim() || url.trim() === "https://") return;
   const href = normalizePageLinkHref(url);
   const range = restorePageSelection(editor);
@@ -51619,6 +51873,7 @@ function handlePageLinkKeydown(event) {
   const matches = getPageLinkMatches(pageLinkState.query);
   if (event.key === "Escape") {
     event.preventDefault();
+    event.stopPropagation();
     closePageLinkMenu();
     return true;
   }
@@ -52644,6 +52899,25 @@ function updateCanvasViewTransform() {
   world.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
   const label = document.getElementById("pageCanvasZoomLabel");
   if (label) label.textContent = `${Math.round(scale * 100)}%`;
+  const recoverBtn = document.getElementById("pageCanvasRecoverBtn");
+  const viewport = getPageCanvasViewportEl();
+  if (recoverBtn && viewport && viewport.clientWidth > 0 && viewport.clientHeight > 0) {
+    if (!canvas.nodes.length) {
+      recoverBtn.hidden = true;
+    } else {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      const anyVisible = canvas.nodes.some((node) => {
+        const rect = getCanvasNodeRect(node);
+        const left = rect.x * scale + x;
+        const top = rect.y * scale + y;
+        const right = (rect.x + rect.w) * scale + x;
+        const bottom = (rect.y + rect.h) * scale + y;
+        return right > 0 && bottom > 0 && left < vw && top < vh;
+      });
+      recoverBtn.hidden = anyVisible;
+    }
+  }
 }
 
 function updateCanvasEmptyHint() {
@@ -53802,6 +54076,16 @@ function ensurePageCanvasReady() {
     e.target.value = "";
   });
   document.getElementById("pageCanvasZoomFitBtn")?.addEventListener("click", fitCanvasView);
+  document.getElementById("pageCanvasRecoverBtn")?.addEventListener("click", fitCanvasView);
+  const zoomCanvasFromCenter = (factor) => {
+    const canvas = getPageCanvasData();
+    const viewport = getPageCanvasViewportEl();
+    if (!canvas || !viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    applyCanvasZoom(canvas.view.scale * factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+  };
+  document.getElementById("pageCanvasZoomOutBtn")?.addEventListener("click", () => zoomCanvasFromCenter(1 / 1.25));
+  document.getElementById("pageCanvasZoomInBtn")?.addEventListener("click", () => zoomCanvasFromCenter(1.25));
 }
 
 function renderPageCanvasView() {
@@ -53825,6 +54109,7 @@ function renderPageCanvasView() {
   renderCanvasNodes();
   renderCanvasEdges();
   updateCanvasViewTransform();
+  requestAnimationFrame(() => updateCanvasViewTransform());
   setTimeout(() => getPageCanvasViewportEl()?.focus(), 0);
 }
 

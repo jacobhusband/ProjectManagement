@@ -26,13 +26,14 @@ function runFilter(value, items, options = {}) {
     industryCommandDock: dock,
     getVisibleCommandDockItems: () => dock.items.filter(item => !item.node.hidden),
     setCommandDockActive: index => { dock.activeIndex = index; },
+    updateCommandDockSmartHint: () => {},
   });
+  const smartStart = source.indexOf('function parseCommandDockQuery(');
+  const smartEnd = source.indexOf('\nfunction updateCommandDockSmartHint(', smartStart);
+  assert.ok(smartStart >= 0 && smartEnd > smartStart, 'command dock search helpers exist');
   vm.runInContext(
     [
-      extract('parseCommandDockQuery'),
-      extract('isCommandDockTargetItem'),
-      extract('commandDockWithinOneEdit'),
-      extract('scoreCommandDockMatch'),
+      source.slice(smartStart, smartEnd),
       extract('filterCommandDock'),
       'filterCommandDock();',
     ].join('\n'),

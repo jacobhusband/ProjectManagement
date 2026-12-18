@@ -22,7 +22,7 @@ body.psa-modal-open {
 }
 
 .psa-dialog::backdrop {
-  background: rgba(2, 8, 6, 0.78);
+  background: var(--backdrop-bg, rgba(2, 8, 6, 0.78));
   backdrop-filter: blur(3px);
 }
 
@@ -154,13 +154,13 @@ body.psa-modal-open {
 }
 
 .psa-model-pill.is-warn {
-  color: #f59e0b;
+  color: var(--warning, #f59e0b);
   background: rgba(245, 158, 11, 0.12);
   border-color: rgba(245, 158, 11, 0.35);
 }
 
 .psa-model-pill.is-warn .psa-model-dot {
-  background: #f59e0b;
+  background: var(--warning, #f59e0b);
 }
 
 /* Main Content Views */
@@ -225,7 +225,7 @@ body.psa-modal-open {
   max-width: 420px;
   height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--text) 14%, transparent);
   overflow: hidden;
 }
 
@@ -263,7 +263,7 @@ body.psa-modal-open {
   font-size: 11.5px;
   line-height: 1.4;
   border-bottom: 1px solid var(--glass-border);
-  background: color-mix(in srgb, #f59e0b 11%, var(--modal-bg));
+  background: var(--warning-bg, color-mix(in srgb, #f59e0b 11%, var(--modal-bg)));
   flex-shrink: 0;
 }
 
@@ -291,7 +291,7 @@ body.psa-modal-open {
   padding: 1px 6px;
   font-size: 9.5px;
   font-weight: 700;
-  color: #fbbf24;
+  color: var(--warning, #fbbf24);
   background: rgba(0, 0, 0, 0.84);
   border: 1px solid rgba(245, 158, 11, 0.65);
   border-radius: 5px;
@@ -465,7 +465,7 @@ body.psa-modal-open {
 }
 
 .psa-conf-badge.is-low {
-  color: #fbbf24;
+  color: var(--warning, #fbbf24);
   border-color: rgba(245, 158, 11, 0.65);
 }
 
@@ -770,7 +770,7 @@ body.psa-modal-open {
 }
 
 .psa-thumb-btn:hover {
-  background: color-mix(in srgb, var(--accent) 82%, #000);
+  background: var(--accent-hover, color-mix(in srgb, var(--accent) 82%, #000));
   border-color: var(--accent);
 }
 
@@ -1140,7 +1140,7 @@ body.psa-modal-open {
   grid-template-rows: auto minmax(0, 1fr) auto;
   min-width: 0;
   min-height: 0;
-  background: #0b0f0e;
+  background: var(--bg-tertiary, #0b0f0e);
 }
 
 .psa-viewer-toolbar {
@@ -1149,7 +1149,7 @@ body.psa-modal-open {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 12px;
-  background: color-mix(in srgb, var(--bg-secondary) 90%, #000);
+  background: var(--bg-secondary);
   border-bottom: 1px solid var(--glass-border);
 }
 
@@ -1245,7 +1245,7 @@ body.psa-modal-open {
   gap: 8px;
   padding: 8px 10px;
   overflow-x: auto;
-  background: color-mix(in srgb, var(--bg-secondary) 92%, #000);
+  background: var(--bg-secondary);
   border-top: 1px solid var(--glass-border);
 }
 
@@ -1340,7 +1340,7 @@ body.psa-modal-open {
   font-size: 10px;
   font-weight: 700;
   border-radius: 999px;
-  color: #fbbf24;
+  color: var(--warning, #fbbf24);
   background: rgba(245, 158, 11, 0.16);
 }
 
@@ -1352,7 +1352,7 @@ body.psa-modal-open {
   padding: 7px 12px;
   font-size: 12px;
   border-bottom: 1px solid var(--glass-border);
-  background: color-mix(in srgb, #f59e0b 10%, var(--modal-bg));
+  background: var(--warning-bg, color-mix(in srgb, #f59e0b 10%, var(--modal-bg)));
 }
 
 .psa-alert-bar.is-clean {
@@ -1535,12 +1535,12 @@ body.psa-modal-open {
 }
 
 .psa-slot-estimated .psa-kva-input {
-  color: #38bdf8;
+  color: var(--info, #38bdf8);
   font-weight: 600;
 }
 
 .psa-slot-focus {
-  box-shadow: inset 0 0 0 2px #f59e0b;
+  box-shadow: inset 0 0 0 2px var(--warning, #f59e0b);
 }
 
 .psa-flag-dot {
@@ -1553,7 +1553,7 @@ body.psa-modal-open {
 }
 
 .psa-flag-dot.medium {
-  background: #f59e0b;
+  background: var(--warning, #f59e0b);
 }
 
 .psa-flag-dot.low {
@@ -1598,7 +1598,7 @@ body.psa-modal-open {
 }
 
 .psa-metric.is-warn strong {
-  color: #f59e0b;
+  color: var(--warning, #f59e0b);
 }
 
 /* Footer (Export / Run Controls) */
@@ -1625,7 +1625,7 @@ body.psa-modal-open {
 }
 
 .psa-footer-status.is-error {
-  color: #f87171;
+  color: var(--danger, #f87171);
   font-weight: 600;
 }
 
@@ -1689,7 +1689,7 @@ body.psa-modal-open {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 16px;
-  background: color-mix(in srgb, var(--bg-secondary) 92%, #000);
+  background: var(--bg-secondary);
   border-bottom: 1px solid var(--glass-border);
 }
 
@@ -1720,7 +1720,7 @@ body.psa-modal-open {
 }
 
 .psa-lightbox-controls .is-crop-active {
-  color: #fff;
+  color: var(--btn-text-on-accent, #fff);
   background: var(--accent);
   border-color: var(--accent);
 }
@@ -1798,7 +1798,7 @@ body.psa-modal-open {
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 16px;
-  background: color-mix(in srgb, var(--bg-secondary) 94%, #000);
+  background: var(--bg-secondary);
   border-top: 1px solid var(--glass-border);
 }
 
@@ -1860,7 +1860,7 @@ body.psa-modal-open {
   flex-shrink: 0;
   font-size: 16px;
   font-weight: 800;
-  color: #fbbf24;
+  color: var(--warning, #fbbf24);
   background: rgba(245, 158, 11, 0.16);
   border: 1px solid rgba(245, 158, 11, 0.42);
   border-radius: 10px;
@@ -1904,8 +1904,8 @@ body.psa-modal-open {
 }
 
 .psa-checkup-row:hover {
-  border-color: rgba(245, 158, 11, 0.6);
-  background: color-mix(in srgb, #f59e0b 8%, var(--bg-secondary));
+  border-color: color-mix(in srgb, var(--warning, #f59e0b) 60%, transparent);
+  background: var(--warning-bg, color-mix(in srgb, #f59e0b 8%, var(--bg-secondary)));
 }
 
 .psa-checkup-row-title {
@@ -1924,7 +1924,7 @@ body.psa-modal-open {
   flex-shrink: 0;
   font-size: 11px;
   font-weight: 600;
-  color: #fbbf24;
+  color: var(--warning, #fbbf24);
   align-self: center;
 }
 

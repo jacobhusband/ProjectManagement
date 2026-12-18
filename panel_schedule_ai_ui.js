@@ -969,16 +969,37 @@
     }
   }
 
-  function removeDetectedDuplicates() {
+  async function removeDetectedDuplicates() {
     if (!state.duplicateIds.size) return;
+    const dupeCount = state.duplicateIds.size;
+    if (typeof window.confirmAction === "function") {
+      const ok = await window.confirmAction(
+        state.workflow === "field_photos"
+          ? "Duplicate photos will be moved to the Ignored tray so you can restore them later."
+          : "Duplicate drawing sources will be removed from this run.",
+        {
+          title: `Remove ${dupeCount} duplicate${dupeCount === 1 ? "" : "s"}?`,
+          confirmLabel: state.workflow === "field_photos" ? "Move to Ignored" : "Remove duplicates",
+        }
+      );
+      if (!ok) return;
+    }
     let removed = 0;
     if (state.workflow === "field_photos") {
       const grp = getActiveFieldGroup();
       if (grp) {
+        if (!Array.isArray(grp.ignored)) grp.ignored = [];
         for (const bucket of FIELD_BUCKETS) {
-          const before = grp.buckets[bucket].length;
-          grp.buckets[bucket] = grp.buckets[bucket].filter((it) => !state.duplicateIds.has(it.id));
-          removed += before - grp.buckets[bucket].length;
+          const kept = [];
+          for (const it of grp.buckets[bucket]) {
+            if (state.duplicateIds.has(it.id)) {
+              grp.ignored.push({ ...it, bucket });
+              removed += 1;
+            } else {
+              kept.push(it);
+            }
+          }
+          grp.buckets[bucket] = kept;
         }
       }
     } else {
@@ -988,7 +1009,12 @@
     }
     state.duplicateIds = new Set();
     renderAll();
-    setStatus(`Removed ${removed} duplicate image${removed === 1 ? "" : "s"}.`, "success");
+    setStatus(
+      state.workflow === "field_photos"
+        ? `Moved ${removed} duplicate image${removed === 1 ? "" : "s"} to Ignored.`
+        : `Removed ${removed} duplicate image${removed === 1 ? "" : "s"}.`,
+      "success"
+    );
   }
 
   // ------------------------------------------------------------------
@@ -1100,6 +1126,7 @@
       if (!state.bgJob.running) return;
 
       if (status?.status === "running") {
+        state.bgJob.pollErrors = 0;
         state.bgJob.progress = Number(status.progress) || state.bgJob.progress;
         state.bgJob.message = status.message || state.bgJob.message;
         renderBgProgressBanner();
@@ -1154,10 +1181,25 @@
         notify(errMsg, 6000);
       }
     } catch (err) {
-      // Transient polling hiccup: retry briefly
-      if (state.bgJob.running) {
-        state.bgJob.pollTimer = window.setTimeout(() => void pollBgAnalysisJob(), 2500);
+      // Retry transient polling hiccups, but stop and surface an error after 5 consecutive failures.
+      if (!state.bgJob.running) return;
+      state.bgJob.pollErrors = (state.bgJob.pollErrors || 0) + 1;
+      if (state.bgJob.pollErrors >= 5) {
+        clearBgJobTimers();
+        const errMsg = `Lost connection while checking job status (${err?.message || "network/bridge error"}).`;
+        setStatus(errMsg, "error");
+        notify(errMsg, 6000);
+        if (state.bgJob.activityId && typeof window.failActivity === "function") {
+          try {
+            window.failActivity(state.bgJob.activityId, { message: errMsg });
+          } catch (_err) {
+            // ignore
+          }
+        }
+        renderBgProgressBanner();
+        return;
       }
+      state.bgJob.pollTimer = window.setTimeout(() => void pollBgAnalysisJob(), 2500);
     }
   }
 
@@ -2115,7 +2157,14 @@
 
       const clearFlagsBtn = el("button", "btn tiny ghost", "Clear Flags");
       clearFlagsBtn.type = "button";
-      clearFlagsBtn.addEventListener("click", () => {
+      clearFlagsBtn.addEventListener("click", async () => {
+        if (typeof window.confirmAction === "function") {
+          const ok = await window.confirmAction(
+            `Clear ${summary.flaggedCount} review flag${summary.flaggedCount === 1 ? "" : "s"} and header warnings on ${panel.name || "this panel"}?`,
+            { title: "Clear review flags?", confirmLabel: "Clear flags" }
+          );
+          if (!ok) return;
+        }
         for (const c of panel.circuits || []) {
           c.confidence = "high";
           c.reviewNote = "";
@@ -3021,12 +3070,23 @@
       renderFooterControls();
     });
 
-    byId("psaRemoveFieldGroupBtn")?.addEventListener("click", () => {
+    byId("psaRemoveFieldGroupBtn")?.addEventListener("click", async () => {
       if (state.fieldGroups.length <= 1) return;
       const idx = state.fieldGroups.findIndex((g) => g.id === state.activeFieldGroupId);
-      if (idx >= 0) {
-        state.fieldGroups.splice(idx, 1);
-        state.activeFieldGroupId = state.fieldGroups[Math.max(0, idx - 1)].id;
+      if (idx < 0) return;
+      const grp = state.fieldGroups[idx];
+      const photoCount = FIELD_BUCKETS.reduce((n, b) => n + (grp.buckets[b]?.length || 0), 0);
+      if (photoCount > 0 && typeof window.confirmAction === "function") {
+        const ok = await window.confirmAction(
+          `Remove "${grp.panelName || `Panel ${idx + 1}`}" and its ${photoCount} assigned photo${photoCount === 1 ? "" : "s"}?`,
+          { title: "Remove panel group?", confirmLabel: "Remove panel", danger: true }
+        );
+        if (!ok) return;
+      }
+      const freshIdx = state.fieldGroups.findIndex((g) => g.id === grp.id);
+      if (freshIdx >= 0 && state.fieldGroups.length > 1) {
+        state.fieldGroups.splice(freshIdx, 1);
+        state.activeFieldGroupId = state.fieldGroups[Math.max(0, freshIdx - 1)].id;
         renderFieldWorkflow();
         renderFooterControls();
       }
@@ -3053,9 +3113,16 @@
     // Smart Survey Intake Bar (Local ONNX Pre-Filter + gemini-decision-2)
     byId("psaPrefilterFolderBtn")?.addEventListener("click", () => void scanSurveyFolderWithLocalPrefilter());
     byId("psaAutoSortBrowseBtn")?.addEventListener("click", () => void browseForAutoSort());
-    byId("psaClearIgnoredBtn")?.addEventListener("click", () => {
+    byId("psaClearIgnoredBtn")?.addEventListener("click", async () => {
       const grp = getActiveFieldGroup();
-      if (!grp) return;
+      if (!grp || !grp.ignored?.length) return;
+      if (typeof window.confirmAction === "function") {
+        const ok = await window.confirmAction(
+          `Remove ${grp.ignored.length} ignored photo${grp.ignored.length === 1 ? "" : "s"} from the tray?`,
+          { title: "Clear ignored photos?", confirmLabel: "Clear tray", danger: true }
+        );
+        if (!ok) return;
+      }
       grp.ignored = [];
       renderFieldWorkflow();
     });
@@ -3236,7 +3303,15 @@
       renderDrawingWorkflow();
       renderFooterControls();
     });
-    byId("psaClearSourcesBtn")?.addEventListener("click", () => {
+    byId("psaClearSourcesBtn")?.addEventListener("click", async () => {
+      if (!state.drawingSources.length) return;
+      if (typeof window.confirmAction === "function") {
+        const ok = await window.confirmAction(
+          `Remove all ${state.drawingSources.length} loaded drawing source${state.drawingSources.length === 1 ? "" : "s"}?`,
+          { title: "Clear drawing sources?", confirmLabel: "Clear sources", danger: true }
+        );
+        if (!ok) return;
+      }
       state.drawingSources = [];
       renderDrawingWorkflow();
       renderFooterControls();
@@ -3377,12 +3452,22 @@
       renderFooterControls();
     });
 
-    byId("psaDeletePanelBtn")?.addEventListener("click", () => {
+    byId("psaDeletePanelBtn")?.addEventListener("click", async () => {
       if (state.panels.length <= 1) return;
       const idx = state.panels.findIndex((p) => p.id === state.activePanelId);
-      if (idx >= 0) {
-        state.panels.splice(idx, 1);
-        state.activePanelId = state.panels[Math.max(0, idx - 1)]?.id || "";
+      if (idx < 0) return;
+      const target = state.panels[idx];
+      if (typeof window.confirmAction === "function") {
+        const ok = await window.confirmAction(
+          `Delete panel "${target.panelName || target.name || `Panel ${idx + 1}`}" from this review session?`,
+          { title: "Delete panel tab?", confirmLabel: "Delete panel", danger: true }
+        );
+        if (!ok) return;
+      }
+      const freshIdx = state.panels.findIndex((p) => p.id === target.id);
+      if (freshIdx >= 0 && state.panels.length > 1) {
+        state.panels.splice(freshIdx, 1);
+        state.activePanelId = state.panels[Math.max(0, freshIdx - 1)]?.id || "";
         renderReviewPane();
         renderFooterControls();
         void selectViewerSource(0);

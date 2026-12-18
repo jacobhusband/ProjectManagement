@@ -63,12 +63,12 @@
   --accent-glow: rgba(89, 128, 166, 0);
   --btn-text-on-accent: #f2f2f3;
 
-  --info: #416180;
-  --info-bg: #eef6ff;
-  --success: #416180;
-  --success-bg: #eef6ff;
-  --warning: #2c455d;
-  --warning-bg: #d6ebff;
+  --info: #235fa5;
+  --info-bg: #e7f0fb;
+  --success: #166b50;
+  --success-bg: #e3f4ed;
+  --warning: #905000;
+  --warning-bg: #fdf0d8;
 
   --shadow-xs: 0 1px 2px rgba(43, 43, 45, 0.14);
   --shadow-sm: 0 1px 2px rgba(43, 43, 45, 0.14);
@@ -596,7 +596,7 @@
 }
 
 #projects-panel .projects-table tr.reg-row--done {
-  opacity: 0.62;
+  opacity: 0.84;
 }
 
 #projects-panel .projects-table tr.reg-row--done:hover {
@@ -928,7 +928,7 @@
 }
 
 .reg-line--done {
-  opacity: 0.62;
+  opacity: 0.84;
 }
 
 .reg-note {
@@ -3517,7 +3517,7 @@ body.scratchpad-open .cmd-dock {
   min-height: 76px;
   height: auto;
   padding: 14px 28px;
-  gap: 36px;
+  gap: 20px;
   flex-wrap: wrap;
   background: var(--header-bg);
   font-family: var(--font-main);
@@ -3637,7 +3637,7 @@ body.scratchpad-open .cmd-dock {
 .header-account-popover .header-account-avatar { border-radius: 50%; font-family: inherit; }
 .header-account-popover .header-account-name { font-family: inherit; font-weight: 500; }
 
-@media (max-width: 1000px) {
+@media (max-width: 1120px) {
   .app-header { gap: 12px 24px; padding: 12px 20px; }
   .app-header .header-center { flex: 1 1 auto; justify-content: flex-end; }
   .app-header .header-actions { flex-basis: 100%; }

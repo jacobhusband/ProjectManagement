@@ -172,7 +172,7 @@
   font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
-  direction: rtl;
+  direction: ltr;
   text-align: left;
   background: var(--input-bg);
   border: 1px solid var(--input-border);
@@ -538,9 +538,10 @@
 }
 .spx-picker .spx-title { overflow-wrap:anywhere; }
 .spx-map { display:grid; grid-template-columns:minmax(0,1fr) min(30%,190px); gap:12px; min-height:0; grid-template-rows:minmax(0,1fr); }
-.spx-map canvas { background:#f8fbfc; border-radius:8px; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+.spx-map canvas { background: var(--input-bg, #f8fbfc); border: 1px solid var(--glass-border); border-radius:8px; width:100%; height:100%; touch-action:none; cursor:crosshair; }
 .spx-areas { display:flex; flex-direction:column; gap:6px; overflow:auto; }
 .spx-areas .btn { flex:none; text-align:left; white-space:normal; }
-.spx-areas [aria-pressed=true] { background:#007b66; color:white; }
+.spx-areas [aria-pressed=true] { background: var(--accent); color: var(--btn-text-on-accent, #ffffff); border-color: var(--accent); }
 .spx-controls { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
-.spx-controls .btn:nth-child(2) { margin-right:auto; }
+.spx-controls .is-spacer { margin-right:auto; }
+.spx-bg-row .spx-source-label { width: auto; }

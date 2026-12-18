@@ -25,7 +25,7 @@
   --accent-glow: rgba(16, 185, 129, 0.22);
 
   /* Status Colors */
-  --danger: #f43f5e;
+  --danger: #fb7185;
   --danger-bg: rgba(244, 63, 94, 0.14);
   --warning: #f59e0b;
   --warning-bg: rgba(245, 158, 11, 0.14);
@@ -291,7 +291,7 @@ h4 {
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 50;
+  z-index: 970;
   height: var(--header-height);
   background: color-mix(in srgb, var(--header-bg) 88%, transparent);
   backdrop-filter: blur(24px) saturate(180%);
@@ -1669,18 +1669,28 @@ mark.search-highlight {
   align-items: center;
   gap: 0.75rem;
   padding: 0.6rem 0.85rem;
-  cursor: pointer;
-  user-select: none;
   outline-offset: -2px;
   min-height: 44px;
+}
+
+.deliverable-card-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--radius-xs, 4px);
 }
 
 .deliverable-card-summary:hover {
   background: var(--surface-hover, rgba(255, 255, 255, 0.03));
 }
 
-.deliverable-card-summary:focus-visible {
+.deliverable-card-toggle:focus-visible {
   outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .deliverable-card-chevron {
@@ -3069,6 +3079,7 @@ textarea::placeholder {
   position: relative;
   width: 24px;
   height: 24px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid var(--glass-border);
   background: var(--surface);
@@ -3076,6 +3087,7 @@ textarea::placeholder {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font: inherit;
   font-size: 0.75rem;
   cursor: pointer;
   transition: var(--transition-fast);
@@ -3105,6 +3117,17 @@ textarea::placeholder {
   outline: none;
 }
 
+#tools-panel .tool-card-help:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#tools-panel .tool-card-content[role="button"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm, 6px);
+}
+
 #tools-panel .tool-card-help svg {
   pointer-events: none;
   flex-shrink: 0;
@@ -3119,10 +3142,10 @@ textarea::placeholder {
   min-width: 210px;
   max-width: 290px;
   padding: 0.75rem 0.9rem;
-  background: #131722;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--menu-bg, var(--bg-secondary));
+  border: 1px solid var(--glass-border);
   border-radius: var(--radius);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.8), 0 4px 12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(16, 185, 129, 0.15);
+  box-shadow: var(--shadow-lg);
   color: var(--text);
   z-index: 1000;
   pointer-events: none;
@@ -3139,7 +3162,7 @@ textarea::placeholder {
   bottom: 100%;
   right: 10px;
   border: 6px solid transparent;
-  border-bottom-color: rgba(255, 255, 255, 0.16);
+  border-bottom-color: var(--glass-border);
 }
 
 .tool-card-tooltip::after {
@@ -3148,7 +3171,7 @@ textarea::placeholder {
   bottom: 100%;
   right: 11px;
   border: 5px solid transparent;
-  border-bottom-color: #131722;
+  border-bottom-color: var(--menu-bg, var(--bg-secondary));
 }
 
 .tool-card-help:hover .tool-card-tooltip,
@@ -3171,7 +3194,7 @@ textarea::placeholder {
 .tool-card-tooltip-text {
   font-size: 0.76rem;
   line-height: 1.45;
-  color: #c7d2e0;
+  color: var(--text-secondary);
   white-space: normal;
 }
 
@@ -8859,21 +8882,21 @@ dialog::backdrop {
 }
 
 .deliverable-due-badge.overdue {
-  background: rgba(244, 63, 94, 0.18);
-  color: #fb7185;
-  border: 1px solid rgba(244, 63, 94, 0.45);
+  background: var(--danger-bg, rgba(244, 63, 94, 0.18));
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
 .deliverable-due-badge.due-soon {
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--warning-bg, rgba(245, 158, 11, 0.18));
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
 }
 
 .deliverable-due-badge.ok {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: var(--success-bg, rgba(16, 185, 129, 0.15));
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
 }
 
 .deliverable-summary-due {
@@ -8975,34 +8998,34 @@ dialog::backdrop {
 }
 
 .deliverable-status-badge.waiting {
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--warning-bg, rgba(245, 158, 11, 0.18));
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
 }
 
 .deliverable-status-badge.onhold {
-  background: rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
+  color: var(--text-secondary);
+  border: 1px solid color-mix(in srgb, var(--text-secondary) 30%, transparent);
 }
 
 .deliverable-status-badge.pendingreview {
-  background: rgba(245, 158, 11, 0.22);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: var(--warning-bg, rgba(245, 158, 11, 0.22));
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
 }
 
 .deliverable-status-badge.completed-by-others,
 .deliverable-status-badge.complete {
-  background: rgba(16, 185, 129, 0.18);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: var(--success-bg, rgba(16, 185, 129, 0.18));
+  color: var(--success);
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
 }
 
 .deliverable-status-badge.delivered {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(6, 182, 212, 0.25));
-  color: #38bdf8;
-  border: 1px solid rgba(6, 182, 212, 0.4);
+  background: var(--info-bg, rgba(56, 189, 248, 0.18));
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 40%, transparent);
 }
 
 .deliverable-tasks-preview {
@@ -10300,7 +10323,7 @@ dialog.submittal-review.review-dialog-wide {
   font: inherit;
 }
 .submittal-review textarea { width: 100%; margin: 12px 0; resize: vertical; }
-.submittal-review .review-start { background: var(--accent); color: #06251c; font-weight: 600; }
+.submittal-review .review-start { background: var(--accent); color: var(--btn-text-on-accent, #06251c); font-weight: 600; }
 .submittal-review button:disabled { opacity: .6; cursor: wait; }
 .submittal-review button:hover { border-color: var(--accent); }
 .submittal-review [role="alert"]:not(:empty) { margin-bottom: 12px; color: var(--danger); }
@@ -10661,7 +10684,57 @@ dialog.submittal-review.review-dialog-wide {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  min-width: 1100px;
+  min-width: 960px;
+}
+
+#timesheets-panel[data-hide-weekends="true"] .ts-weekend {
+  display: none;
+}
+
+#timesheets-panel[data-hide-weekends="true"] .timesheet-table {
+  min-width: 820px;
+}
+
+.tools-plugins-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  background: var(--bg-secondary);
+}
+
+.tools-plugins-shortcut-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.tools-plugins-shortcut-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.tools-plugins-update-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--warning-bg, rgba(245, 158, 11, 0.16));
+  color: var(--warning, #f59e0b);
+  border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 38%, transparent);
+}
+
+.tools-plugins-update-badge[hidden] {
+  display: none;
 }
 
 .timesheet-table th,
@@ -10721,7 +10794,7 @@ dialog.submittal-review.review-dialog-wide {
 
 /* Hours are short ("7.5"); the spare width goes to project name and description. */
 .ts-day-col {
-  width: 60px;
+  width: 54px;
 }
 
 .ts-total-col {
@@ -12379,7 +12452,7 @@ dialog.submittal-review.review-dialog-wide {
 
 .expense-receipt-status {
   padding: 1.5rem;
-  color: #cbd5e1;
+  color: var(--text-secondary);
   text-align: center;
   font-size: 0.9rem;
   line-height: 1.6;

@@ -128,13 +128,6 @@
       notify("Symbol Counter is available in the desktop app.");
       return;
     }
-    if (state.symbols.length && !(await askToConfirm("The current counts are cleared.", {
-      title: "Load a new drawing set?",
-      confirmLabel: "Load and clear",
-      danger: true,
-    }))) {
-      return;
-    }
     try {
       const selection = await api().select_files({
         allow_multiple: true,
@@ -146,6 +139,14 @@
           ? [selection.path]
           : [];
       if (selection?.status === "cancelled" || !paths.length) return;
+
+      if (state.symbols.length && !(await askToConfirm("The current counts will be cleared.", {
+        title: "Load the selected drawing set?",
+        confirmLabel: "Load and clear",
+        danger: true,
+      }))) {
+        return;
+      }
 
       setBusy(true, "Opening drawing set…", "Reading page sizes and preparing the takeoff workspace.");
       const previousSessionId = state.session?.sessionId || "";
@@ -184,11 +185,6 @@
     const page = state.session.pages.find((item) => item.id === pageId);
     if (!page) return;
     const token = ++state.imageLoadToken;
-    state.currentPageId = pageId;
-    state.selection = null;
-    state.selectionDraft = null;
-    state.selectedMatchId = "";
-    renderAll();
     setBusy(true, "Rendering drawing…", `${page.documentName} · ${page.label}`);
     try {
       const response = await api().get_symbol_count_page(state.session.sessionId, pageId);
@@ -197,6 +193,10 @@
       }
       const image = await loadImage(response.data.imageDataUrl);
       if (token !== state.imageLoadToken) return;
+      state.currentPageId = pageId;
+      state.selection = null;
+      state.selectionDraft = null;
+      state.selectedMatchId = "";
       state.image = image;
       const canvas = byId("symbolCounterCanvas");
       canvas.width = image.naturalWidth;
@@ -205,12 +205,15 @@
       if (shell) shell.hidden = false;
       const empty = byId("symbolCounterEmpty");
       if (empty) empty.hidden = true;
+      renderAll();
       drawCanvas();
       if (options.fit !== false) requestAnimationFrame(fitDrawing);
       setStatus("Drag a tight box around a complete symbol, or review the highlighted counts.");
     } catch (error) {
-      setStatus(error?.message || "Failed to render the drawing.", true);
-      notify(error?.message || "Failed to render the drawing.");
+      if (token === state.imageLoadToken) {
+        setStatus(error?.message || "Failed to render the drawing.", true);
+        notify(error?.message || "Failed to render the drawing.");
+      }
     } finally {
       if (token === state.imageLoadToken) setBusy(false);
     }
@@ -800,13 +803,24 @@
     drawCanvas();
   }
 
-  function removeSymbol(symbolId) {
+  async function removeSymbol(symbolId) {
     if (state.busy) return;
     const index = state.symbols.findIndex((symbol) => symbol.id === symbolId);
     if (index < 0) return;
-    const [removed] = state.symbols.splice(index, 1);
+    const target = state.symbols[index];
+    const count = target.matches.length;
+    if (count > 0 && !(await askToConfirm(`This removes ${target.name} and its ${count} counted instance${count === 1 ? "" : "s"}.`, {
+      title: `Remove "${target.name}"?`,
+      confirmLabel: "Remove symbol",
+      danger: true,
+    }))) {
+      return;
+    }
+    const freshIdx = state.symbols.findIndex((symbol) => symbol.id === symbolId);
+    if (freshIdx < 0) return;
+    const [removed] = state.symbols.splice(freshIdx, 1);
     if (state.activeSymbolId === symbolId) {
-      const nextSymbol = state.symbols[index] || state.symbols[index - 1] || null;
+      const nextSymbol = state.symbols[freshIdx] || state.symbols[freshIdx - 1] || null;
       state.activeSymbolId = nextSymbol?.id || "";
     }
     state.selectedMatchId = "";

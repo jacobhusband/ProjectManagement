@@ -109,7 +109,7 @@
         <footer class="spx-footer">
           <div class="spx-footer-note" id="startProjectFooterNote"></div>
           <div class="spx-footer-actions">
-            <button class="btn btn-secondary" id="startProjectCancelBtn" type="button">Cancel</button>
+            <button class="btn" id="startProjectCancelBtn" type="button">Cancel</button>
             <button class="btn btn-primary" id="startProjectRunBtn" type="button" disabled>Start project</button>
           </div>
         </footer>
@@ -157,7 +157,7 @@
     wrap.append(el("div", "spx-error-text", message || "Something went wrong."));
     const actions = el("div", "spx-error-actions");
     if (allowFolderPick) {
-      const pick = el("button", "btn btn-secondary", "Choose project folder");
+      const pick = el("button", "btn", "Choose project folder");
       pick.type = "button";
       pick.addEventListener("click", async () => {
         const path = await pickFolder(getContextRoot());
@@ -169,7 +169,7 @@
       actions.append(pick);
     }
     if (allowTemplatePick) {
-      const pick = el("button", "btn btn-secondary", "Choose CAD Template folder");
+      const pick = el("button", "btn", "Choose CAD Template folder");
       pick.type = "button";
       pick.addEventListener("click", async () => {
         const path = await pickFolder(state.templateFolder);
@@ -182,7 +182,7 @@
       });
       actions.append(pick);
     }
-    const retry = el("button", "btn btn-ghost", "Try again");
+    const retry = el("button", "btn ghost", "Try again");
     retry.type = "button";
     retry.addEventListener("click", () => void loadPreview());
     actions.append(retry);
@@ -424,7 +424,7 @@
     path.title = preview.projectRoot;
     const row = el("div", "spx-row");
     row.append(path);
-    const change = el("button", "btn btn-ghost tiny", "Change");
+    const change = el("button", "btn ghost tiny", "Change");
     change.type = "button";
     change.addEventListener("click", async () => {
       const picked = await pickFolder(preview.projectRoot);
@@ -559,7 +559,7 @@
     const view = el("div", "spx-map");
     const foot = el("div", "spx-controls");
     const action = (label, fn, primary = false) => {
-      const button = el("button", primary ? "btn btn-primary" : "btn btn-secondary", label);
+      const button = el("button", primary ? "btn btn-primary" : "btn", label);
       button.type = "button";
       button.onclick = fn;
       return button;
@@ -609,6 +609,7 @@
       for (const {box:b} of choices) { include(b.MinX,b.MinY); include(b.MaxX,b.MaxY); }
       const use = action("Use area", () => commit({sourceId:id, digest:data.digest, box}), true);
       const zoom = action("Fit selection", () => fit(box));
+      zoom.classList.add("is-spacer");
       foot.prepend(action("Show all", () => fit(extent)), zoom);
       foot.append(use);
       const buttons = choices.map(({label,box:b}, i) => {
@@ -766,7 +767,7 @@
       });
       row.append(sel);
       if (key === "floorPlanId" && state.backgroundSelection.floorPlanId) {
-        const button = el("button", "btn btn-secondary", state.backgroundSelection.floorCrop ?
+        const button = el("button", "btn", state.backgroundSelection.floorCrop ?
           "Edit selected floor area" : "Preview or select floor area");
         button.type = "button";
         button.onclick = openFloorPicker;
@@ -870,7 +871,7 @@
     const input = el("input", "spx-input");
     input.placeholder = "Add a folder, e.g. Photometrics";
     input.setAttribute("aria-label", "New folder name");
-    const add = el("button", "btn btn-ghost tiny", "Add folder");
+    const add = el("button", "btn ghost tiny", "Add folder");
     add.type = "submit";
     addRow.append(input, add);
     addRow.addEventListener("submit", (event) => {
@@ -893,7 +894,7 @@
     tplRow.append(el("div", "spx-source-label", "CAD Template"));
     const tplPath = el("div", "spx-path", state.templateFolder);
     tplPath.title = state.templateFolder;
-    const tplChange = el("button", "btn btn-ghost tiny", "Change");
+    const tplChange = el("button", "btn ghost tiny", "Change");
     tplChange.type = "button";
     tplChange.addEventListener("click", async () => {
       const picked = await pickFolder(state.templateFolder);
@@ -934,7 +935,7 @@
     const xlsPath = el("div", "spx-path", state.panelsWorkbook || "Not copied");
     xlsPath.title = state.panelsWorkbook;
     xlsPath.classList.toggle("is-empty", !state.panelsWorkbook);
-    const xlsChange = el("button", "btn btn-ghost tiny", state.panelsWorkbook ? "Change" : "Choose");
+    const xlsChange = el("button", "btn ghost tiny", state.panelsWorkbook ? "Change" : "Choose");
     xlsChange.type = "button";
     xlsChange.addEventListener("click", async () => {
       const picked = await pickWorkbook();
@@ -945,7 +946,7 @@
     });
     xlsRow.append(xlsPath, xlsChange);
     if (state.panelsWorkbook) {
-      const skip = el("button", "btn btn-ghost tiny", "Don't copy");
+      const skip = el("button", "btn ghost tiny", "Don't copy");
       skip.type = "button";
       skip.addEventListener("click", () => {
         state.panelsWorkbook = "";
@@ -974,7 +975,7 @@
       await savePrefs({ useAi: aiInput.checked });
       void loadPreview();
     });
-    aiRow.append(aiInput, el("span", "", "Check the naming with Google gemini-decision-2 (sends file names only)"));
+    aiRow.append(aiInput, el("span", "", "Check the naming with AI (sends file names only)"));
     wrap.append(aiRow);
     return wrap;
   }

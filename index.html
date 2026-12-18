@@ -64,7 +64,7 @@
         <!-- Navigation flows beside the wordmark and wraps on small windows. -->
         <div class="header-center">
             <nav class="main-nav" aria-label="Main navigation">
-                <button class="main-tab-btn active" data-tab="projects"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Projects</button>
+                <button class="main-tab-btn active" data-tab="projects" aria-current="page"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>Projects</button>
                 <button class="main-tab-btn" data-tab="guided"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 .01 0 M16 8l-3 5-5 3 3-5Z"/></svg>Guided</button>
                 <button class="main-tab-btn" data-tab="notes"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M5 3h10l4 4v14H5Z M9 11h6m-6 4h6M14 3v5h5"/></svg>Pages</button>
                 <button class="main-tab-btn" data-tab="tools"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Tools</button>
@@ -462,7 +462,7 @@
                                 <circle cx="11" cy="11" r="8"></circle>
                                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                             </svg>
-                            <input id="notesSearch" type="search" placeholder="Search pages..." />
+                            <input id="notesSearch" type="search" placeholder="Search pages..." aria-label="Search pages" />
                         </div>
                         <div class="toolbar-actions">
                             <button class="icon-btn" id="notesHelpBtn" aria-label="Notes help" title="Notes help"><svg
@@ -524,8 +524,8 @@
                         <div class="tools-runs-on__detail" id="toolsRunsOnDetail">Tools will ask you to choose drawing files.</div>
                     </div>
                     <div class="tools-runs-on__actions">
-                        <button type="button" class="btn btn-secondary" id="toolsRunsOnChange">Choose project</button>
-                        <button type="button" class="btn btn-ghost" id="toolsRunsOnClear" hidden>Clear</button>
+                        <button type="button" class="btn" id="toolsRunsOnChange">Choose project</button>
+                        <button type="button" class="btn ghost" id="toolsRunsOnClear" hidden>Clear</button>
                     </div>
                 </div>
 
@@ -535,7 +535,7 @@
                     </div>
 <div class="tools-grid">
                         <!-- Start Project: CAD templates, Panels workbook and standard folders -->
-                        <div id="toolStartProject" class="tool-card" role="button" tabindex="0">
+                        <div id="toolStartProject" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -549,14 +549,14 @@
                                     Copies the electrical CAD Template sheets, the x-TB titleblock and Panels.xls into
                                     the project and creates the standard folders (Checkset, Energy Forms). Recommends
                                     the sheet naming style (E00.00, E0.0, E-0 or E-0.0) from past projects for the same
-                                    client, the architect's sheets and Google gemini-decision-2. Review the plan before
+                                    client, the architect's sheets and AI analysis. Review the plan before
                                     anything is copied; existing files are never overwritten.
                                 </div>
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
                         <!-- Save Backup: back up the drawings before changing them -->
-                        <div id="toolBackupDrawings" class="tool-card" role="button" tabindex="0">
+                        <div id="toolBackupDrawings" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -577,7 +577,7 @@
                             <div class="tool-card-status"></div>
                         </div>
                         <!-- Card 4: Clean XREFs -->
-                        <div id="toolCleanXrefs" class="tool-card" role="button" tabindex="0">
+                        <div id="toolCleanXrefs" class="tool-card">
                             <button type="button" class="tool-card-settings" data-settings-target="cleanSettingsDlg"
                                 aria-label="Prepare New Backgrounds settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
@@ -592,7 +592,7 @@
                                 <div class="tool-card-header">Prepare New Backgrounds</div>
                                 <div class="tool-card-body">
                                     Scans your discipline's DWGs for active XREFs, inspects newer Arch subfolders and
-                                    ZIPs using Google gemini-decision-2, and lays out every proposed replacement and
+                                    ZIPs using AI analysis, and lays out every proposed replacement and
                                     assumption for your review before archiving existing XREFs and cleaning (bind/explode,
                                     strip paths, SetByLayer, purge &amp; audit).
                                 </div>
@@ -600,7 +600,7 @@
                             <div class="tool-card-status"></div>
                         </div>
                         <!-- Modify XREFs & Layers (merged XREF path repair + Freeze / Thaw / Delete Layers) -->
-                        <div id="toolManageLayers" class="tool-card" role="button" tabindex="0">
+                        <div id="toolManageLayers" class="tool-card">
                             <button type="button" class="tool-card-settings" data-settings-target="manageLayersSettingsDlg"
                                 aria-label="Modify XREFs &amp; Layers settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
@@ -631,7 +631,7 @@
                     </div>
                     <div class="tools-grid">
                         <!-- Card 1: Publish DWGs -->
-                        <div id="toolPublishDwgs" class="tool-card" role="button" tabindex="0">
+                        <div id="toolPublishDwgs" class="tool-card">
                             <button type="button" class="tool-card-settings" data-settings-target="publishSettingsDlg"
                                 aria-label="Publish settings" title="Settings">⚙️</button>
                             <div class="tool-card-content">
@@ -654,7 +654,7 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <div id="toolCleanDrawings" class="tool-card" role="button" tabindex="0">
+                        <div id="toolCleanDrawings" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-card-header">Clean Drawings</div>
                                 <div class="tool-card-body">Clean a titleblock and electrical drawings on local copies, then deliver validated CAD in a dated folder. Review the detected titleblock, sheet dimensions, and selected drawings in the confirmation window before continuing. Open the finished folder from the activity tray and review any reported warnings.</div>
@@ -669,21 +669,21 @@
                         <h4 class="tools-section-title">AI Review</h4>
                     </div>
                     <div class="tools-grid">
-                        <div id="toolSubmittal" class="tool-card" role="button" tabindex="0">
+                        <div id="toolSubmittal" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z M8 8h8 M8 14l3 3 5-6"/></svg></div>
                                 <div class="tool-card-header">Submittal</div>
                                 <div class="tool-card-body">Check a contractor package against project documents and propose PDF markups. Select a deliverable and an original PDF. Review the result in ACIES PDF Editor.</div>
                             </div>
                         </div>
-                        <div id="toolRFI" class="tool-card" role="button" tabindex="0">
+                        <div id="toolRFI" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18v15H9l-6 4z M9 8a3 3 0 1 1 4 3q-1 0-1 2 M12 15h.01"/></svg></div>
                                 <div class="tool-card-header">RFI</div>
                                 <div class="tool-card-body">Draft a response to contractor questions with references to the electrical plans. Select a deliverable and an original PDF. Review the result in ACIES PDF Editor.</div>
                             </div>
                         </div>
-                        <div id="toolCreateNarrativeTemplate" class="tool-card" role="button" tabindex="0">
+                        <div id="toolCreateNarrativeTemplate" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -703,7 +703,7 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <div id="toolCreatePlanCheckTemplate" class="tool-card" role="button" tabindex="0">
+                        <div id="toolCreatePlanCheckTemplate" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -728,7 +728,7 @@
                         <h4 class="tools-section-title">Electrical</h4>
                     </div>
                     <div class="tools-grid">
-                        <div id="toolWireSizer" class="tool-card" role="button" tabindex="0">
+                        <div id="toolWireSizer" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -743,7 +743,7 @@
                             </div>
                             <div class="tool-card-status"></div>
                         </div>
-                        <div id="toolPanelScheduleStudio" class="tool-card" role="button" tabindex="0">
+                        <div id="toolPanelScheduleStudio" class="tool-card">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
                                     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -763,14 +763,13 @@
                 </div>
 
                 <div class="tools-section">
-                    <div class="commands-section">
-                        <div class="commands-header">
-                            <h4 class="tools-section-title">AutoCAD Plugins</h4>
+                    <div class="tools-plugins-shortcut" id="toolsPluginsShortcut">
+                        <div class="tools-plugins-shortcut-info">
+                            <span class="tools-plugins-shortcut-title">AutoCAD Plugins</span>
+                            <span>Install, update, or uninstall plugins in Settings &rarr; Tools.</span>
+                            <span id="toolsPluginsUpdateBadge" class="tools-plugins-update-badge" hidden></span>
                         </div>
-                        <div id="commands-container" class="tools-grid">
-                            <!-- Command cards will be dynamically inserted here -->
-                            <div class="spinner">Loading commands...</div>
-                        </div>
+                        <button type="button" class="btn tiny" id="openToolsPluginsSettingsBtn">Manage Plugins</button>
                     </div>
                 </div>
 
@@ -782,8 +781,7 @@
                         </p>
                     </div>
                     <div class="tools-grid">
-                        <div id="toolSymbolCounter" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolSymbolCounter" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -804,8 +802,7 @@
                             </div>
                             <div class="tool-card-status">Under construction</div>
                         </div>
-                        <div id="toolPanelScheduleManager" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolPanelScheduleManager" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -822,8 +819,7 @@
                             </div>
                             <div class="tool-card-status">Under construction</div>
                         </div>
-                        <div id="toolPanelScheduleExport" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolPanelScheduleExport" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -842,8 +838,7 @@
                             </div>
                             <div class="tool-card-status">Under construction</div>
                         </div>
-                        <div id="toolCircuitBreaker" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolCircuitBreaker" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -863,8 +858,7 @@
                             </div>
                             <div class="tool-card-status">Under construction</div>
                         </div>
-                        <div id="toolLightingSchedule" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolLightingSchedule" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -882,8 +876,7 @@
                             </div>
                             <div class="tool-card-status">Under construction</div>
                         </div>
-                        <div id="toolTitle24Compliance" class="tool-card tool-card-under-construction" role="button"
-                            tabindex="0" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
+                        <div id="toolTitle24Compliance" class="tool-card tool-card-under-construction" aria-disabled="true" aria-describedby="toolsUnderConstructionWarning"
                             data-under-construction="true" data-under-construction-enabled="false">
                             <div class="tool-card-content">
                                 <div class="tool-icon">
@@ -952,6 +945,8 @@
                         <button class="btn tiny" id="currentWeekBtn">Today</button>
                     </div>
                     <div class="toolbar-actions timesheet-toolbar-actions">
+                        <button type="button" class="btn tiny" id="tsToolbarAddBtn">+ Add Entry</button>
+                        <button type="button" class="btn tiny" id="tsToggleWeekendsBtn" aria-pressed="false">Hide weekends</button>
                         <div class="timesheet-weekly-total" aria-live="polite">
                             <span class="weekly-total-label">Weekly Total</span>
                             <span class="weekly-total-hours" id="weeklyTotalHours">0.0</span>
@@ -993,8 +988,8 @@
                                 <th class="ts-day-col">WED</th>
                                 <th class="ts-day-col">THU</th>
                                 <th class="ts-day-col">FRI</th>
-                                <th class="ts-day-col">SAT</th>
-                                <th class="ts-day-col">SUN</th>
+                                <th class="ts-day-col ts-weekend">SAT</th>
+                                <th class="ts-day-col ts-weekend">SUN</th>
                                 <th class="ts-total-col">TOTAL</th>
                                 <th class="ts-actions-col"></th>
                             </tr>
@@ -1008,8 +1003,8 @@
                                 <td id="totalWed">0</td>
                                 <td id="totalThu">0</td>
                                 <td id="totalFri">0</td>
-                                <td id="totalSat">0</td>
-                                <td id="totalSun">0</td>
+                                <td id="totalSat" class="ts-weekend">0</td>
+                                <td id="totalSun" class="ts-weekend">0</td>
                                 <td id="totalWeek">0</td>
                                 <td></td>
                             </tr>
@@ -1224,7 +1219,7 @@
                 </div>
             </div>
         </div>
-        <input type="file" id="scratchpadImageInput" accept="image/*" multiple hidden />
+        <input type="file" id="scratchpadImageInput" accept="image/*" multiple hidden aria-label="Upload scratchpad image" />
         <div id="scratchpadEditor" class="scratchpad-editor" contenteditable="true" spellcheck="true"
             role="textbox" aria-multiline="true" aria-label="Scratchpad notes"
             data-placeholder="Start typing your unsorted notes…"></div>
@@ -1303,9 +1298,9 @@
                     <div class="page-slash-menu" id="pageSlashMenu" hidden role="listbox" aria-label="Page commands"></div>
                     <div class="page-slash-menu page-link-menu" id="pageLinkMenu" hidden role="listbox" aria-label="Link to page"></div>
                     <div class="page-image-controls" id="pageImageControls" hidden aria-label="Selected image tools">
-                        <button type="button" class="page-tool-btn" id="pageImageSmallerBtn" title="Smaller">-</button>
+                        <button type="button" class="page-tool-btn" id="pageImageSmallerBtn" title="Smaller" aria-label="Make image smaller">-</button>
                         <input type="range" id="pageImageSizeRange" min="10" max="100" step="5" value="80" aria-label="Selected image width" />
-                        <button type="button" class="page-tool-btn" id="pageImageLargerBtn" title="Larger">+</button>
+                        <button type="button" class="page-tool-btn" id="pageImageLargerBtn" title="Larger" aria-label="Make image larger">+</button>
                         <button type="button" class="page-tool-btn" id="pageImageResetBtn" title="Reset width">Fit</button>
                         <button type="button" class="page-tool-btn" id="pageRemoveImageBtn" title="Remove image">Del</button>
                         <span class="page-image-size-label" id="pageImageSizeLabel">80%</span>
@@ -1317,7 +1312,7 @@
                 </div>
             </div>
         </div>
-        <input type="file" id="pageImageInput" accept="image/*" multiple hidden />
+        <input type="file" id="pageImageInput" accept="image/*" multiple hidden aria-label="Upload page image" />
         <div id="pageCanvasRoot" class="page-canvas-root" hidden>
             <div id="pageCanvasSidebarRoot"></div>
             <div class="page-canvas-toolbar">
@@ -1328,8 +1323,14 @@
                         title="Add a text box (or double-click the canvas)">+ Text</button>
                     <button type="button" class="page-tool-btn" id="pageCanvasAddImageBtn"
                         title="Insert an image (or paste / drop one)">+ Image</button>
+                    <button type="button" class="page-tool-btn" id="pageCanvasZoomOutBtn"
+                        title="Zoom out" aria-label="Zoom out">&minus;</button>
                     <button type="button" class="page-tool-btn" id="pageCanvasZoomFitBtn"
                         title="Fit all items in view">Fit</button>
+                    <button type="button" class="page-tool-btn" id="pageCanvasZoomInBtn"
+                        title="Zoom in" aria-label="Zoom in">+</button>
+                    <button type="button" class="page-tool-btn" id="pageCanvasRecoverBtn"
+                        title="Bring off-screen items back into view" hidden>Show all content</button>
                     <span class="page-canvas-zoom-label" id="pageCanvasZoomLabel" aria-live="polite">100%</span>
                 </div>
             </div>
@@ -1353,7 +1354,7 @@
                 </div>
                 <div class="page-canvas-marquee" id="pageCanvasMarquee" hidden></div>
             </div>
-            <input type="file" id="pageCanvasImageInput" accept="image/*" multiple hidden />
+            <input type="file" id="pageCanvasImageInput" accept="image/*" multiple hidden aria-label="Upload canvas image" />
         </div>
     </section>
     <button id="projectsBackToTopBtn" class="projects-back-to-top" type="button" aria-label="Back to top"
@@ -1527,7 +1528,7 @@
         </div>
     </dialog>
     <!-- Expense Project Selection Dialog -->
-    <dialog id="expenseProjectDlg">
+    <dialog id="expenseProjectDlg" aria-label="Select Project">
         <div class="modal-header">
             <div class="title">Add Project Expense</div>
             <button class="btn ghost" data-close-dialog="expenseProjectDlg">Cancel</button>
@@ -1539,13 +1540,13 @@
                     <circle cx="11" cy="11" r="8"></circle>
                     <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                 </svg>
-                <input id="expenseProjectSearch" type="search" placeholder="Search projects..." />
+                <input id="expenseProjectSearch" type="search" placeholder="Search projects..." aria-label="Search projects" />
             </div>
             <div id="expenseProjectList" class="timesheet-project-list"></div>
         </div>
     </dialog>
     <!-- Custom Expense Dialog -->
-    <dialog id="customExpenseDlg">
+    <dialog id="customExpenseDlg" aria-label="Add Custom Expense">
         <div class="modal-header">
             <div class="title">Add Custom Expense</div>
             <div class="inline">
@@ -1557,27 +1558,27 @@
             <div class="modal-grid">
                 <div class="col-8">
                     <label class="label">Client / Project name</label>
-                    <input id="custom_expense_project_name" placeholder="e.g. Client lunch meeting" />
+                    <input id="custom_expense_project_name" placeholder="e.g. Client lunch meeting" aria-label="Client or project name" />
                 </div>
                 <div class="col-4">
                     <label class="label">Job #</label>
-                    <input id="custom_expense_job_number" placeholder="Optional" />
+                    <input id="custom_expense_job_number" placeholder="Optional" aria-label="Job number" />
                 </div>
                 <div class="col-6">
                     <label class="label">Date</label>
-                    <input id="custom_expense_date" type="date" />
+                    <input id="custom_expense_date" type="date" aria-label="Expense date" />
                 </div>
                 <div class="col-6">
                     <label class="label">Expense Amount ($)</label>
-                    <input id="custom_expense_amount" type="number" step="0.01" min="0" placeholder="0.00" />
+                    <input id="custom_expense_amount" type="number" step="0.01" min="0" placeholder="0.00" aria-label="Expense amount" />
                 </div>
                 <div class="col-12">
                     <label class="label">Description</label>
-                    <input id="custom_expense_description" placeholder="e.g. Lunch client meeting" />
+                    <input id="custom_expense_description" placeholder="e.g. Lunch client meeting" aria-label="Expense description" />
                 </div>
                 <div class="col-6">
                     <label class="label">Mileage</label>
-                    <input id="custom_expense_mileage" type="number" min="0" placeholder="0" />
+                    <input id="custom_expense_mileage" type="number" min="0" placeholder="0" aria-label="Mileage" />
                 </div>
             </div>
         </div>
@@ -1730,7 +1731,7 @@
         </div>
     </dialog>
     <!-- Edit / New Modal -->
-    <dialog id="editDlg" data-mode="full">
+    <dialog id="editDlg" data-mode="full" aria-labelledby="dlgTitle">
         <div class="modal-header">
             <div id="dlgTitle" class="title">Edit Project</div>
             <div class="inline">
@@ -1742,21 +1743,21 @@
         <div class="modal-body stack">
             <div class="modal-grid">
                 <div class="col-4">
-                    <label class="label">Project ID<span class="required-marker" aria-hidden="true">*</span></label>
+                    <label class="label" for="f_id">Project ID<span class="required-marker" aria-hidden="true">*</span></label>
                     <input id="f_id" placeholder="e.g. 250410" />
                     <div class="field-error" data-field-error-for="f_id"></div>
                 </div>
                 <div class="col-8">
-                    <label class="label">Project Name<span class="required-marker" aria-hidden="true">*</span></label>
+                    <label class="label" for="f_name">Project Name<span class="required-marker" aria-hidden="true">*</span></label>
                     <input id="f_name" placeholder="BofA, 121 Windward Ave., Venice, CA" />
                     <div class="field-error" data-field-error-for="f_name"></div>
                 </div>
                 <div class="col-4">
-                    <label class="label">Nickname</label>
+                    <label class="label" for="f_nick">Nickname</label>
                     <input id="f_nick" placeholder="optional" />
                 </div>
                 <div class="col-8">
-                    <label class="label">Project Path</label>
+                    <label class="label" for="f_path">Project Path</label>
                     <div class="input-with-button">
                         <input id="f_path" placeholder="e.g. M:\Projects\..." />
                         <button type="button" class="btn tiny" id="btnBrowseProjectPath">Browse...</button>
@@ -1781,7 +1782,7 @@
             </div>
         </div>
     </dialog>
-    <dialog id="aiNoMatchDlg">
+    <dialog id="aiNoMatchDlg" aria-label="No Matching Project">
         <div class="modal-header">
             <div class="title">AI Could Not Locate a Project</div>
             <button class="btn ghost" id="aiNoMatchCancelBtn">Cancel</button>
@@ -1813,7 +1814,7 @@
         </div>
     </dialog>
     <!-- Paste CSV Modal -->
-    <dialog id="pasteDlg">
+    <dialog id="pasteDlg" aria-label="Paste Data">
         <div class="modal-header">
             <div class="title">Paste CSV</div>
             <div class="inline">
@@ -1825,21 +1826,21 @@
             <div class="tiny muted">Expected columns: <b>ID, Project Name, Nickname, Deliverable Notes, Due Date,
                     Status, Tasks,
                     Path, Reference1, Reference2</b></div>
-            <textarea id="pasteArea" rows="12" placeholder="Paste rows from Excel/CSV here…"></textarea>
+            <textarea id="pasteArea" rows="12" placeholder="Paste rows from Excel/CSV here…" aria-label="Pasted rows from Excel or CSV"></textarea>
             <label class="inline tiny checkbox-label"><input type="checkbox" id="hasHeader" checked style="width:auto">
                 First row
                 contains headers</label>
         </div>
     </dialog>
     <!-- Delete All Confirmation Modal -->
-    <dialog id="deleteDlg" class="danger-modal">
+    <dialog id="deleteDlg" class="danger-modal" aria-label="Delete All Projects">
         <div class="modal-body stack centered-content">
             <div class="danger-icon-large">⚠️</div>
             <h2 class="danger-heading">Delete All Projects?</h2>
             <p class="muted">This action is irreversible. All project data will be permanently lost.</p>
 
             <div class="confirmation-box">
-                <label class="label" style="text-align:center">Type <b>DELETE</b> to confirm</label>
+                <label class="label" for="deleteConfirmInput" style="text-align:center">Type <b>DELETE</b> to confirm</label>
                 <input id="deleteConfirmInput" type="text" placeholder="DELETE" autocomplete="off"
                     class="danger-input" />
             </div>
@@ -1851,7 +1852,7 @@
         </div>
     </dialog>
     <!-- Mark Overdue Confirmation Modal -->
-    <dialog id="markOverdueDlg">
+    <dialog id="markOverdueDlg" aria-label="Mark Overdue as Complete">
         <div class="modal-header">
             <div class="title">Mark Past Due Deliverables as Complete</div>
             <button class="btn ghost" data-close-dialog="markOverdueDlg">Cancel</button>
@@ -1866,7 +1867,7 @@
         </div>
     </dialog>
     <!-- Mark Overdue as Delivered Confirmation Modal -->
-    <dialog id="markOverdueDeliveredDlg">
+    <dialog id="markOverdueDeliveredDlg" aria-label="Mark Overdue as Delivered">
         <div class="modal-header">
             <div class="title">Mark Past Due Deliverables as Delivered</div>
             <button class="btn ghost" data-close-dialog="markOverdueDeliveredDlg">Cancel</button>
@@ -1881,14 +1882,14 @@
         </div>
     </dialog>
     <!-- Delete All Notes Confirmation Modal -->
-    <dialog id="deleteNotesDlg" class="danger-modal">
+    <dialog id="deleteNotesDlg" class="danger-modal" aria-label="Delete All Notes">
         <div class="modal-body stack centered-content">
             <div class="danger-icon-large">⚠️</div>
             <h2 class="danger-heading">Delete All Notes?</h2>
             <p class="muted">This will delete all stored notes and custom pages. This cannot be undone.</p>
 
             <div class="confirmation-box">
-                <label class="label" style="text-align:center">Type <b>DELETE</b> to confirm</label>
+                <label class="label" for="deleteNotesConfirmInput" style="text-align:center">Type <b>DELETE</b> to confirm</label>
                 <input id="deleteNotesConfirmInput" type="text" placeholder="DELETE" autocomplete="off"
                     class="danger-input" />
             </div>
@@ -1900,7 +1901,7 @@
         </div>
     </dialog>
     <!-- AutoCAD command switches: which ACIES commands the plugin defines -->
-    <dialog id="pluginCommandsDlg" class="plugin-commands-dialog">
+    <dialog id="pluginCommandsDlg" class="plugin-commands-dialog" aria-label="Plugin Commands">
         <div class="modal-header">
             <div class="title">AutoCAD commands</div>
             <button class="btn ghost" data-close-dialog="pluginCommandsDlg">Close</button>
@@ -1924,14 +1925,14 @@
         </div>
     </dialog>
     <!-- Uninstall All Plugins Confirmation Modal -->
-    <dialog id="uninstallPluginsDlg" class="danger-modal">
+    <dialog id="uninstallPluginsDlg" class="danger-modal" aria-label="Uninstall All Plugins">
         <div class="modal-body stack centered-content">
             <div class="danger-icon-large">⚠️</div>
             <h2 class="danger-heading">Uninstall All Plugins?</h2>
             <p class="muted">This will remove all installed AutoCAD plugins from your system.</p>
 
             <div class="confirmation-box">
-                <label class="label" style="text-align:center">Type <b>UNINSTALL</b> to confirm</label>
+                <label class="label" for="uninstallPluginsConfirmInput" style="text-align:center">Type <b>UNINSTALL</b> to confirm</label>
                 <input id="uninstallPluginsConfirmInput" type="text" placeholder="UNINSTALL" autocomplete="off"
                     class="danger-input" />
             </div>
@@ -1943,7 +1944,7 @@
         </div>
     </dialog>
     <!-- Settings Modal -->
-    <dialog id="settingsDlg">
+    <dialog id="settingsDlg" aria-label="Settings">
         <div class="modal-header">
             <div class="title">Settings</div>
             <button class="btn ghost" data-close-dialog="settingsDlg">Close</button>
@@ -1953,7 +1954,7 @@
             <h3 class="section-title" data-settings-page="general">Profile</h3>
             <div class="modal-grid">
                 <div class="col-6">
-                    <label class="label">Full Name</label>
+                    <label class="label" for="settings_userName">Full Name</label>
                     <input id="settings_userName" placeholder="e.g. Jacob Husband" />
                 </div>
                 <div class="col-6">
@@ -2004,7 +2005,7 @@
             <h3 class="section-title" data-settings-page="account" style="margin-top: 1rem;">Integrations</h3>
             <div class="modal-grid">
                 <div class="col-12">
-                    <label class="label">Google Gemini API Key</label>
+                    <label class="label" for="settings_apiKey">Google Gemini API Key</label>
                     <div class="input-with-button">
                         <input id="settings_apiKey" type="password" placeholder="Enter your API key" />
                         <button type="button" class="btn tiny" id="settings_howToSetupBtn" aria-label="Gemini API key help" aria-haspopup="dialog">Help</button>
@@ -2016,7 +2017,7 @@
             <h3 class="section-title" data-settings-page="timesheets" style="margin-top: 1rem;">Defaults &amp; Storage</h3>
             <div class="modal-grid">
                 <div class="col-6">
-                    <label class="label">Default PM Initials</label>
+                    <label class="label" for="settings_defaultPmInitials">Default PM Initials</label>
                     <input id="settings_defaultPmInitials" placeholder="e.g. JH" maxlength="6" />
                     <div class="tiny muted" style="margin-top: 0.35rem;">Used when adding new timesheet entries.</div>
                 </div>
@@ -2062,22 +2063,6 @@
                         <span class="tiny muted" id="settings_timesheetExportPathsStatus"></span>
                     </div>
                 </div>
-                <div class="col-12">
-                    <details class="settings-diagnostics">
-                        <summary class="label" style="cursor: pointer;">Storage diagnostics</summary>
-                        <div style="margin-top: 0.5rem;">
-                            <label class="label" for="settings_timesheetsPath">Timesheets file path</label>
-                            <div class="inline" style="gap: 0.5rem;">
-                                <input id="settings_timesheetsPath" readonly />
-                                <button type="button" class="btn tiny" id="settings_refreshTimesheetsInfo">Refresh</button>
-                                <button type="button" class="btn tiny" id="settings_forceSaveTimesheets">Force save</button>
-                                <button type="button" class="btn tiny" id="settings_writeTimesheetsTest">Write test
-                                    file</button>
-                            </div>
-                            <div id="settings_timesheetsInfo" class="tiny muted" style="margin-top: 0.35rem;"></div>
-                        </div>
-                    </details>
-                </div>
             </div>
 
             <!-- Setup Health Check Section -->
@@ -2105,6 +2090,15 @@
                 <p id="cad-executable-help" class="cad-settings-help">Used to run CAD tasks in the background. Change this path if AutoCAD is installed in a different location.</p>
                 <div class="cad-settings-actions">
                     <button type="button" class="btn tiny" id="btnBrowseAutocad">Change location…</button>
+                </div>
+            </div>
+
+            <!-- AutoCAD Plugins Section -->
+            <h3 class="section-title" data-settings-page="tools" style="margin-top: 1rem;">AutoCAD Plugins</h3>
+            <div class="cad-settings-panel">
+                <div id="commands-container" class="tools-grid">
+                    <!-- Command cards will be dynamically inserted here -->
+                    <div class="spinner">Loading commands...</div>
                 </div>
             </div>
 
@@ -2166,7 +2160,7 @@
                                 <option value="__custom__">Custom...</option>
                             </select>
                         </div>
-                        <input type="text" id="settings_publish_customPaperSize"
+                        <input type="text" id="settings_publish_customPaperSize" aria-label="Default custom paper size"
                             placeholder="Exact AutoCAD paper size name (e.g. ARCH full bleed D (24.00 x 36.00 Inches))"
                             autocomplete="off" hidden />
                         <label class="radio-label"><input type="checkbox" id="settings_publish_stripPdfLayers">
@@ -2175,7 +2169,7 @@
                             Refresh linked Excel OLE content and save source DWGs</label>
                         <div class="inline" style="gap: 0.5rem; align-items: center;">
                             <label class="tiny muted" style="min-width: 160px;">Reduce combined PDF quality to</label>
-                            <input type="range" id="settings_publish_shrinkPercent" min="5" max="100" step="5" />
+                            <input type="range" id="settings_publish_shrinkPercent" min="5" max="100" step="5" aria-label="Default shrink percentage" />
                             <span class="tiny" id="settings_publish_shrinkValue">100%</span>
                         </div>
                     </div>
@@ -2304,6 +2298,24 @@
                     <button class="btn" id="btnMergeSimilarProjects">Run Action</button>
                 </div>
 
+            </div>
+
+            <!-- Storage Diagnostics -->
+            <h3 class="section-title" data-settings-page="maintenance" style="margin-top: 1rem;">Storage Diagnostics</h3>
+            <div class="stack">
+                <details class="settings-diagnostics" open>
+                    <summary class="label" style="cursor: pointer;">Timesheets storage diagnostics</summary>
+                    <div style="margin-top: 0.5rem;">
+                        <label class="label" for="settings_timesheetsPath">Timesheets file path</label>
+                        <div class="inline" style="gap: 0.5rem;">
+                            <input id="settings_timesheetsPath" readonly />
+                            <button type="button" class="btn tiny" id="settings_refreshTimesheetsInfo">Refresh</button>
+                            <button type="button" class="btn tiny" id="settings_forceSaveTimesheets">Force save</button>
+                            <button type="button" class="btn tiny" id="settings_writeTimesheetsTest">Write test file</button>
+                        </div>
+                        <div id="settings_timesheetsInfo" class="tiny muted" style="margin-top: 0.35rem;"></div>
+                    </div>
+                </details>
             </div>
 
             <!-- Danger Zone -->
@@ -2448,7 +2460,7 @@
                     <button type="button" class="publish-paper-chip" data-paper-size="ARCH full bleed E (36.00 x 48.00 Inches)">36 × 48 (ARCH E)</button>
                     <button type="button" class="publish-paper-chip" data-paper-size="ANSI full bleed B (11.00 x 17.00 Inches)">11 × 17 (ANSI B)</button>
                 </div>
-                <input type="text" id="publishPrintCustomPaperSize"
+                <input type="text" id="publishPrintCustomPaperSize" aria-label="Custom paper size"
                     placeholder="Exact AutoCAD paper size name (e.g. ARCH full bleed D (24.00 x 36.00 Inches))"
                     autocomplete="off" hidden />
                 <div class="tiny muted" id="publishPrintPaperSizeNote" aria-live="polite" hidden></div>
@@ -2465,7 +2477,7 @@
     </dialog>
 
     <!-- Tool Settings: Publish -->
-    <dialog id="publishSettingsDlg">
+    <dialog id="publishSettingsDlg" aria-label="Publish Settings">
         <div class="modal-header">
             <div class="title">Publish Settings</div>
             <button class="btn ghost" data-close-dialog="publishSettingsDlg">Close</button>
@@ -2529,7 +2541,7 @@
                             <option value="ANSI full bleed A (8.50 x 11.00 Inches)">ANSI A (8.5 × 11 in)</option>
                             <option value="__custom__">Custom...</option>
                         </select>
-                        <input type="text" id="publish_modal_customPaperSize"
+                        <input type="text" id="publish_modal_customPaperSize" aria-label="Publish custom paper size"
                             placeholder="Exact AutoCAD paper size name"
                             autocomplete="off" hidden />
                     </div>
@@ -2573,7 +2585,7 @@
                             keeps the sharpest output; lower values compress more but can soften text.</div>
                     </div>
                     <div class="tool-setting-control tool-setting-slider">
-                        <input type="range" id="publish_modal_shrinkPercent" min="5" max="100" step="5" />
+                        <input type="range" id="publish_modal_shrinkPercent" min="5" max="100" step="5" aria-label="Publish shrink percentage" />
                         <span class="tiny" id="publish_modal_shrinkValue">100%</span>
                     </div>
                 </div>
@@ -2581,7 +2593,7 @@
         </div>
     </dialog>
     <!-- Tool Settings: Modify XREFs & Layers -->
-    <dialog id="manageLayersSettingsDlg">
+    <dialog id="manageLayersSettingsDlg" aria-label="Manage Layers Settings">
         <div class="modal-header">
             <div class="title">Modify XREFs &amp; Layers Settings</div>
             <button class="btn ghost" data-close-dialog="manageLayersSettingsDlg">Close</button>
@@ -2633,7 +2645,7 @@
                             headlessly in Freeze/Thaw workflow steps).</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
-                        <input type="text" id="manageLayers_modal_freezePatterns"
+                        <input type="text" id="manageLayers_modal_freezePatterns" aria-label="Freeze layer patterns"
                             placeholder="e.g. *cloud*, *rev*" autocomplete="off">
                     </div>
                 </div>
@@ -2643,7 +2655,7 @@
                         <div class="tool-setting-desc">Same syntax as freeze patterns. Matched layers are pre-populated in To Thaw.</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
-                        <input type="text" id="manageLayers_modal_thawPatterns"
+                        <input type="text" id="manageLayers_modal_thawPatterns" aria-label="Thaw layer patterns"
                             placeholder="e.g. *visible*" autocomplete="off">
                     </div>
                 </div>
@@ -2654,7 +2666,7 @@
                             Defpoints, and XREF | layers) are pre-populated in To Delete for review before deleting all objects on them.</div>
                     </div>
                     <div class="tool-setting-control tool-setting-control-wide">
-                        <input type="text" id="manageLayers_modal_deletePatterns"
+                        <input type="text" id="manageLayers_modal_deletePatterns" aria-label="Delete layer patterns"
                             placeholder="e.g. *rev*, *cloud*, *delta*" autocomplete="off">
                     </div>
                 </div>
@@ -2662,7 +2674,7 @@
         </div>
     </dialog>
     <!-- Tool Settings: Prepare CAD DWG for Reference -->
-    <dialog id="cleanSettingsDlg">
+    <dialog id="cleanSettingsDlg" aria-label="Prepare New Backgrounds Settings">
         <div class="modal-header">
             <div class="title">Prepare New Backgrounds Settings</div>
             <button class="btn ghost" data-close-dialog="cleanSettingsDlg">Close</button>
@@ -2865,7 +2877,7 @@
         </div>
     </dialog>
     <!-- AutoCAD Selection Modal -->
-    <dialog id="autocadSelectDlg">
+    <dialog id="autocadSelectDlg" aria-label="Select AutoCAD Version">
         <div class="modal-header">
             <div class="title">Select AutoCAD Version</div>
             <button class="btn ghost" data-close-dialog="autocadSelectDlg">Cancel</button>
@@ -2879,7 +2891,7 @@
                         <!-- Detected versions will be inserted here -->
                     </div>
                     <div class="input-with-button" style="margin-top: 0.5rem;">
-                        <input id="autocad_select_custom" placeholder="Custom AutoCAD executable path..." readonly />
+                        <input id="autocad_select_custom" placeholder="Custom AutoCAD executable path..." aria-label="Custom AutoCAD executable path" readonly />
                         <button class="btn tiny" id="btnBrowseAutocadSelect">Browse...</button>
                     </div>
                 </div>
@@ -2890,7 +2902,7 @@
         </div>
     </dialog>
     <!-- Statistics Modal -->
-    <dialog id="statsDlg">
+    <dialog id="statsDlg" aria-label="Project Statistics">
         <div class="modal-header">
             <div class="title">Project Statistics</div>
             <button class="btn ghost" data-close-dialog="statsDlg">Close</button>
@@ -3207,7 +3219,7 @@
     </dialog>
 
     <!-- Add Template Dialog -->
-    <dialog id="addTemplateDlg">
+    <dialog id="addTemplateDlg" aria-label="Add Template">
         <div class="modal-header">
             <div class="title">Add Template</div>
             <div class="inline">
@@ -3219,11 +3231,11 @@
             <div class="modal-grid">
                 <div class="col-12">
                     <label class="label">Template Name</label>
-                    <input id="tpl_name" placeholder="e.g. Panel Schedule Template" />
+                    <input id="tpl_name" placeholder="e.g. Panel Schedule Template" aria-label="Template name" />
                 </div>
                 <div class="col-6">
                     <label class="label">Discipline</label>
-                    <select id="tpl_discipline">
+                    <select id="tpl_discipline" aria-label="Template discipline">
                         <option value="General">General</option>
                         <option value="Electrical">Electrical</option>
                         <option value="Mechanical">Mechanical</option>
@@ -3233,13 +3245,13 @@
                 <div class="col-6">
                     <label class="label">Template File</label>
                     <div class="input-with-button">
-                        <input id="tpl_path" placeholder="Select file..." readonly />
+                        <input id="tpl_path" placeholder="Select file..." aria-label="Template file path" readonly />
                         <button class="btn tiny" id="btnBrowseTemplateFile">Browse...</button>
                     </div>
                 </div>
                 <div class="col-12">
                     <label class="label">Description (optional)</label>
-                    <textarea id="tpl_description" rows="2"
+                    <textarea id="tpl_description" rows="2" aria-label="Template description"
                         placeholder="Brief description of this template..."></textarea>
                 </div>
             </div>
@@ -3248,7 +3260,7 @@
     </dialog>
 
     <!-- Copy Template Dialog -->
-    <dialog id="copyTemplateDlg">
+    <dialog id="copyTemplateDlg" aria-label="Copy Template">
         <input type="hidden" id="copy_templateId" />
         <div class="modal-header">
             <div class="title">Copy Template to Folder</div>
@@ -3262,7 +3274,7 @@
             <div class="modal-grid">
                 <div class="col-12" id="copy_deliverable_row" hidden>
                     <label class="label">Deliverable</label>
-                    <select id="copy_deliverable_select">
+                    <select id="copy_deliverable_select" aria-label="Target deliverable">
                         <option value="">Select deliverable...</option>
                     </select>
                     <p class="tiny muted">Choose a deliverable due this week or upcoming.</p>
@@ -3270,13 +3282,13 @@
                 <div class="col-12">
                     <label class="label">Destination Folder</label>
                     <div class="input-with-button">
-                        <input id="copy_destination" placeholder="Select destination folder..." readonly />
+                        <input id="copy_destination" placeholder="Select destination folder..." aria-label="Destination folder" readonly />
                         <button class="btn tiny" id="btnBrowseDestination">Browse...</button>
                     </div>
                 </div>
                 <div class="col-12">
                     <label class="label">New File Name (optional)</label>
-                    <input id="copy_newName" placeholder="Leave empty to keep original name" />
+                    <input id="copy_newName" placeholder="Leave empty to keep original name" aria-label="New file name" />
                     <p class="tiny muted">The file extension will be preserved automatically.</p>
                 </div>
             </div>
@@ -3288,7 +3300,7 @@
     </dialog>
 
     <!-- Install Prerequisite Modal -->
-    <dialog id="installPrereqDlg">
+    <dialog id="installPrereqDlg" aria-label="Install Prerequisites">
         <div class="modal-header">
             <div id="installPrereqTitle" class="title">Installation Required</div>
             <button class="btn ghost" data-close-dialog="installPrereqDlg">Cancel</button>
@@ -3303,7 +3315,7 @@
         </div>
     </dialog>
 
-    <dialog id="wireSizerDlg" class="wire-sizer-dialog">
+    <dialog id="wireSizerDlg" class="wire-sizer-dialog" aria-label="Wire Sizer">
         <div class="wire-sizer-shell">
             <div class="wire-sizer-header">
                 <div class="wire-sizer-title">
@@ -3470,7 +3482,7 @@
         </div>
     </dialog>
 
-    <dialog id="circuitBreakerDlg" class="circuit-breaker-dialog">
+    <dialog id="circuitBreakerDlg" class="circuit-breaker-dialog" aria-label="Circuit Breaker Tool">
         <div class="circuit-breaker-shell">
             <div class="circuit-breaker-header">
                 <div class="circuit-breaker-title">
@@ -3514,7 +3526,7 @@
                                     <path d="M7 7H17V9H7V7ZM7 11H17V13H7V11ZM7 15H13V17H7V15Z" fill="currentColor"/>
                                 </svg>
                             </span>
-                            <input id="cbPanelName" type="text" placeholder="e.g. Panel A" />
+                            <input id="cbPanelName" type="text" placeholder="e.g. Panel A" aria-label="Panel name" />
                         </div>
                     </section>
 
@@ -3656,7 +3668,7 @@
         </div>
     </dialog>
 
-    <dialog id="canvasPanelScheduleDlg" class="canvas-panel-schedule-dialog">
+    <dialog id="canvasPanelScheduleDlg" class="canvas-panel-schedule-dialog" aria-label="Canvas Panel Schedule">
         <div class="cps-shell">
             <div class="cps-header">
                 <div class="cps-title">
@@ -3729,7 +3741,7 @@
         </div>
     </dialog>
 
-    <dialog id="lightingScheduleDlg" class="lighting-schedule-dialog">
+    <dialog id="lightingScheduleDlg" class="lighting-schedule-dialog" aria-label="Lighting Schedule">
         <div class="lighting-schedule-shell">
             <div class="lighting-schedule-header">
                 <div class="lighting-schedule-title">
@@ -3829,7 +3841,7 @@
                             <div class="lighting-template-title">Fixture Templates</div>
                             <div class="tiny muted">Save a row as a template, then search marks to add.</div>
                         </div>
-                        <input id="lightingTemplateSearch" type="search" placeholder="Search mark or description" />
+                        <input id="lightingTemplateSearch" type="search" placeholder="Search mark or description" aria-label="Search mark or description" />
                     </div>
                     <div id="lightingTemplateList" class="lighting-template-list"></div>
                 </div>
@@ -3858,7 +3870,7 @@
                                 <td colspan="9" class="lighting-schedule-notes-cell">
                                     <div class="lighting-schedule-notes">
                                         <div class="lighting-schedule-notes-label">GENERAL NOTES:</div>
-                                        <textarea id="lightingScheduleGeneralNotes" rows="6"></textarea>
+                                        <textarea id="lightingScheduleGeneralNotes" rows="6" aria-label="Lighting schedule general notes"></textarea>
                                     </div>
                                 </td>
                             </tr>
@@ -3866,7 +3878,7 @@
                                 <td colspan="9" class="lighting-schedule-notes-cell">
                                     <div class="lighting-schedule-notes">
                                         <div class="lighting-schedule-notes-label">NOTES:</div>
-                                        <textarea id="lightingScheduleNotes" rows="4"></textarea>
+                                        <textarea id="lightingScheduleNotes" rows="4" aria-label="Lighting schedule notes"></textarea>
                                     </div>
                                 </td>
                             </tr>
@@ -3877,7 +3889,7 @@
         </div>
     </dialog>
 
-    <dialog id="title24ComplianceDlg" class="title24-compliance-dialog">
+    <dialog id="title24ComplianceDlg" class="title24-compliance-dialog" aria-label="Title 24 Compliance">
         <div class="title24-compliance-shell">
             <div class="title24-compliance-header">
                 <div class="title24-compliance-title">
@@ -4155,11 +4167,11 @@
                             Load PDF drawings, then drag a box around one symbol.
                         </div>
                         <div class="symbol-counter-zoom" role="group" aria-label="Drawing zoom">
-                            <button class="icon-btn mini" id="symbolCounterZoomOutBtn" type="button" title="Zoom out"
+                            <button class="icon-btn mini" id="symbolCounterZoomOutBtn" type="button" title="Zoom out" aria-label="Zoom out"
                                 disabled>-</button>
                             <button class="symbol-counter-zoom-value" id="symbolCounterZoomFitBtn" type="button"
                                 title="Fit drawing" disabled>Fit</button>
-                            <button class="icon-btn mini" id="symbolCounterZoomInBtn" type="button" title="Zoom in"
+                            <button class="icon-btn mini" id="symbolCounterZoomInBtn" type="button" title="Zoom in" aria-label="Zoom in"
                                 disabled>+</button>
                         </div>
                     </div>
@@ -4273,15 +4285,17 @@
     </template>
     <template id="deliverable-card-template">
         <div class="deliverable-card">
-            <div class="deliverable-card-summary" role="button" tabindex="0" aria-expanded="false">
-                <span class="deliverable-card-chevron" aria-hidden="true">▸</span>
-                <div class="deliverable-card-summary-main">
-                    <div class="deliverable-summary-name">Untitled deliverable</div>
-                    <div class="deliverable-summary-badges"></div>
-                </div>
-                <div class="deliverable-summary-meta">
-                    <div class="deliverable-summary-due"></div>
-                    <div class="deliverable-summary-attachments"></div>
+            <div class="deliverable-card-summary">
+                <div class="deliverable-card-toggle" role="button" tabindex="0" aria-expanded="false">
+                    <span class="deliverable-card-chevron" aria-hidden="true">▸</span>
+                    <div class="deliverable-card-summary-main">
+                        <div class="deliverable-summary-name">Untitled deliverable</div>
+                        <div class="deliverable-summary-badges"></div>
+                    </div>
+                    <div class="deliverable-summary-meta">
+                        <div class="deliverable-summary-due"></div>
+                        <div class="deliverable-summary-attachments"></div>
+                    </div>
                 </div>
                 <button type="button" class="btn tiny btn-remove text-danger deliverable-summary-remove"
                     title="Remove deliverable">Remove</button>
@@ -4291,13 +4305,13 @@
                     <div class="deliverable-fields">
                         <div class="field">
                             <label class="label">Deliverable Name</label>
-                            <input class="d-name" placeholder="e.g. DD90" />
+                            <input class="d-name" placeholder="e.g. DD90" aria-label="Deliverable name" />
                         </div>
                         <div class="field">
                             <label class="label">Due Date</label>
                             <div class="input-with-calendar">
-                                <input class="d-due" placeholder="MM/DD/YYYY" />
-                                <button type="button" class="calendar-icon-btn" title="Pick a date">📅</button>
+                                <input class="d-due" placeholder="MM/DD/YYYY" aria-label="Due date" />
+                                <button type="button" class="calendar-icon-btn" title="Pick a date" aria-label="Pick a date">📅</button>
                                 <div class="date-validation-msg"></div>
                             </div>
                         </div>
@@ -4326,8 +4340,8 @@
     </template>
     <template id="ref-row-template">
         <div class="ref-row modal-grid" style="align-items:center">
-            <div class="col-4"><input class="r-label" placeholder="Label (optional)"></div>
-            <div class="col-8"><input class="r-url" placeholder="URL or file path"></div>
+            <div class="col-4"><input class="r-label" placeholder="Label (optional)" aria-label="Reference label"></div>
+            <div class="col-8"><input class="r-url" placeholder="URL or file path" aria-label="Reference URL or file path"></div>
             <div class="col-12 inline" style="justify-content:flex-end; gap:.4rem"><button type="button"
                     class="btn tiny btn-remove text-danger">Remove</button></div>
         </div>
@@ -4523,7 +4537,7 @@
                         </div>
                     </div>
 
-                    <input id="psaFallbackFileInput" type="file" multiple
+                    <input id="psaFallbackFileInput" type="file" multiple aria-label="Upload panel schedule files"
                         accept=".pdf,.jpg,.jpeg,.png,.heic,.heif,.tif,.tiff,.bmp,.webp" hidden />
 
                     <!-- Workflow A: Structured Site Survey Photos (1 or more panels) -->
@@ -4565,7 +4579,7 @@
                                 </div>
                             </div>
                             <div class="psa-autosort-actions">
-                                <select id="psaPrefilterSensitivity" class="psa-select" style="width: auto;"
+                                <select id="psaPrefilterSensitivity" class="psa-select" style="width: auto;" aria-label="Pre-filter sensitivity"
                                     title="Local ONNX filter strictness">
                                     <option value="balanced" selected>Filter: Balanced</option>
                                     <option value="high_recall">Filter: High Recall</option>
@@ -4745,9 +4759,9 @@
                         <div class="psa-viewer-toolbar">
                             <div id="psaViewerCaption" class="psa-viewer-caption">Source preview</div>
                             <div class="psa-viewer-controls">
-                                <button id="psaZoomOutBtn" class="btn tiny ghost" type="button" title="Zoom out">&minus;</button>
+                                <button id="psaZoomOutBtn" class="btn tiny ghost" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
                                 <span id="psaZoomLabel" class="tiny muted psa-zoom-readout">100%</span>
-                                <button id="psaZoomInBtn" class="btn tiny ghost" type="button" title="Zoom in">+</button>
+                                <button id="psaZoomInBtn" class="btn tiny ghost" type="button" title="Zoom in" aria-label="Zoom in">+</button>
                                 <button id="psaZoomFitBtn" class="btn tiny ghost" type="button" title="Fit to viewer">Fit</button>
                                 <button id="psaZoomActualBtn" class="btn tiny ghost" type="button" title="Zoom to 250% for fine text">250%</button>
                                 <button id="psaRotateBtn" class="btn tiny ghost" type="button" title="Rotate 90 degrees">Rotate</button>
@@ -4816,11 +4830,11 @@
 
                 <div id="psaReviewFooterActions" class="psa-footer-actions" hidden>
                     <div class="psa-export-controls">
-                        <select id="psaExportModeSelect" class="psa-select" style="width: auto;">
+                        <select id="psaExportModeSelect" class="psa-select" style="width: auto;" aria-label="Export mode">
                             <option value="new">New Workbook (from Template)</option>
                             <option value="existing">Append to Existing Workbook</option>
                         </select>
-                        <select id="psaExportFormatSelect" class="psa-select" style="width: auto;">
+                        <select id="psaExportFormatSelect" class="psa-select" style="width: auto;" aria-label="Export format">
                             <option value="xlsx">.xlsx</option>
                             <option value="xls">.xls (Excel)</option>
                         </select>
@@ -4847,9 +4861,9 @@
                             <div id="psaLightboxSub" class="psa-lightbox-sub">Scroll to zoom at cursor &bull; Drag to pan</div>
                         </div>
                         <div class="psa-lightbox-controls">
-                            <button id="psaLbZoomOutBtn" class="btn tiny ghost" type="button" title="Zoom out">&minus;</button>
+                            <button id="psaLbZoomOutBtn" class="btn tiny ghost" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
                             <span id="psaLbZoomLabel" class="tiny muted psa-zoom-readout">100%</span>
-                            <button id="psaLbZoomInBtn" class="btn tiny ghost" type="button" title="Zoom in">+</button>
+                            <button id="psaLbZoomInBtn" class="btn tiny ghost" type="button" title="Zoom in" aria-label="Zoom in">+</button>
                             <button id="psaLbFitBtn" class="btn tiny ghost" type="button">Fit</button>
                             <button id="psaLbRotateBtn" class="btn tiny ghost" type="button">Rotate</button>
                             <button id="psaLbCropToggleBtn" class="btn tiny" type="button">Crop Region</button>
@@ -5057,6 +5071,10 @@
 
         <footer id="aiComposerArea" class="ai-composer-area">
             <div class="ai-composer-box">
+                <div id="aiWriteAccessChip" class="ai-write-access-chip" hidden>
+                    <span>File writing enabled for this chat</span>
+                    <button id="aiRevokeWriteBtn" class="ai-write-access-revoke" type="button" title="Turn off file writing for this chat" aria-label="Turn off file writing">Turn off</button>
+                </div>
                 <div id="aiPendingImages" class="ai-pending-images" hidden></div>
                 <div class="ai-composer-row">
                     <textarea id="aiChatInput" class="ai-chat-input" rows="1"
@@ -5102,7 +5120,7 @@
     <script src="industry-projects.js?v=20261211-board"></script>
     <script src="industry-shell.js?v=20261207-ux-pass5"></script>
     <script src="intake_proposals_ui.js?v=20261208-inbox-polish"></script>
-    <script src="ai_assistant_ui.js?v=20261211-email-saves"></script>
+    <script src="ai_assistant_ui.js?v=20261211-stable-header"></script>
     <script src="guided_copilot_ui.js?v=20261208-v1"></script>
 </body>
 

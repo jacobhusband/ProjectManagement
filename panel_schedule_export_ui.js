@@ -196,7 +196,7 @@
     }
   }
 
-  function renderPreview() {
+  function renderPreview(options = {}) {
     const preview = byId("panelExportPreview");
     const empty = byId("panelExportEmpty");
     const copyBtn = byId("panelExportCopyBtn");
@@ -217,7 +217,7 @@
     if (copyBtn) copyBtn.disabled = !canUse;
     if (saveBtn) saveBtn.disabled = !canUse;
     const selected = allPanels().filter((panel) => panel.checked).length;
-    if (hasPanels) {
+    if (!options.preserveStatus && hasPanels) {
       const lines = text ? text.split("\n").length : 0;
       setStatus(selected ? `${selected} of ${allPanels().length} panels · ${lines.toLocaleString()} lines` : "No panels selected.");
     }
@@ -233,11 +233,11 @@
     json?.setAttribute("aria-pressed", String(isJson));
   }
 
-  function renderAll() {
+  function renderAll(options = {}) {
     renderFiles();
     renderPanels();
     renderFormat();
-    renderPreview();
+    renderPreview(options);
   }
 
   // ---------------------------------------------------------------- actions
@@ -294,30 +294,48 @@
       }
       setBusy(true);
       setStatus("");
-      const fresh = adopt(await extract(paths), state.files);
-      state.files.push(...fresh);
-      const failed = fresh.filter((file) => file.error).length;
-      if (failed) setStatus(`${failed} workbook${failed === 1 ? "" : "s"} could not be read.`, true);
+      let preserveStatus = false;
+      try {
+        const fresh = adopt(await extract(paths), state.files);
+        state.files.push(...fresh);
+        const failed = fresh.filter((file) => file.error).length;
+        if (failed) {
+          setStatus(`${failed} workbook${failed === 1 ? "" : "s"} could not be read.`, true);
+          preserveStatus = true;
+        }
+      } catch (error) {
+        setStatus(error?.message || "Failed to read workbooks.", true);
+        notify(error?.message || "Failed to read workbooks.");
+        preserveStatus = true;
+      } finally {
+        setBusy(false);
+        renderAll({ preserveStatus });
+      }
     } catch (error) {
       setStatus(error?.message || "Failed to read workbooks.", true);
       notify(error?.message || "Failed to read workbooks.");
-    } finally {
-      setBusy(false);
-      renderAll();
     }
   }
 
   async function reextractAll() {
     if (state.busy || !state.files.length) return;
+    let preserveStatus = false;
     try {
       setBusy(true);
       const previous = state.files;
       state.files = adopt(await extract(previous.map((file) => file.path)), previous);
+      const failed = state.files.filter((file) => file.error).length;
+      if (failed) {
+        setStatus(`${failed} workbook${failed === 1 ? "" : "s"} could not be read.`, true);
+        preserveStatus = true;
+      }
     } catch (error) {
       setStatus(error?.message || "Failed to read workbooks.", true);
+      notify(error?.message || "Failed to read workbooks.");
+      preserveStatus = true;
     } finally {
       setBusy(false);
-      renderAll();
+      renderAll({ preserveStatus });
     }
   }
 

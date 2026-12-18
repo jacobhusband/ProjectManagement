@@ -84,17 +84,20 @@
   }
 
   async function loadProjectList() {
-    if (Array.isArray(window.tasks) && window.tasks.length > 0) {
-      state.projects = window.tasks;
+    if (typeof db !== "undefined" && Array.isArray(db) && db.length > 0) {
+      state.projects = db;
     } else if (hasPyApi("get_tasks")) {
       const res = await window.pywebview.api.get_tasks();
       if (Array.isArray(res)) state.projects = res;
     }
     if (!state.selectedProjectId && state.projects.length > 0) {
       // Prefer currently active project in Projects tab if available
+      const selectedCtx =
+        typeof window.getAciesSelectedContext === "function"
+          ? window.getAciesSelectedContext()
+          : null;
       const activeId =
-        window.selectedProjectId ||
-        (typeof window.getActiveProjectId === "function" ? window.getActiveProjectId() : "") ||
+        selectedCtx?.project?.id ||
         state.projects[0].id;
       state.selectedProjectId = String(activeId || state.projects[0].id || "");
     }
@@ -277,16 +280,22 @@
   function openAskInAssistant(question) {
     const q = String(question || "").trim();
     if (!q) return;
+    const projLabel = state.copilot ? `${state.copilot.project.id} ${state.copilot.project.name}` : "";
+    const stepLabel = STEP_META[state.stepIdx]?.phase || "";
+    const prompt = projLabel ? `[${projLabel} — ${stepLabel}] ${q}` : q;
+    const focusProjectId = state.copilot?.project?.id || state.selectedProjectId || undefined;
+    if (window.aciesAiAssistant && typeof window.aciesAiAssistant.openWithPrompt === "function") {
+      window.aciesAiAssistant.openWithPrompt(prompt, { focusProjectId });
+      return;
+    }
     const btn = document.getElementById("aiAssistantBtn");
     const drawer = document.getElementById("aiAssistantDrawer");
     if (drawer && drawer.hidden && btn) {
       btn.click();
     }
-    const input = document.getElementById("aiPromptInput");
+    const input = document.getElementById("aiChatInput");
     if (input) {
-      const projLabel = state.copilot ? `${state.copilot.project.id} ${state.copilot.project.name}` : "";
-      const stepLabel = STEP_META[state.stepIdx]?.phase || "";
-      input.value = projLabel ? `[${projLabel} — ${stepLabel}] ${q}` : q;
+      input.value = prompt;
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.focus();
     }
