@@ -30,7 +30,6 @@ class PluginSetupPromptBackendTests(unittest.TestCase):
 
     def test_installing_while_autocad_runs_returns_a_code_the_prompt_can_stop_on(self):
         api = Api.__new__(Api)
-        api.release_tag = "v0.2.1"
         with tempfile.TemporaryDirectory(prefix="acies-plugin-prompt-") as plugins_dir:
             api.app_plugins_folder = plugins_dir
             with patch.object(api, "_is_autocad_running", return_value=True), patch.object(

@@ -913,7 +913,8 @@ class TimesheetExcelExportTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Excel COM PDF export requires Windows")
     def test_real_excel_com_expense_pdf_export_with_image_and_pdf_receipt(self):
-        import pymupdf
+        import pypdf
+        import pdf_engine
 
         with tempfile.TemporaryDirectory(prefix="timesheet-e2e-pdf-") as temp_dir:
             root = Path(temp_dir)
@@ -928,11 +929,7 @@ class TimesheetExcelExportTests(unittest.TestCase):
             tall_receipt = root / "tall.png"
             _write_image(tall_receipt, (300, 1800), image_format="PNG", color=(200, 120, 40))
             pdf_receipt = root / "uber_receipt.pdf"
-            receipt_doc = pymupdf.open()
-            page = receipt_doc.new_page(width=612, height=792)
-            page.insert_text((72, 100), "Uber Trip Receipt Total $46.75", fontsize=16)
-            receipt_doc.save(str(pdf_receipt))
-            receipt_doc.close()
+            pdf_receipt.write_bytes(pdf_engine.text_to_pdf_bytes("Uber Trip Receipt Total $46.75"))
 
             payload = {
                 "weekKey": "2026-12-07",
@@ -975,23 +972,21 @@ class TimesheetExcelExportTests(unittest.TestCase):
             self.assertEqual(exp_dir / "JH-TS-1207-12112026 Expenses.pdf", pdf_path)
             self.assertTrue(pdf_path.exists())
 
-            with pymupdf.open(str(pdf_path)) as doc:
-                self.assertEqual(len(doc), 4)
-                for index, ratio in [(1, 4 / 3), (2, 1 / 6)]:
-                    page = doc[index]
-                    images = page.get_image_info()
-                    self.assertEqual(len(images), 1)
-                    bounds = pymupdf.Rect(images[0]["bbox"])
-                    self.assertTrue(page.rect.contains(bounds))
-                    self.assertAlmostEqual(bounds.width / bounds.height, ratio, places=4)
-                page1_text = doc[0].get_text("text")
-                self.assertIn("MONTHLY PROJECT EXPENSE SHEET", page1_text)
-                self.assertIn("Jacob Husband", page1_text)
-                self.assertIn("$30.45", page1_text)
-                self.assertIn("$74.16", page1_text)
-                self.assertIn("$104.61", page1_text)
-                last_page_text = doc[-1].get_text("text")
-                self.assertIn("Uber Trip Receipt Total $46.75", last_page_text)
+            reader = pypdf.PdfReader(str(pdf_path))
+            self.assertEqual(len(reader.pages), 4)
+            for index, ratio in [(1, 4 / 3), (2, 1 / 6)]:
+                page = reader.pages[index]
+                self.assertEqual(len(page.images), 1)
+                im = page.images[0].image
+                self.assertAlmostEqual(im.width / im.height, ratio, places=2)
+            page1_text = pdf_engine.extract_page_text(pdf_path, 0)
+            self.assertIn("MONTHLY PROJECT EXPENSE SHEET", page1_text)
+            self.assertIn("Jacob Husband", page1_text)
+            self.assertIn("$30.45", page1_text)
+            self.assertIn("$74.16", page1_text)
+            self.assertIn("$104.61", page1_text)
+            last_page_text = pdf_engine.extract_page_text(pdf_path, len(reader.pages) - 1)
+            self.assertIn("Uber Trip Receipt Total $46.75", last_page_text)
 
 
 if __name__ == "__main__":

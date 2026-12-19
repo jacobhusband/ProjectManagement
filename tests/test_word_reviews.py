@@ -4,12 +4,26 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-import pymupdf
+import pypdf
+import pdf_engine
 import requests
 from docx import Document
 
 import word_reviews as word
 from local_agent_service import ensure_antigravity_headless_settings_file
+
+
+def _write_pages(path, pages_text, width=612, height=792):
+    writer = pypdf.PdfWriter()
+    for text in pages_text:
+        page_bytes = pdf_engine.text_to_pdf_bytes(text, width=width, height=height)
+        reader = pypdf.PdfReader(io.BytesIO(page_bytes))
+        writer.add_page(reader.pages[0])
+    with open(path, "wb") as fh:
+        writer.write(fh)
+
+
+import io
 
 
 class WordReviewTests(unittest.TestCase):
@@ -18,9 +32,7 @@ class WordReviewTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.source = self.folder / "question.pdf"
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((50, 50), "Moved panel LP to room 104")
-            doc.save(self.source)
+        _write_pages(self.source, ["Moved panel LP to room 104"])
         self.data = {"items": [
             dict(discipline="Electrical", sheet="E2.1", change="Moved panel LP to room 104."),
             dict(discipline="Electrical", sheet="E2.1", change="Updated LP callout."),
@@ -74,12 +86,10 @@ class WordReviewTests(unittest.TestCase):
         wb.save(xlsx)
 
         pdf = self.folder / "Plans.pdf"
-        with pymupdf.open() as doc:
-            p1 = doc.new_page(width=612, height=792)
-            p1.insert_text((50, 50), "E01.00 POWER PLAN\nPanel LP located in Room 104")
-            p2 = doc.new_page(width=612, height=792)
-            p2.insert_text((50, 50), "E02.00 LIGHTING PLAN\nType F1 luminaire 277V")
-            doc.save(pdf)
+        _write_pages(pdf, [
+            "E01.00 POWER PLAN\nPanel LP located in Room 104",
+            "E02.00 LIGHTING PLAN\nType F1 luminaire 277V",
+        ])
 
         progress_file = self.folder / "progress.json"
         with review_mcp.serve([pdf, xlsx], progress=progress_file) as (url, accessed):
@@ -121,20 +131,15 @@ class WordReviewTests(unittest.TestCase):
     def test_narrative_previous_pdf_pre_diff_and_prose_json_parsing(self):
         prev_pdf = self.folder / "Prev.pdf"
         curr_pdf = self.folder / "Curr.pdf"
-        with pymupdf.open() as doc:
-            p1 = doc.new_page()
-            p1.insert_text((50, 50), "E01.00\nPanel LP in Room 101")
-            p2 = doc.new_page()
-            p2.insert_text((50, 50), "E02.00\nUnchanged lighting sheet")
-            doc.save(prev_pdf)
-        with pymupdf.open() as doc:
-            p1 = doc.new_page()
-            p1.insert_text((50, 50), "E01.00\nPanel LP relocated to Room 104")
-            p2 = doc.new_page()
-            p2.insert_text((50, 50), "E02.00\nUnchanged lighting sheet")
-            p3 = doc.new_page()
-            p3.insert_text((50, 50), "E03.00\nNew panel schedule sheet")
-            doc.save(curr_pdf)
+        _write_pages(prev_pdf, [
+            "E01.00\nPanel LP in Room 101",
+            "E02.00\nUnchanged lighting sheet",
+        ])
+        _write_pages(curr_pdf, [
+            "E01.00\nPanel LP relocated to Room 104",
+            "E02.00\nUnchanged lighting sheet",
+            "E03.00\nNew panel schedule sheet",
+        ])
 
         diff = word.compare_pdf_sets(prev_pdf, curr_pdf)
         self.assertEqual([s["sheet"] for s in diff["addedSheets"]], ["E03.00"])
@@ -156,10 +161,10 @@ class WordReviewTests(unittest.TestCase):
         self.assertEqual(result, self.data)
 
     def test_plan_check_discipline_filter_allows_targeted_search(self):
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((50, 50), "Architectural Comment 1: Check door hardware.")
-            doc.new_page().insert_text((50, 50), "Electrical Comment 2: Verify Panel LP AIC rating.")
-            doc.save(self.source)
+        _write_pages(self.source, [
+            "Architectural Comment 1: Check door hardware.",
+            "Electrical Comment 2: Verify Panel LP AIC rating.",
+        ])
 
         def run(provider, folder, prompt, url):
             self.assertIn("ELECTRICAL ONLY", prompt)
@@ -197,10 +202,7 @@ class WordReviewTests(unittest.TestCase):
         self.assertEqual(len(queue.list(kind="Narrative", project="250421")), 1)
 
     def test_antigravity_plan_check_requires_all_source_pages(self):
-        with pymupdf.open() as doc:
-            for number in (1, 2):
-                doc.new_page().insert_text((50, 50), f"Comment {number}")
-            doc.save(self.source)
+        _write_pages(self.source, ["Comment 1", "Comment 2"])
         def run(provider, folder, prompt, url):
             self.assertFalse(list(Path(folder).glob("file_*")))
             requests.post(url, timeout=3, json=dict(jsonrpc="2.0", id=1, method="tools/call",

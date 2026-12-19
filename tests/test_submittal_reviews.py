@@ -8,7 +8,8 @@ from submittal_reviews import ReviewQueue
 import rfi_reviews
 import review_mcp
 import requests
-import pymupdf
+import pypdf
+import pdf_engine
 from PIL import Image
 
 
@@ -114,9 +115,7 @@ class ReviewTests(unittest.TestCase):
     def test_mcp_receipt_requires_every_file(self):
         paths = [self.root / "question.pdf", self.root / "plan.pdf"]
         for path in paths:
-            with pymupdf.open() as doc:
-                doc.new_page().insert_text((32, 32), path.name)
-                doc.save(path)
+            path.write_bytes(pdf_engine.text_to_pdf_bytes(path.name))
         receipt = self.root / "references-read"
         with review_mcp.serve(paths, receipt) as (url, accessed):
             for index in (1, 1, 2):
@@ -154,9 +153,7 @@ class ReviewTests(unittest.TestCase):
     def test_question_decision_compares_pdf_and_screenshot_previews(self, post):
         screenshot = self.root / "image001.png"
         Image.new("RGB", (1500, 500), "white").save(screenshot)
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((10, 30), "Reference")
-            doc.save(self.pdf)
+        self.pdf.write_bytes(pdf_engine.text_to_pdf_bytes("Reference"))
         files = [str(self.pdf), str(screenshot)]
         args = (str(self.root), "RFI 4", files, "key", "gemini-decision-2", "https://example.invalid")
         answer = {"choice": "file_1", "confidence": .93}
@@ -179,9 +176,7 @@ class ReviewTests(unittest.TestCase):
         image.save(screenshot)
         original = screenshot.read_bytes()
         plan = folder / "Reference.pdf"
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((50, 60), "Sheet E1")
-            doc.save(plan)
+        plan.write_bytes(pdf_engine.text_to_pdf_bytes("Sheet E1"))
         self.assertEqual(rfi_reviews.list_files(str(folder)), [str(screenshot), str(plan)])
         args = (*self.args[:2], str(screenshot), *self.args[3:], "RFI")
         selection = {"folder": str(folder), "confirmed": True, "additional": [str(self.pdf)]}
@@ -191,12 +186,11 @@ class ReviewTests(unittest.TestCase):
         selection["additional"] = [str(plan)]
         row = self.queue.start(*args, selection)
         self.assertEqual(Path(row["pdf"]).parent, self.root / row["id"])
-        with pymupdf.open(row["pdf"]) as doc:
-            self.assertEqual(len(doc), 2)
-            pix = doc[0].get_pixmap()
-            self.assertEqual(pix.pixel(306, 171), (0, 0, 0))
-            self.assertEqual(pix.pixel(60, 60), (255, 255, 255))
-            self.assertIn("Sheet E1", doc[1].get_text())
+        self.assertEqual(len(pypdf.PdfReader(row["pdf"]).pages), 2)
+        img = pdf_engine.render_page_pil(row["pdf"], 0, dpi=72, grayscale=False)
+        self.assertEqual(img.getpixel((306, 396)), (0, 0, 0))
+        self.assertEqual(img.getpixel((60, 60)), (255, 255, 255))
+        self.assertIn("Sheet E1", pdf_engine.extract_page_text(row["pdf"], 1))
         self.assertEqual(screenshot.read_bytes(), original)
 
     def test_submittal_preset_cancel_and_xlsx_reference(self):
@@ -241,7 +235,24 @@ class ReviewTests(unittest.TestCase):
 
         out_pdf, context_note = rfi_reviews.make_packet([docx_path, eml_path], folder)
         self.assertIn("RFI 12 Question.docx", context_note)
-        with pymupdf.open(out_pdf) as packet:
-            self.assertEqual(len(packet), 2)
-            self.assertIn("Storage 105", packet[0].get_text())
-            self.assertIn("RFI 12 Clarification", packet[1].get_text())
+        self.assertEqual(len(pypdf.PdfReader(str(out_pdf)).pages), 2)
+        self.assertIn("Storage 105", pdf_engine.extract_page_text(out_pdf, 0))
+        self.assertIn("RFI 12 Clarification", pdf_engine.extract_page_text(out_pdf, 1))
+
+    def test_bundled_editor_path_used_when_frozen(self):
+        import sys
+        import local_agent_service
+        import submittal_reviews
+
+        meipass = self.root / "_internal"
+        bundled_exe = meipass / "AciesPdfEditor" / "AciesPdfEditor.App.exe"
+        bundled_exe.parent.mkdir(parents=True)
+        bundled_exe.write_bytes(b"exe")
+        with patch.dict("os.environ", {"ACIES_PDF_EDITOR": ""}, clear=False), patch.object(
+            sys, "frozen", True, create=True
+        ), patch.object(sys, "_MEIPASS", str(meipass), create=True):
+            self.assertEqual(submittal_reviews.editor_path(), bundled_exe)
+            self.assertEqual(
+                Path(local_agent_service.find_acies_pdf_editor_exe()),
+                bundled_exe,
+            )

@@ -5,28 +5,36 @@ import os
 import sys
 import tempfile
 
-try:
-    import pymupdf as fitz  # PyMuPDF
-except ImportError:  # PyMuPDF older than 1.24.3
-    import fitz
+from pypdf import PdfReader, PdfWriter
 
 
-def _catalog_has_ocproperties(doc):
-    value_type, _ = doc.xref_get_key(doc.pdf_catalog(), "OCProperties")
-    return value_type != "null"
+def _catalog_ocg_count(pdf_path):
+    reader = PdfReader(pdf_path)
+    root = reader.trailer.get("/Root")
+    if root is None:
+        return 0, False
+    root_obj = root.get_object()
+    has_props = "/OCProperties" in root_obj
+    if not has_props:
+        return 0, False
+    oc_props = root_obj["/OCProperties"].get_object()
+    ocgs = oc_props.get("/OCGs")
+    if ocgs is None:
+        return 0, True
+    ocgs_obj = ocgs.get_object()
+    return (len(ocgs_obj) if hasattr(ocgs_obj, "__len__") else 0), True
 
 
 def _verify_layer_free(pdf_path):
-    with fitz.open(pdf_path) as verify_doc:
-        remaining = verify_doc.get_ocgs() or {}
-        if remaining:
-            raise RuntimeError(
-                f"PDF layer cleanup verification failed: {len(remaining)} layer(s) remain."
-            )
-        if _catalog_has_ocproperties(verify_doc):
-            raise RuntimeError(
-                "PDF layer cleanup verification failed: OCProperties still exists."
-            )
+    remaining, has_props = _catalog_ocg_count(pdf_path)
+    if remaining:
+        raise RuntimeError(
+            f"PDF layer cleanup verification failed: {remaining} layer(s) remain."
+        )
+    if has_props:
+        raise RuntimeError(
+            "PDF layer cleanup verification failed: OCProperties still exists."
+        )
 
 
 def strip_pdf_layers(pdf_path):
@@ -37,28 +45,26 @@ def strip_pdf_layers(pdf_path):
     if not os.path.isfile(pdf_path):
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
 
-    temp_path = ""
-    removed_count = 0
-    should_rewrite = False
+    removed_count, has_props = _catalog_ocg_count(pdf_path)
+    if removed_count == 0 and not has_props:
+        return 0
 
-    with fitz.open(pdf_path) as doc:
-        ocgs = doc.get_ocgs() or {}
-        removed_count = len(ocgs)
-        should_rewrite = removed_count > 0 or _catalog_has_ocproperties(doc)
-        if not should_rewrite:
-            return 0
+    reader = PdfReader(pdf_path)
+    writer = PdfWriter()
+    writer.clone_document_from_reader(reader)
+    if "/OCProperties" in writer._root_object:
+        del writer._root_object["/OCProperties"]
 
-        doc.xref_set_key(doc.pdf_catalog(), "OCProperties", "null")
-        output_dir = os.path.dirname(os.path.abspath(pdf_path)) or "."
-        fd, temp_path = tempfile.mkstemp(
-            prefix=".strip-pdf-layers-",
-            suffix=".pdf",
-            dir=output_dir,
-        )
-        os.close(fd)
-        doc.save(temp_path, garbage=4, deflate=True)
-
+    output_dir = os.path.dirname(os.path.abspath(pdf_path)) or "."
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".strip-pdf-layers-",
+        suffix=".pdf",
+        dir=output_dir,
+    )
+    os.close(fd)
     try:
+        with open(temp_path, "wb") as fh:
+            writer.write(fh)
         _verify_layer_free(temp_path)
         os.replace(temp_path, pdf_path)
         temp_path = ""

@@ -317,10 +317,12 @@ const activityLaneState = {
   grantAgain: false,
 };
 const ACTIVITY_SINGLE_RUN_TOOL_IDS = new Map([
+  ["toolPublishDwgs", "toolPublishDwgs"],
   ["toolManageLayers", "toolManageLayers"],
   ["toolCleanXrefs", "toolCleanXrefs"],
   ["toolCleanDrawings", "toolCleanDrawings"],
   // Workflow steps name the same tools without the "tool" prefix.
+  ["publishDwgs", "toolPublishDwgs"],
   ["manageLayers", "toolManageLayers"],
   ["cleanXrefs", "toolCleanXrefs"],
   ["cleanDrawings", "toolCleanDrawings"],
@@ -351,7 +353,6 @@ const ACTIVITY_RERUN_TOOL_IDS = new Set([
   "toolCleanDrawings",
   "toolCreateNarrativeTemplate",
   "toolCreatePlanCheckTemplate",
-  "toolCircuitBreaker",
   "toolBackupDrawings",
 ]);
 const ACTIVITY_CANCELLABLE_TOOL_IDS = new Set([
@@ -2695,7 +2696,6 @@ const WORKROOM_LAUNCH_CONTEXT_TOOL_IDS = new Set([
   ...WORKROOM_CAD_TOOL_IDS,
   ...WORKROOM_TEMPLATE_TOOL_IDS,
   "toolBackupDrawings",
-  "toolPanelScheduleManager",
   "toolStartProject",
 ]);
 const WORKROOM_HIDDEN_TOOL_IDS = new Set([]);
@@ -2717,7 +2717,7 @@ const WORKROOM_PHASE_CHECKLIST_MAP = {
 };
 const WORKROOM_PHASE_TOOL_MAP = {
   pre_design: ["toolStartProject", "toolManageLayers", "toolCleanXrefs"],
-  design: ["toolLightingSchedule", "toolPanelScheduleManager", "toolPanelScheduleStudio", "toolCircuitBreaker"],
+  design: [],
   preflight: ["toolManageLayers", "toolPublishDwgs"],
   post_permit: ["toolSubmittal", "toolRFI", "toolCreateNarrativeTemplate", "toolCreatePlanCheckTemplate"],
 };
@@ -2725,9 +2725,6 @@ const WORKROOM_ALWAYS_AVAILABLE_TOOLS = [
   "toolCopyProjectLocally",
   "toolBackupDrawings",
   "toolWireSizer",
-  "toolPanelScheduleManager",
-  "toolPanelScheduleStudio",
-  "toolCircuitBreaker",
 ];
 const MAX_HOURS_PER_DAY = 24;
 const MAX_BANK_ENTRY_HOURS = 999;
@@ -2791,7 +2788,6 @@ function plainTextToPageHtml(text) {
 function sanitizeStoredPageHtml(html) {
   if (!html) return "";
   const doc = new DOMParser().parseFromString(String(html), "text/html");
-  unwrapPageFindHighlights(doc.body);
   doc.body
     .querySelectorAll("script, iframe, object, embed, base, meta")
     .forEach((node) => node.remove());
@@ -3462,7 +3458,7 @@ function getTimesheetEntryDescription(entry, fallback = "") {
 
 function getTimesheetTaskNumberForDeliverable(name) {
   const text = String(name || "").toLowerCase();
-  if (/\bpunch[\s_-]*walks?\b/.test(text)) return "0.PL";
+  if (/\bpunch/.test(text)) return "0.PL";
   if (text.includes("rfi") || text.includes("submittal")) return "0.CA";
   if (text.includes("asr")) return "0.05";
   if (text.includes("survey")) return "0.SV";
@@ -4528,6 +4524,17 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
     isReady: true,
   },
   {
+    id: "toolOpenServerFolder",
+    scope: "project",
+    label: "Open server project folder",
+    menuLabel: "Open server project folder",
+    launchType: "project-manager",
+    category: "general",
+    iconSvg:
+      '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path><path d="M9 14h6"></path><path d="m12 11 3 3-3 3"></path>',
+    isReady: true,
+  },
+  {
     id: "toolCopyProjectLocally",
     label: "Project Sync",
     menuLabel: "Project Sync",
@@ -4608,36 +4615,6 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
     isReady: true,
   },
   {
-    id: "toolPanelScheduleManager",
-    label: "Panel Schedules",
-    menuLabel: "Panel Schedules",
-    launchType: "modal",
-    category: "electrical",
-    iconSvg:
-      '<rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M3 9h18M3 15h18M9 3v18M15 3v18"></path>',
-    isReady: false,
-  },
-  {
-    id: "toolPanelScheduleStudio",
-    label: "Panel Schedule AI Studio",
-    menuLabel: "Panel Schedule AI Studio",
-    launchType: "modal",
-    category: "electrical",
-    iconSvg:
-      '<rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18M15 3v18M3 9h18M3 15h18"></path>',
-    isReady: true,
-  },
-  {
-    id: "toolCircuitBreaker",
-    label: "Panel Schedule AI",
-    menuLabel: "Panel Schedule AI",
-    launchType: "modal",
-    category: "electrical",
-    iconSvg:
-      '<rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M11 9h4a2 2 0 0 0 2-2V3"></path><circle cx="9" cy="9" r="2"></circle><path d="M7 21v-4a2 2 0 0 1 2-2h4"></path><circle cx="15" cy="15" r="2"></circle>',
-    isReady: false,
-  },
-  {
     id: "toolBackupDrawings",
     label: "Save Backup",
     menuLabel: "Save Backup",
@@ -4646,26 +4623,6 @@ const SHARED_TOOL_LAUNCH_REGISTRY = Object.freeze([
     iconSvg:
       '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>',
     isReady: true,
-  },
-  {
-    id: "toolLightingSchedule",
-    label: "Lighting Schedule AI",
-    menuLabel: "Lighting Schedule AI",
-    launchType: "modal",
-    category: "electrical",
-    iconSvg:
-      '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1.3.5 2.6 1.5 3.5.8.8 1.3 1.5 1.5 2.5"></path><path d="M9 18h6"></path><path d="M10 22h4"></path>',
-    isReady: false,
-  },
-  {
-    id: "toolTitle24Compliance",
-    label: "Title 24 Compliance",
-    menuLabel: "Title 24 Compliance",
-    launchType: "modal",
-    category: "electrical",
-    iconSvg:
-      '<path d="M9 12h6"></path><path d="M9 16h6"></path><path d="M9 8h6"></path><rect x="4" y="3" width="16" height="18" rx="2"></rect>',
-    isReady: false,
   },
 ]);
 
@@ -4715,6 +4672,7 @@ function getDeliverableToolMenuEntries() {
     "toolSubmittal", "toolRFI",
     "toolOpenCadFiles",
     "toolTitleblock",
+    "toolOpenServerFolder",
     "toolStartProject",
     "toolCleanDrawings",
     "toolPublishDwgs",
@@ -4724,9 +4682,6 @@ function getDeliverableToolMenuEntries() {
     "toolCreateNarrativeTemplate",
     "toolCreatePlanCheckTemplate",
     "toolWireSizer",
-    "toolPanelScheduleManager",
-    "toolPanelScheduleStudio",
-    "toolCircuitBreaker",
     "toolBackupDrawings",
   ];
   const readyEntryMap = new Map(
@@ -4848,14 +4803,25 @@ function getServerLaunchContext(launchContext = null) {
   };
 }
 
-// Turning Work locally on needs a local copy to point at. A copy that sits where
-// Work Locally would have put it is adopted even if the app never recorded it.
+// Turning Work locally on needs a local copy to point at. Verify any recorded
+// localProjectPath still exists on disk, and adopt a copy that sits where Work
+// Locally would have put it even if the app never recorded it.
 async function resolveProjectLocalFolder(project) {
   const knownPath = getProjectLocalFolderPath(project);
-  if (knownPath) return knownPath;
   const serverPath = normalizeProjectPath(project?.path || "");
-  if (!serverPath || !window.pywebview?.api?.get_local_project_copy_info) return "";
-  const info = await window.pywebview.api.get_local_project_copy_info(convertPath(serverPath));
+  if (
+    typeof window === "undefined" ||
+    typeof window?.pywebview?.api?.get_local_project_copy_info !== "function"
+  ) {
+    return knownPath;
+  }
+  if (!knownPath && !serverPath) return "";
+  const info = knownPath
+    ? await window.pywebview.api.get_local_project_copy_info(
+        convertPath(serverPath),
+        convertPath(knownPath)
+      )
+    : await window.pywebview.api.get_local_project_copy_info(convertPath(serverPath));
   if (info?.status !== "success" || !info.exists) return "";
   return normalizeWindowsPath(info.path || "");
 }
@@ -4910,7 +4876,10 @@ function getDefaultProjectSyncScope() {
     seen.add(key);
     configuredDisciplines.push(clean);
   };
-  if (typeof getActiveDiscipline === "function") {
+  if (typeof normalizeDisciplineList === "function" && typeof userSettings !== "undefined") {
+    normalizeDisciplineList(userSettings?.discipline).forEach((value) => pushUnique(value));
+  }
+  if (!configuredDisciplines.length && typeof getActiveDiscipline === "function") {
     pushUnique(getActiveDiscipline());
   }
   if (!configuredDisciplines.length) {
@@ -5216,13 +5185,25 @@ async function runProjectSyncCheckActivity(
 ) {
   if (!project || !window?.pywebview?.api?.compare_project_timestamps) return null;
   const serverPath = normalizeProjectPath(project?.path || "");
+  const effectiveScope =
+    normalizeProjectSyncScope(syncScope) || getEffectiveProjectSyncScope(project);
   const localPath = await resolveProjectLocalFolder(project);
-  if (!serverPath || !localPath) return null;
+  if (!serverPath || !localPath) {
+    if (
+      serverPath &&
+      !localPath &&
+      downloadMissing &&
+      typeof startInitialProjectSyncDownload === "function"
+    ) {
+      await startInitialProjectSyncDownload(project, deliverable, {
+        syncScope: effectiveScope,
+      });
+    }
+    return null;
+  }
 
   await cancelActiveProjectSyncCheck(project);
   const key = getProjectSyncKey(project);
-  const effectiveScope =
-    normalizeProjectSyncScope(syncScope) || getEffectiveProjectSyncScope(project);
   const launchContext = {
     ...getServerLaunchContext(buildProjectsTabToolLaunchContext(project, deliverable)),
     syncScope: effectiveScope,
@@ -5248,10 +5229,29 @@ async function runProjectSyncCheckActivity(
     refreshProjectSyncViews();
   }
 
+  const isStaleSyncCheck = () =>
+    Boolean(key && activityId && activeProjectSyncChecks.get(key)?.activityId !== activityId);
   const clearActiveSyncCheck = () => {
     if (key && activeProjectSyncChecks.get(key)?.activityId === activityId) {
       activeProjectSyncChecks.delete(key);
     }
+  };
+  const finishCancelled = (message = "Sync check cancelled.") => {
+    clearActiveSyncCheck();
+    const existing =
+      activityId && typeof getActivityById === "function" ? getActivityById(activityId) : null;
+    const alreadyTerminal =
+      existing && typeof isTerminalActivityStatus === "function"
+        ? isTerminalActivityStatus(existing.status)
+        : false;
+    if (activityId && !alreadyTerminal && typeof completeActivity === "function") {
+      completeActivity(activityId, {
+        status: ACTIVITY_STATUS.CANCELLED,
+        message,
+      });
+    }
+    refreshProjectSyncViews();
+    return { status: "cancelled", message };
   };
 
   try {
@@ -5262,16 +5262,8 @@ async function runProjectSyncCheckActivity(
       activityId || null
     );
 
-    if (result?.status === "cancelled") {
-      clearActiveSyncCheck();
-      if (activityId && typeof completeActivity === "function") {
-        completeActivity(activityId, {
-          status: ACTIVITY_STATUS.CANCELLED,
-          message: result.message || "Sync check cancelled.",
-        });
-      }
-      refreshProjectSyncViews();
-      return result;
+    if (result?.status === "cancelled" || isStaleSyncCheck()) {
+      return finishCancelled(result?.message || "Sync check cancelled.");
     }
 
     if (result?.status !== "success") {
@@ -5283,6 +5275,7 @@ async function runProjectSyncCheckActivity(
     let createdDirCount = 0;
     let failedCount = 0;
     let blockedCount = 0;
+    let dirFailedCount = 0;
 
     if (downloadMissing) {
       const serverCandidates = Array.isArray(result.serverToLocalCandidates)
@@ -5300,17 +5293,24 @@ async function runProjectSyncCheckActivity(
         ? result.missingLocalDirectories.map((item) => String(item || "").trim()).filter(Boolean)
         : [];
 
-      const cancelledBeforeDownload =
-        Boolean(key && activityId && activeProjectSyncChecks.get(key)?.activityId !== activityId);
-      if (cancelledBeforeDownload) {
-        if (activityId && typeof completeActivity === "function") {
-          completeActivity(activityId, {
-            status: ACTIVITY_STATUS.CANCELLED,
-            message: "Local download cancelled.",
-          });
+      if (isStaleSyncCheck()) {
+        return finishCancelled("Local download cancelled.");
+      }
+
+      if (
+        (missingRelPaths.length > 0 || missingDirs.length > 0) &&
+        activityId &&
+        typeof waitForToolTurn === "function"
+      ) {
+        const hasTurn = await waitForToolTurn(
+          activityId,
+          "toolCopyProjectLocally",
+          launchContext,
+          [serverPath, localPath]
+        );
+        if (!hasTurn || isStaleSyncCheck()) {
+          return finishCancelled("Local download cancelled.");
         }
-        refreshProjectSyncViews();
-        return { status: "cancelled", message: "Local download cancelled." };
       }
 
       const copiedRelKeys = new Set();
@@ -5332,16 +5332,8 @@ async function runProjectSyncCheckActivity(
           missingRelPaths,
           { ...launchContext, activityId }
         );
-        if (copyResult?.status === "cancelled") {
-          clearActiveSyncCheck();
-          if (activityId && typeof completeActivity === "function") {
-            completeActivity(activityId, {
-              status: ACTIVITY_STATUS.CANCELLED,
-              message: copyResult.message || "Local download cancelled.",
-            });
-          }
-          refreshProjectSyncViews();
-          return copyResult;
+        if (copyResult?.status === "cancelled" || isStaleSyncCheck()) {
+          return finishCancelled(copyResult?.message || "Local download cancelled.");
         }
         if (copyResult?.status !== "success") {
           throw new Error(copyResult?.message || "Failed to download newly synced folders locally.");
@@ -5369,14 +5361,26 @@ async function runProjectSyncCheckActivity(
         missingDirs.length > 0 &&
         window?.pywebview?.api?.ensure_sync_scope_local_directories
       ) {
+        if (isStaleSyncCheck()) {
+          return finishCancelled("Local download cancelled.");
+        }
         const dirResult = await window.pywebview.api.ensure_sync_scope_local_directories(
           convertPath(localPath),
           convertPath(serverPath),
           missingDirs,
           effectiveScope
         );
+        if (isStaleSyncCheck()) {
+          return finishCancelled("Local download cancelled.");
+        }
         if (dirResult?.status === "success") {
           createdDirCount = Number(dirResult.createdDirectoryCount) || 0;
+        } else {
+          dirFailedCount = missingDirs.length;
+          console.warn(
+            "Failed to create synced local directories:",
+            dirResult?.message || dirResult
+          );
         }
       }
 
@@ -5390,14 +5394,24 @@ async function runProjectSyncCheckActivity(
           serverToLocalCandidateCount: remainingServerCandidates.length,
         };
       }
-      if ((copiedCount > 0 || createdDirCount > 0) && failedCount === 0 && blockedCount === 0) {
-        project.lastLocalSyncAt = new Date().toISOString();
-      }
+    }
+
+    if (isStaleSyncCheck()) {
+      return finishCancelled("Sync check cancelled.");
     }
 
     clearActiveSyncCheck();
 
     const notice = buildProjectSyncNoticeFromComparison(effectiveResult, { trigger });
+    if (
+      downloadMissing &&
+      (copiedCount > 0 || createdDirCount > 0) &&
+      failedCount === 0 &&
+      blockedCount === 0 &&
+      dirFailedCount === 0
+    ) {
+      project.lastLocalSyncAt = new Date().toISOString();
+    }
     await setProjectPendingSyncNotice(project, notice, {
       comparison: notice ? effectiveResult : null,
       saveNow: copiedCount > 0 || createdDirCount > 0,
@@ -5416,6 +5430,9 @@ async function runProjectSyncCheckActivity(
       }
       if (blockedCount > 0) {
         warningParts.push(`${blockedCount} blocked entr${blockedCount === 1 ? "y" : "ies"}`);
+      }
+      if (dirFailedCount > 0) {
+        warningParts.push(`${dirFailedCount} failed folder${dirFailedCount === 1 ? "" : "s"}`);
       }
       if (notice) {
         completeActivity(activityId, {
@@ -5473,7 +5490,11 @@ async function runProjectSyncCheckActivity(
   }
 }
 
-async function startInitialProjectSyncDownload(project, deliverable = null) {
+async function startInitialProjectSyncDownload(
+  project,
+  deliverable = null,
+  { syncScope: explicitSyncScope = null } = {}
+) {
   if (!project || !window?.pywebview?.api?.copy_project_locally) return false;
   const serverPath = normalizeProjectPath(project?.path || "");
   if (!serverPath) {
@@ -5483,7 +5504,8 @@ async function startInitialProjectSyncDownload(project, deliverable = null) {
 
   await cancelActiveProjectSyncCheck(project);
   const key = getProjectSyncKey(project);
-  const syncScope = getEffectiveProjectSyncScope(project);
+  const syncScope =
+    normalizeProjectSyncScope(explicitSyncScope) || getEffectiveProjectSyncScope(project);
   const launchContext = {
     ...getServerLaunchContext(buildProjectsTabToolLaunchContext(project, deliverable)),
     syncScope,
@@ -5598,8 +5620,10 @@ async function openProjectSyncDialog(
   if (!project) return;
   const key = getProjectSyncKey(project);
   const cached = key ? projectSyncComparisonCache.get(key) : null;
+  const localFolderPath = getProjectLocalFolderPath(project);
   const launchContext = {
     ...buildProjectsTabToolLaunchContext(project, deliverable),
+    ...(localFolderPath ? { localProjectPath: localFolderPath } : {}),
     syncScope: getEffectiveProjectSyncScope(project),
   };
   await runLocalProjectManager(launchContext, {
@@ -5746,6 +5770,36 @@ function pickDeliverableForReview(label = "Submittal", initialProjectId = "") {
   });
 }
 
+async function openServerProjectFolder(launchContext = null) {
+  const projectId = getLaunchContextProjectId(launchContext);
+  const matchedProject =
+    projectId && Array.isArray(db)
+      ? db.find((item) => String(item?.id || "").trim() === projectId) || null
+      : null;
+  const serverPath = normalizeProjectPath(
+    launchContext?.serverProjectPath ||
+      matchedProject?.path ||
+      (launchContext?.workLocally === true ? "" : getLaunchContextProjectRoot(launchContext)) ||
+      ""
+  );
+  if (!serverPath) {
+    toast(
+      projectId || matchedProject
+        ? "No server project path is available for this project."
+        : "Select a project first to open its server folder."
+    );
+    return false;
+  }
+  const targetProject = {
+    id: projectId || String(matchedProject?.id || "").trim(),
+    name: String(launchContext?.projectName || matchedProject?.name || "").trim(),
+    path: serverPath,
+    localProjectPath: String(matchedProject?.localProjectPath || "").trim(),
+  };
+  await openProjectDirectory(targetProject, "server");
+  return true;
+}
+
 function launchSharedToolCard(toolId, launchContext = null) {
   const entry = getSharedToolLaunchEntry(toolId);
   if (!entry || entry.isReady !== true) return false;
@@ -5771,6 +5825,10 @@ function launchSharedToolCard(toolId, launchContext = null) {
     void runLocalProjectManager(launchContext);
     return true;
   }
+  if (entry.id === "toolOpenServerFolder") {
+    void openServerProjectFolder(launchContext);
+    return true;
+  }
   if (launchContext?.workLocally === true && !hasLaunchContextProjectPath(launchContext)) {
     toast(WORK_LOCALLY_MISSING_COPY_MESSAGE, 6000);
     return false;
@@ -5781,10 +5839,6 @@ function launchSharedToolCard(toolId, launchContext = null) {
   }
   if (entry.id === "toolStartProject" && typeof window.openStartProject === "function") {
     window.openStartProject(launchContext);
-    return true;
-  }
-  if (entry.id === "toolPanelScheduleStudio" && typeof window.openPanelScheduleStudio === "function") {
-    window.openPanelScheduleStudio(launchContext);
     return true;
   }
   const card = document.getElementById(entry.id);
@@ -6359,9 +6413,29 @@ async function runLocalProjectManager(launchContext = null, options = null) {
     progress: 8,
     canCancel: true,
   });
-  const resolvedLaunchContext = getServerLaunchContext(
+  const rawResolvedLaunchContext = getServerLaunchContext(
     launchContext || resolveCadLaunchContextForTool()
   );
+  const preLinkedProject =
+    resolvedOptions.project || getLocalProjectManagerLinkedProject(rawResolvedLaunchContext);
+  const preLinkedLocalPath =
+    rawResolvedLaunchContext?.localProjectPath ||
+    (preLinkedProject ? getProjectLocalFolderPath(preLinkedProject) : "");
+  const resolvedLaunchContext = rawResolvedLaunchContext
+    ? {
+        ...rawResolvedLaunchContext,
+        ...(rawResolvedLaunchContext.projectPath
+          ? { projectPath: convertPath(rawResolvedLaunchContext.projectPath) }
+          : {}),
+        ...(rawResolvedLaunchContext.rootProjectPath
+          ? { rootProjectPath: convertPath(rawResolvedLaunchContext.rootProjectPath) }
+          : {}),
+        ...(rawResolvedLaunchContext.serverProjectPath
+          ? { serverProjectPath: convertPath(rawResolvedLaunchContext.serverProjectPath) }
+          : {}),
+        ...(preLinkedLocalPath ? { localProjectPath: preLinkedLocalPath } : {}),
+      }
+    : rawResolvedLaunchContext;
   updateActivity(activityId, {
     rerunLaunchContext: resolvedLaunchContext,
     rerunDefaultPath: getLaunchContextProjectRoot(resolvedLaunchContext),
@@ -6401,7 +6475,10 @@ async function runLocalProjectManager(launchContext = null, options = null) {
         managerResult?.serverProjectPath || preview?.serverProjectPath || ""
       );
     if (!managerResult) {
-      if (linkedProject && getProjectPendingSyncNotice(linkedProject)) {
+      const dialogEl = document.getElementById("copyProjectLocallyDlg");
+      const closedFromFolders = dialogEl?.dataset?.localProjectManagerClosedFromFolders === "true";
+      if (dialogEl?.dataset) delete dialogEl.dataset.localProjectManagerClosedFromFolders;
+      if (linkedProject && getProjectPendingSyncNotice(linkedProject) && !closedFromFolders) {
         await saveProjectSyncNoticeForLater(linkedProject);
       }
       acceptActivity(activityId);
@@ -6419,23 +6496,26 @@ async function runLocalProjectManager(launchContext = null, options = null) {
 
     if (managerResult.action === "save-scope") {
       const nextScope = normalizeProjectSyncScope(managerResult.syncScope);
-      if (linkedProject && nextScope) {
+      if (!linkedProject) {
+        toast("Synced folders can only be saved for a project in your Projects list.");
+        acceptActivity(activityId);
+        return;
+      }
+      if (nextScope) {
         linkedProject.syncScope = nextScope;
         await save();
         refreshProjectSyncViews();
       }
       acceptActivity(activityId);
-      if (linkedProject) {
-        const hasLocalCopy = Boolean(await resolveProjectLocalFolder(linkedProject));
-        if (hasLocalCopy) {
-          void runProjectSyncCheckActivity(linkedProject, {
-            trigger: "scope_change",
-            syncScope: nextScope,
-            downloadMissing: true,
-          });
-        } else {
-          void startInitialProjectSyncDownload(linkedProject);
-        }
+      const hasLocalCopy = Boolean(await resolveProjectLocalFolder(linkedProject));
+      if (hasLocalCopy) {
+        void runProjectSyncCheckActivity(linkedProject, {
+          trigger: "scope_change",
+          syncScope: nextScope,
+          downloadMissing: true,
+        });
+      } else {
+        void startInitialProjectSyncDownload(linkedProject, null, { syncScope: nextScope });
       }
       return;
     }
@@ -6504,7 +6584,7 @@ async function runLocalProjectManager(launchContext = null, options = null) {
         copyToLocalResult =
           await window.pywebview.api.apply_local_project_manager_copy_to_local(
             managerResult.localProjectPath,
-            managerResult.serverProjectPath,
+            convertPath(managerResult.serverProjectPath),
             serverSelectedRelativePaths,
             {
               ...activeCopyContext,
@@ -6533,7 +6613,7 @@ async function runLocalProjectManager(launchContext = null, options = null) {
         });
         syncResult = await window.pywebview.api.apply_local_project_manager_sync(
           managerResult.localProjectPath,
-          managerResult.serverProjectPath,
+          convertPath(managerResult.serverProjectPath),
           localSelectedRelativePaths,
           {
             ...activeCopyContext,
@@ -6609,8 +6689,50 @@ async function runLocalProjectManager(launchContext = null, options = null) {
           }
         );
       }
-      if (linkedProject && warningParts.length === 0 && typeof setProjectPendingSyncNotice === "function") {
-        await setProjectPendingSyncNotice(linkedProject, null, { saveNow: false });
+      if (linkedProject && typeof setProjectPendingSyncNotice === "function") {
+        const syncKey =
+          typeof getProjectSyncKey === "function" ? getProjectSyncKey(linkedProject) : "";
+        const hasCache = typeof projectSyncComparisonCache !== "undefined";
+        if (warningParts.length === 0) {
+          const copiedLocalKeys = new Set(
+            (Array.isArray(copyToLocalResult?.copiedFiles) ? copyToLocalResult.copiedFiles : [])
+              .map((entry) => String(entry?.relativePath || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const syncedServerKeys = new Set(
+            [
+              ...(Array.isArray(syncResult?.copiedFiles) ? syncResult.copiedFiles : []),
+              ...(Array.isArray(syncResult?.deletedFiles) ? syncResult.deletedFiles : []),
+            ]
+              .map((entry) => String(entry?.relativePath || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const baseComparison = managerResult.remainingComparison;
+          let nextNotice = null;
+          if (baseComparison && typeof buildProjectSyncNoticeFromComparison === "function") {
+            const remainingServer = (baseComparison.serverToLocalCandidates || []).filter(
+              (entry) => !copiedLocalKeys.has(String(entry?.relativePath || "").trim().toLowerCase())
+            );
+            const remainingLocal = (baseComparison.localToServerCandidates || []).filter(
+              (entry) => !syncedServerKeys.has(String(entry?.relativePath || "").trim().toLowerCase())
+            );
+            nextNotice = buildProjectSyncNoticeFromComparison(
+              {
+                status: "success",
+                summary: baseComparison.summary,
+                recommendation: baseComparison.recommendation,
+                conflictCandidateCount: baseComparison.conflictCandidateCount || 0,
+                serverToLocalCandidates: remainingServer,
+                localToServerCandidates: remainingLocal,
+              },
+              { trigger: "manual" }
+            );
+          }
+          await setProjectPendingSyncNotice(linkedProject, nextNotice, { saveNow: false });
+          if (syncKey && hasCache) projectSyncComparisonCache.delete(syncKey);
+        } else if (syncKey && hasCache) {
+          projectSyncComparisonCache.delete(syncKey);
+        }
       }
 
       const warningDetails = [
@@ -6688,7 +6810,7 @@ async function runLocalProjectManager(launchContext = null, options = null) {
       progress: 26,
     });
     const copyResult = await window.pywebview.api.copy_project_locally(
-      managerResult.serverProjectPath || "",
+      convertPath(managerResult.serverProjectPath || ""),
       activeCopyContext,
       selectionPayload.selectedFolderNames,
       selectionPayload.selectedFolderRequests,
@@ -6724,6 +6846,19 @@ async function runLocalProjectManager(launchContext = null, options = null) {
         recordSyncTimestamp: !hasWarnings && Number(copyResult?.copiedFileCount) > 0,
       }
     );
+    if (linkedProject && !hasWarnings) {
+      const syncKey =
+        typeof getProjectSyncKey === "function" ? getProjectSyncKey(linkedProject) : "";
+      if (syncKey && typeof projectSyncComparisonCache !== "undefined") {
+        projectSyncComparisonCache.delete(syncKey);
+      }
+      if (
+        managerResult.wasLocalProject !== true &&
+        typeof setProjectPendingSyncNotice === "function"
+      ) {
+        await setProjectPendingSyncNotice(linkedProject, null, { saveNow: false });
+      }
+    }
 
     const warningParts = [];
     if (failedFileCount > 0) {
@@ -6852,6 +6987,8 @@ function chooseTemplateReferences(root, kind, deliverableName, extraContext = nu
   ]) {
     discipline.add(new Option(label, value));
   }
+  // New drafts start scoped to the discipline switched on in the header.
+  discipline.value = getActiveDiscipline() || "Electrical";
 
   const provider = el("select", { "aria-label": "Drafting provider" });
   for (const [value, name] of Object.entries({
@@ -7092,7 +7229,7 @@ function chooseTemplateReferences(root, kind, deliverableName, extraContext = nu
         if (isNarrative) {
           const discSel = el("select", { "aria-label": "Discipline" });
           for (const d of ["Electrical", "Mechanical", "Plumbing"]) discSel.add(new Option(d, d));
-          discSel.value = item.discipline || "Electrical";
+          discSel.value = item.discipline || getActiveDiscipline() || "Electrical";
           discSel.onchange = () => { item.discipline = discSel.value; };
           const sheetInp = el("input", {
             type: "text",
@@ -7153,7 +7290,7 @@ function chooseTemplateReferences(root, kind, deliverableName, extraContext = nu
           draft.items = draft.items || [];
           draft.items.push(
             isNarrative
-              ? { discipline: "Electrical", sheet: "", change: "" }
+              ? { discipline: getActiveDiscipline() || "Electrical", sheet: "", change: "" }
               : { sheet: "", comment: "", response: "" }
           );
           renderRows();
@@ -7597,6 +7734,7 @@ function renderTimesheets() {
     weekDisplay.textContent = formatWeekDisplay(currentTimesheetWeek);
   }
 
+  syncTimesheetColumns();
   renderTimesheetEntries(entries);
   renderTimesheetSuggestions();
   updateTimesheetTotals(entries);
@@ -7604,14 +7742,191 @@ function renderTimesheets() {
   renderWorkloadBank();
 }
 
-const collapsedTimesheetProjects = new Set();
+// Project groups start collapsed to one line of totals; a group opens when the
+// user expands it or when work is added to it.
+const expandedTimesheetProjects = new Set();
+const timesheetSeenEntryIds = new Map();
+let timesheetFocusDay = null;
+
+// Rows without a project number (workload meeting, training, blank rows...)
+// share one collapsible "Custom" group.
+const TIMESHEET_CUSTOM_GROUP_KEY = "__custom__";
+
+function timesheetGroupKey(entry) {
+  return String(entry.projectId || "").trim().toLowerCase() || TIMESHEET_CUSTOM_GROUP_KEY;
+}
+
+// The Custom entry menu sits in the Custom group's header when that group is
+// shown, and on the line under the ledger otherwise.
+function placeCustomTimesheetEntryMenu(header = null) {
+  const menu = document.getElementById("tsCustomEntryMenu");
+  if (!menu) return;
+  const summary = menu.querySelector("summary");
+  if (summary) summary.textContent = header ? "+ Add \u25be" : "Custom entry \u25be";
+  if (header) {
+    header.querySelector("td")?.appendChild(menu);
+    menu.classList.add("in-group");
+    return;
+  }
+  menu.classList.remove("in-group");
+  const addBtn = document.getElementById("addTimesheetEntryBtn");
+  if (addBtn && addBtn.nextElementSibling !== menu) addBtn.after(menu);
+}
+
+function timesheetGroupColor(index) {
+  const colors = ["#3876d1", "#11988b", "#d99229", "#9063bf", "#ce6077", "#67839f"];
+  return colors[index % colors.length];
+}
+
+function setTimesheetDayCell(cell, day) {
+  cell.dataset.day = day;
+  cell.hidden = activeTimesheetSubtab === "daily" && day !== timesheetFocusDay;
+}
+
+// Keep the actual weekly inputs mounted so both layouts share validation,
+// focus handling, drag order, bank actions and the same pending save.
+// Clicking a day name focuses that day; clicking it again returns to the week.
+function syncTimesheetColumns() {
+  const view = document.getElementById("timesheetWeeklyView");
+  const picker = document.getElementById("tsDayPicker");
+  const daily = activeTimesheetSubtab === "daily";
+  if (!timesheetFocusDay) {
+    const today = new Date();
+    timesheetFocusDay = formatWeekKey(today) === formatWeekKey(currentTimesheetWeek)
+      ? WORKLOAD_BANK_DAY_ORDER[(today.getDay() + 6) % 7] : "mon";
+  }
+  view.classList.toggle("ts-daily", daily);
+  picker.hidden = !daily;
+  const dayBar = document.getElementById("tsDayBar");
+  if (dayBar) dayBar.hidden = !daily;
+  document.getElementById("tsBreakdown").hidden = !daily;
+  const weekendsBtn = document.getElementById("tsToggleWeekendsBtn");
+  if (weekendsBtn) weekendsBtn.disabled = daily;
+  view.querySelector(".ts-total-col").textContent = daily ? "Week" : "Total";
+  view.querySelector(".totals-label").textContent = daily ? "Day / week" : "";
+  const lead = getTimesheetLeadColumnCount();
+  view.querySelector(".totals-label").colSpan = lead;
+  view.querySelectorAll("#timesheetBody .ts-project-header > td:first-child").forEach(cell => {
+    cell.colSpan = lead;
+  });
+  const headers = view.querySelectorAll("th.ts-day-col");
+  WORKLOAD_BANK_DAY_ORDER.forEach((day, i) => {
+    const date = getDateForWeekDay(currentTimesheetWeek, day);
+    const label = date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
+    const th = headers[i];
+    th.title = "";
+    const focused = daily && day === timesheetFocusDay;
+    const dayButton = el("button", {
+      type: "button",
+      className: "ts-day-head-btn",
+      title: focused ? "Show the whole week" : `Focus on ${label}`,
+      "aria-label": focused ? `${label}. Show the whole week` : `Focus on ${label}`,
+      "aria-pressed": String(focused),
+      onclick: () => toggleTimesheetFocusDay(day),
+    }, [day[0].toUpperCase() + day.slice(1), el("span", { textContent: date.getDate() })]);
+    th.replaceChildren(dayButton);
+    setTimesheetDayCell(th, day);
+    setTimesheetDayCell(document.getElementById("total" + day[0].toUpperCase() + day.slice(1)), day);
+    if (!daily) return;
+    let button = picker.children[i];
+    if (!button) {
+      button = el("button", { type: "button" }, [el("span"), el("strong"), el("div", { className: "ts-meter" }, [el("i")])]);
+      button.onclick = () => {
+        timesheetFocusDay = day;
+        syncTimesheetColumns();
+        updateTimesheetTotals(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
+      };
+      picker.appendChild(button);
+    }
+    button.firstChild.textContent = day[0].toUpperCase() + day.slice(1) + " " + date.getDate();
+    button.title = label;
+    button.setAttribute("aria-pressed", String(day === timesheetFocusDay));
+  });
+  view.querySelectorAll("#timesheetBody [data-day]").forEach(cell => {
+    setTimesheetDayCell(cell, cell.dataset.day);
+  });
+}
+
+function toggleTimesheetFocusDay(day) {
+  if (activeTimesheetSubtab === "daily" && timesheetFocusDay === day) {
+    setActiveTimesheetSubtab("weekly");
+    document.querySelector(`#timesheetWeeklyView th.ts-day-col[data-day="${day}"] button`)?.focus();
+    return;
+  }
+  timesheetFocusDay = day;
+  setActiveTimesheetSubtab("daily");
+  document.querySelector(`#timesheetWeeklyView th.ts-day-col[data-day="${day}"] button`)?.focus();
+}
+
+// Project #, name, function and PM stay hidden while every row is grouped under
+// a project header, which already names the project. Rows without a project
+// number need those fields, so they bring the columns back.
+let timesheetShowDetailColumns = false;
+
+function timesheetNeedsDetailColumns(entries) {
+  return timesheetShowDetailColumns ||
+    (entries || []).some(entry => !String(entry?.projectId || "").trim());
+}
+
+function getTimesheetLeadColumnCount() {
+  const view = document.getElementById("timesheetWeeklyView");
+  return view?.classList.contains("ts-show-details") ? 7 : 3;
+}
+
+function updateTimesheetFocus(entries, totals) {
+  const picker = document.getElementById("tsDayPicker");
+  const day = timesheetFocusDay;
+  const peak = Math.max(8, ...WORKLOAD_BANK_DAY_ORDER.map(key => totals[key]));
+  WORKLOAD_BANK_DAY_ORDER.forEach((key, i) => {
+    const button = picker.children[i];
+    button.querySelector("strong").textContent = totals[key].toFixed(1) + " h";
+    button.querySelector("i").style.width = (100 * totals[key] / peak) + "%";
+  });
+
+  const groups = new Map();
+  entries.forEach(entry => {
+    const key = timesheetGroupKey(entry);
+    if (!groups.has(key)) groups.set(key, { entry, hours: 0, color: timesheetGroupColor(groups.size) });
+    groups.get(key).hours += normalizeTimesheetHours(entry.hours?.[day]);
+  });
+  const panel = document.getElementById("tsBreakdown");
+  const meter = el("div", { className: "ts-meter" });
+  const label = picker.querySelector('[aria-pressed="true"]').title;
+  panel.replaceChildren(el("h3", { textContent: label }),
+    el("strong", { textContent: totals[day].toFixed(1) + " h" }), meter);
+  if (!totals[day]) panel.appendChild(el("p", { textContent: "Enter hours to see the project breakdown." }));
+  for (const { entry, hours, color } of groups.values()) {
+    if (!hours) continue;
+    const segment = el("i");
+    segment.style.flex = String(hours);
+    segment.style.background = color;
+    meter.appendChild(segment);
+    const name = timesheetGroupKey(entry) === TIMESHEET_CUSTOM_GROUP_KEY
+      ? "Custom"
+      : entry.projectName || entry.projectId || entry.serviceDescription || "Manual entry";
+    const row = el("div", { className: "ts-share" }, [
+      el("span", { textContent: name, title: entry.projectId || "" }),
+      el("b", { textContent: hours.toFixed(1) + " h" }),
+    ]);
+    row.style.setProperty("--ts-group", color);
+    panel.appendChild(row);
+  }
+}
 
 function renderTimesheetEntries(entries) {
   const tbody = document.getElementById("timesheetBody");
   if (!tbody) return;
+  // Move the menu out before clearing so it is not discarded with the rows.
+  placeCustomTimesheetEntryMenu();
   tbody.innerHTML = "";
 
   const emptyState = document.getElementById("timesheetEmptyState");
+  const view = document.getElementById("timesheetWeeklyView");
+  view?.classList.toggle("ts-show-details", timesheetNeedsDetailColumns(entries));
+  view?.classList.toggle("ts-is-empty", !entries.length);
+  const lead = getTimesheetLeadColumnCount();
+  const totalsLabel = view?.querySelector(".totals-label");
+  if (totalsLabel) totalsLabel.colSpan = lead;
   if (!entries.length) {
     if (emptyState) emptyState.style.display = "block";
     return;
@@ -7619,37 +7934,72 @@ function renderTimesheetEntries(entries) {
   if (emptyState) emptyState.style.display = "none";
 
   ensureTimesheetEntryIds(entries);
+  const weekKey = formatWeekKey(currentTimesheetWeek);
+  const seen = timesheetSeenEntryIds.get(weekKey);
   const groups = new Map();
   entries.forEach((entry, index) => {
-    const key = String(entry.projectId || "").trim().toLowerCase();
-    const groupKey = key || Symbol();
+    const groupKey = timesheetGroupKey(entry);
     if (!groups.has(groupKey)) groups.set(groupKey, []);
     groups.get(groupKey).push({ entry, index });
+    // Open the group a new row lands in so the row is not hidden on arrival.
+    if (seen && typeof groupKey === "string" && !seen.has(entry.id)) {
+      expandedTimesheetProjects.add(weekKey + "/" + groupKey);
+    }
   });
-  for (const [key, group] of groups) {
+  timesheetSeenEntryIds.set(weekKey, new Set(entries.map(entry => entry.id)));
+  // Custom work always leads, ahead of the project groups.
+  const orderedGroups = Array.from(groups).sort(([a], [b]) =>
+    (b === TIMESHEET_CUSTOM_GROUP_KEY) - (a === TIMESHEET_CUSTOM_GROUP_KEY));
+  let groupIndex = 0;
+  for (const [key, group] of orderedGroups) {
+    const isCustom = key === TIMESHEET_CUSTOM_GROUP_KEY;
+    const color = isCustom ? "var(--tsm-muted, #8a96a3)" : timesheetGroupColor(groupIndex++);
     const rows = group.map(({ entry, index }) => createTimesheetRow(entry, index));
-    if (typeof key === "string") {
+    {
       const first = group[0].entry;
-      const header = el("tr", { className: "ts-project-header" });
-      const toggle = el("button", { type: "button" });
-      const stateKey = formatWeekKey(currentTimesheetWeek) + "/" + key;
+      const header = el("tr", { className: "ts-project-header" + (isCustom ? " ts-custom-header" : "") });
+      header.style.setProperty("--ts-group", color);
+      const toggle = el("button", { type: "button", className: "ts-group-toggle" });
+      const stateKey = weekKey + "/" + key;
+      const taskCount = group.length + (isCustom
+        ? (group.length === 1 ? " entry" : " entries")
+        : (group.length === 1 ? " task" : " tasks"));
       const refresh = () => {
-        const open = !collapsedTimesheetProjects.has(stateKey);
+        const open = expandedTimesheetProjects.has(stateKey);
+        const name = isCustom ? "Custom" : String(first.projectName || "").trim();
+        const id = isCustom ? "" : String(first.projectId || "").trim();
         toggle.setAttribute("aria-expanded", String(open));
-        toggle.textContent = (open ? "\u25BC " : "\u25B6 ") + first.projectId + "  " +
-          (first.projectName || "") + "  (" + group.length + (group.length === 1 ? " row)" : " rows)");
+        toggle.title = (open ? "Hide tasks for " : "Show tasks for ") + (name || id) + " (" + taskCount + ")";
+        const chevron = el("span", { className: "ts-group-chevron", "aria-hidden": "true" });
+        chevron.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
+        toggle.replaceChildren(
+          chevron,
+          el("span", { className: "ts-group-dot", "aria-hidden": "true" }),
+          el("strong", { textContent: name || id }),
+          el("span", { className: "ts-group-id", textContent: name ? id : "" }),
+          el("span", { className: "ts-group-count", textContent: open ? "" : taskCount })
+        );
+        header.classList.toggle("is-open", open);
         rows.forEach(row => { row.hidden = !open; });
       };
-      toggle.onclick = () => {
-        if (!collapsedTimesheetProjects.delete(stateKey)) collapsedTimesheetProjects.add(stateKey);
+      toggle.onclick = (event) => {
+        // The label is rebuilt below, so keep this click from reaching the row handler.
+        event?.stopPropagation();
+        if (!expandedTimesheetProjects.delete(stateKey)) expandedTimesheetProjects.add(stateKey);
         refresh();
       };
+      // The whole collapsed line is a target, not just the name.
+      header.addEventListener("click", (event) => {
+        if (!event.target.closest("button, input, a, details")) toggle.click();
+      });
       header.refreshLabel = refresh;
       refresh();
-      header.appendChild(el("td", { colSpan: 7 }, [toggle]));
+      header.appendChild(el("td", { colSpan: lead }, [toggle]));
       for (const day of ["mon", "tue", "wed", "thu", "fri", "sat", "sun", "week"]) {
         const cls = day === "sat" || day === "sun" ? "ts-weekend" : "";
-        header.appendChild(el("td", cls ? { "data-total": day, className: cls } : { "data-total": day }));
+        const cell = el("td", { "data-total": day, className: cls });
+        if (day !== "week") setTimesheetDayCell(cell, day);
+        header.appendChild(cell);
       }
       header.appendChild(el("td"));
       header.updateTotals = () => {
@@ -7662,6 +8012,7 @@ function renderTimesheetEntries(entries) {
       };
       header.updateTotals();
       tbody.appendChild(header);
+      if (isCustom) placeCustomTimesheetEntryMenu(header);
     }
     tbody.append(...rows);
   }
@@ -7683,7 +8034,7 @@ function createTimesheetRow(entry, index) {
   row.appendChild(dragCell);
 
   // Project ID
-  const projectIdCell = el("td");
+  const projectIdCell = el("td", { className: "ts-project-col" });
   const projectIdInput = el("input", {
     value: entry.projectId || "",
     placeholder: "--",
@@ -7705,7 +8056,9 @@ function createTimesheetRow(entry, index) {
       const active = document.activeElement;
       const targetRow = active?.closest("#timesheetBody .ts-entry-row");
       const field = targetRow && Array.from(targetRow.querySelectorAll("input,button")).indexOf(active);
-      renderTimesheetEntries(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
+      const entries = getWeekEntries(formatWeekKey(currentTimesheetWeek));
+      renderTimesheetEntries(entries);
+      updateTimesheetTotals(entries);
       renderTimesheetSuggestions();
       if (targetRow && field >= 0) {
         const replacement = Array.from(document.querySelectorAll("#timesheetBody .ts-entry-row"))
@@ -7718,7 +8071,7 @@ function createTimesheetRow(entry, index) {
   row.appendChild(projectIdCell);
 
   // Task Number (editable)
-  const taskCell = el("td");
+  const taskCell = el("td", { className: "ts-task-col" });
   const taskInput = el("input", {
     value: entry.taskNumber || "",
     placeholder: "--",
@@ -7750,12 +8103,13 @@ function createTimesheetRow(entry, index) {
   nameInput.onchange = () => {
     const header = row.closest("tbody")?.querySelectorAll(".ts-project-header");
     header?.forEach(item => item.refreshLabel());
+    if (activeTimesheetSubtab === "daily") updateTimesheetTotals(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
   };
   nameCell.appendChild(nameInput);
   row.appendChild(nameCell);
 
   // Function (auto-filled, editable)
-  const funcCell = el("td");
+  const funcCell = el("td", { className: "ts-func-col" });
   const funcInput = el("input", {
     value: entry.function || getDisciplineFunction(),
     style: "text-align: center",
@@ -7769,7 +8123,7 @@ function createTimesheetRow(entry, index) {
   row.appendChild(funcCell);
 
   // PM Initials (editable)
-  const pmCell = el("td");
+  const pmCell = el("td", { className: "ts-pm-col" });
   const pmInput = el("input", {
     value: entry.pmInitials || "",
     placeholder: "--",
@@ -7806,6 +8160,7 @@ function createTimesheetRow(entry, index) {
     const isWeekend = day === "sat" || day === "sun";
     const cell = el("td", { className: isWeekend ? "ts-hour-cell ts-weekend" : "ts-hour-cell" });
     const hours = normalizeTimesheetHours(entry.hours?.[day] || 0);
+    setTimesheetDayCell(cell, day);
     cell.appendChild(createHourInput(entry, day, hours, row));
     row.appendChild(cell);
   });
@@ -7820,7 +8175,7 @@ function createTimesheetRow(entry, index) {
   );
 
   // Row actions (Bank hours + Remove)
-  const actionsCell = el("td");
+  const actionsCell = el("td", { className: "ts-actions-col" });
   const actionsWrap = el("div", { className: "ts-row-actions" });
   const bankBtn = el("button", {
     className: "ts-bank-row-btn",
@@ -7948,7 +8303,7 @@ function createHourInput(entry, day, hours, row) {
     max: String(MAX_HOURS_PER_DAY),
     step: "0.1",
     value: formatTimesheetHours(hours),
-    placeholder: "0",
+    placeholder: "–",
     inputMode: "decimal",
     "aria-label": `${day.toUpperCase()} hours`,
   });
@@ -8018,6 +8373,37 @@ function updateTimesheetTotals(entries) {
   const weeklyTotal = document.getElementById("weeklyTotalHours");
   if (weeklyTotal)
     weeklyTotal.textContent = totals.week > 0 ? totals.week.toFixed(1) : "0.0";
+  const progress = document.getElementById("tsWeekProgress");
+  if (progress) {
+    progress.style.width = Math.min(100, (100 * totals.week) / TIMESHEET_WEEK_TARGET_HOURS) + "%";
+  }
+  markShortTimesheetDays(totals);
+  // Weekends hidden by preference still appear once they hold hours.
+  const panel = document.getElementById("timesheets-panel");
+  if (panel) {
+    if (totals.sat > 0 || totals.sun > 0) panel.dataset.weekendHours = "true";
+    else delete panel.dataset.weekendHours;
+  }
+  if (activeTimesheetSubtab === "daily") updateTimesheetFocus(entries, totals);
+}
+
+const TIMESHEET_DAY_TARGET_HOURS = 8;
+const TIMESHEET_WEEK_TARGET_HOURS = 40;
+
+// A weekday that has already passed with fewer than 8 hours is marked short.
+function markShortTimesheetDays(totals) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  ["mon", "tue", "wed", "thu", "fri"].forEach((day) => {
+    const cell = document.getElementById(`total${day.charAt(0).toUpperCase() + day.slice(1)}`);
+    if (!cell) return;
+    const date = getDateForWeekDay(currentTimesheetWeek, day);
+    const short = date < today && totals[day] < TIMESHEET_DAY_TARGET_HOURS;
+    cell.classList.toggle("is-short", short);
+    cell.title = short
+      ? `${(TIMESHEET_DAY_TARGET_HOURS - totals[day]).toFixed(1)} h short of ${TIMESHEET_DAY_TARGET_HOURS}`
+      : "";
+  });
 }
 
 function renderTimesheetSuggestions() {
@@ -8030,13 +8416,11 @@ function renderTimesheetSuggestions() {
   const weekKey = formatWeekKey(currentTimesheetWeek);
   const entries = getWeekEntries(weekKey);
 
-  const weeklyCard = createWeeklyMeetingCard();
-  if (weeklyCard) container.appendChild(weeklyCard);
-
   if (!suggestions.length) {
     container.appendChild(
       el("p", { className: "muted", textContent: "No projects due this week or next." })
     );
+    updateTimesheetSuggestionsToggle(0);
     return;
   }
 
@@ -8087,6 +8471,17 @@ function renderTimesheetSuggestions() {
     card.open = expanded.has(key);
     container.appendChild(card);
   });
+  updateTimesheetSuggestionsToggle(
+    container.querySelectorAll(".ts-project-tasks:not(.added)").length
+  );
+}
+
+// The suggestions stay folded away; their link says how much is waiting.
+function updateTimesheetSuggestionsToggle(pending) {
+  const toggle = document.getElementById("tsSuggestionsToggle");
+  if (!toggle) return;
+  toggle.textContent = pending ? `${pending} due soon` : "Due soon";
+  toggle.classList.toggle("has-pending", pending > 0);
 }
 
 // Suggestion cards stay divs for their layout, but act as buttons for the keyboard.
@@ -8101,40 +8496,6 @@ function makeSuggestionCardOperable(card, label) {
       card.click();
     }
   });
-}
-
-function createWeeklyMeetingCard() {
-  const card = el("div", { className: "ts-suggestion-card" });
-  card.onclick = () => addWeeklyMeetingToTimesheet();
-  makeSuggestionCardOperable(card, `Add ${WEEKLY_MEETING_NAME} to this week`);
-
-  const header = el("div", { className: "ts-suggestion-header" });
-  header.appendChild(
-    el("span", { className: "ts-suggestion-id", textContent: "--" })
-  );
-  header.appendChild(
-    el("span", {
-      className: "ts-suggestion-due ok",
-      textContent: "Weekly",
-    })
-  );
-  card.appendChild(header);
-
-  card.appendChild(
-    el("div", {
-      className: "ts-suggestion-name",
-      textContent: WEEKLY_MEETING_NAME,
-    })
-  );
-
-  card.appendChild(
-    el("div", {
-      className: "ts-suggestion-deliverable",
-      textContent: WEEKLY_MEETING_NAME,
-    })
-  );
-
-  return card;
 }
 
 function createSuggestionCard(project, deliverables, dueDate, rows) {
@@ -8204,37 +8565,215 @@ function buildProjectSummaryEntry({
   };
 }
 
-function addWeeklyMeetingToTimesheet() {
+// ===================== CUSTOM TIMESHEET ENTRIES =====================
+// Saved non-project rows (workload meeting, training, admin...) live in
+// timesheetDb.customEntries and appear in the "Custom entry" menu.
+
+function createCustomTimesheetEntryId() {
+  return `tsc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeCustomTimesheetEntry(item) {
+  const name = String(item?.name || "").trim();
+  if (!name) return null;
+  const day = WORKLOAD_BANK_DAY_ORDER.includes(item?.day) ? item.day : "";
+  const hours = Math.min(MAX_HOURS_PER_DAY, Math.max(0, Number(item?.hours) || 0));
+  return {
+    id: String(item?.id || createCustomTimesheetEntryId()),
+    name,
+    taskNumber: String(item?.taskNumber || "").trim() || getTimesheetTaskNumberForDeliverable(name),
+    day: hours ? day : "",
+    hours: day ? hours : 0,
+  };
+}
+
+function getCustomTimesheetEntries() {
+  if (!Array.isArray(timesheetDb.customEntries)) {
+    // First use: seed with the workload meeting that used to be a fixed card.
+    timesheetDb.customEntries = [{
+      id: "tsc_workload_meeting",
+      name: WEEKLY_MEETING_NAME,
+      day: "mon",
+      hours: WEEKLY_MEETING_DEFAULT_HOURS,
+    }];
+  }
+  timesheetDb.customEntries = timesheetDb.customEntries
+    .map(normalizeCustomTimesheetEntry)
+    .filter(Boolean);
+  return timesheetDb.customEntries;
+}
+
+function addCustomEntryToTimesheet(preset) {
+  const item = normalizeCustomTimesheetEntry(preset);
+  if (!item) return;
   const weekKey = formatWeekKey(currentTimesheetWeek);
   const entries = getWeekEntries(weekKey);
-  const hours = {
-    sun: 0,
-    mon: WEEKLY_MEETING_DEFAULT_HOURS,
-    tue: 0,
-    wed: 0,
-    thu: 0,
-    fri: 0,
-    sat: 0,
-  };
-  const taskNumber = getTimesheetTaskNumberForDeliverable(WEEKLY_MEETING_NAME);
+  const hours = { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0, fri: 0, sat: 0 };
+  if (item.day) hours[item.day] = item.hours;
 
   entries.push({
     id: createTimesheetEntryId(),
     projectId: "",
-    projectName: WEEKLY_MEETING_NAME,
+    projectName: item.name,
     deliverableId: "",
-    deliverableName: WEEKLY_MEETING_NAME,
+    deliverableName: item.name,
     pmInitials: getDefaultPmInitials(),
-    serviceDescription: WEEKLY_MEETING_NAME,
+    serviceDescription: item.name,
     function: getDisciplineFunction(),
     hours,
-    taskNumber,
+    taskNumber: item.taskNumber,
   });
 
   setWeekEntries(weekKey, entries);
   saveTimesheets();
   renderTimesheets();
-  toast("Added workload meeting entry.");
+  toast(`Added ${item.name} entry.`);
+}
+
+// Kept for callers (commands, tests) that add the workload meeting directly.
+function addWeeklyMeetingToTimesheet() {
+  const preset = getCustomTimesheetEntries().find(
+    (item) => item.name.toLowerCase() === WEEKLY_MEETING_NAME
+  );
+  addCustomEntryToTimesheet(preset || {
+    name: WEEKLY_MEETING_NAME, day: "mon", hours: WEEKLY_MEETING_DEFAULT_HOURS,
+  });
+}
+
+function removeCustomTimesheetEntry(id) {
+  const list = getCustomTimesheetEntries();
+  const index = list.findIndex((item) => item.id === id);
+  if (index < 0) return;
+  const [removed] = list.splice(index, 1);
+  saveTimesheets();
+  renderCustomTimesheetEntryMenu();
+  toast(`Removed ${removed.name} from custom entries.`);
+}
+
+function describeCustomTimesheetEntry(item) {
+  const dayLabel = item.day ? item.day[0].toUpperCase() + item.day.slice(1) : "";
+  const parts = [item.taskNumber];
+  if (dayLabel) parts.push(`${item.hours}h ${dayLabel}`);
+  return parts.join(" · ");
+}
+
+function renderCustomTimesheetEntryMenu() {
+  const list = document.getElementById("tsCustomEntryList");
+  if (!list) return;
+  list.innerHTML = "";
+  const items = getCustomTimesheetEntries();
+  if (!items.length) {
+    list.appendChild(el("p", {
+      className: "ts-custom-empty tiny muted",
+      textContent: "No saved entries yet.",
+    }));
+    return;
+  }
+  items.forEach((item) => {
+    const row = el("div", { className: "ts-custom-item" });
+    const addBtn = el("button", {
+      type: "button",
+      className: "ts-custom-add",
+      title: `Add ${item.name} to this week`,
+      onclick: () => addCustomEntryToTimesheet(item),
+    }, [
+      el("span", { className: "ts-custom-name", textContent: item.name }),
+      el("span", { className: "ts-more-meta", textContent: describeCustomTimesheetEntry(item) }),
+    ]);
+    addBtn.setAttribute("role", "menuitem");
+    const removeBtn = el("button", {
+      type: "button",
+      className: "ts-custom-remove",
+      title: `Remove ${item.name} from custom entries`,
+      "aria-label": `Remove ${item.name} from custom entries`,
+      textContent: "\u00d7",
+      onclick: (event) => {
+        event.stopPropagation();
+        removeCustomTimesheetEntry(item.id);
+      },
+    });
+    removeBtn.dataset.keepOpen = "true";
+    row.append(addBtn, removeBtn);
+    list.appendChild(row);
+  });
+}
+
+function installCustomTimesheetEntryMenu() {
+  const menu = document.getElementById("tsCustomEntryMenu");
+  if (!menu || menu.dataset.bound === "true") return;
+  menu.dataset.bound = "true";
+  const summary = menu.querySelector("summary");
+  const panel = menu.querySelector(".ts-more-panel");
+  const positionPanel = () => {
+    // In the ledger the table scrolls, so pin the panel to the window there.
+    if (!panel) return;
+    if (!menu.open || !menu.classList.contains("in-group")) {
+      panel.style.position = panel.style.top = panel.style.left = "";
+      return;
+    }
+    const rect = summary.getBoundingClientRect();
+    panel.style.position = "fixed";
+    panel.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - panel.offsetWidth - 8))}px`;
+    const below = rect.bottom + 6;
+    const fitsBelow = below + panel.offsetHeight <= window.innerHeight - 8;
+    panel.style.top = `${fitsBelow ? below : Math.max(8, rect.top - panel.offsetHeight - 6)}px`;
+  };
+  menu.addEventListener("toggle", () => {
+    if (menu.open) renderCustomTimesheetEntryMenu();
+    positionPanel();
+  });
+  window.addEventListener("resize", () => { if (menu.open) menu.open = false; });
+  document.addEventListener("scroll", () => { if (menu.open) positionPanel(); }, true);
+  menu.addEventListener("click", (event) => {
+    const button = event.target.closest(".ts-more-panel button");
+    if (button && button.dataset.keepOpen !== "true") menu.open = false;
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !menu.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    menu.open = false;
+    summary?.focus();
+  });
+  document.addEventListener("click", (event) => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }, true);
+}
+
+function openNewCustomTimesheetEntryDialog() {
+  const dlg = document.getElementById("customTimesheetEntryDlg");
+  if (!dlg) return;
+  const nameInput = document.getElementById("custom_ts_entry_name");
+  document.getElementById("custom_ts_entry_task").value = "";
+  document.getElementById("custom_ts_entry_day").value = "";
+  document.getElementById("custom_ts_entry_hours").value = "";
+  nameInput.value = "";
+  showDialog(dlg);
+  nameInput.focus();
+}
+
+function saveNewCustomTimesheetEntry() {
+  const name = document.getElementById("custom_ts_entry_name").value.trim();
+  if (!name) {
+    toast("Enter a name for the custom entry.");
+    document.getElementById("custom_ts_entry_name").focus();
+    return;
+  }
+  const list = getCustomTimesheetEntries();
+  if (list.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+    toast(`"${name}" is already a custom entry.`);
+    return;
+  }
+  const item = normalizeCustomTimesheetEntry({
+    name,
+    taskNumber: document.getElementById("custom_ts_entry_task").value,
+    day: document.getElementById("custom_ts_entry_day").value,
+    hours: document.getElementById("custom_ts_entry_hours").value,
+  });
+  list.push(item);
+  closeDlg("customTimesheetEntryDlg");
+  renderCustomTimesheetEntryMenu();
+  addCustomEntryToTimesheet(item);
 }
 
 function addProjectDeliverablesToTimesheet(project, deliverables) {
@@ -8324,7 +8863,22 @@ async function addDeliverableHoursToTimesheet(project, deliverable, hours, date 
   return { weekKey, day, hours: amount };
 }
 
+// Open deliverables split into task rows: permits/design 0.00, RFIs/submittals 0.CA,
+// surveys 0.SV, punch walks 0.PL. A project with no open deliverables gets one blank row.
+function getOpenTimesheetDeliverables(project) {
+  const deliverables = Array.isArray(project?.deliverables) ? project.deliverables : [];
+  return deliverables.filter((deliverable) =>
+    String(deliverable?.name || "").trim() &&
+    !(typeof isFinished === "function" && isFinished(deliverable))
+  );
+}
+
 function addTimesheetEntry(project = null) {
+  const openDeliverables = getOpenTimesheetDeliverables(project);
+  if (project && openDeliverables.length) {
+    addProjectDeliverablesToTimesheet(project, openDeliverables);
+    return;
+  }
   const weekKey = formatWeekKey(currentTimesheetWeek);
   const entries = getWeekEntries(weekKey);
 
@@ -8393,6 +8947,127 @@ function searchTimesheetProjects(projects, query) {
     .map(({ project }) => project);
 }
 
+const TIMESHEET_SUGGESTION_LIMIT = 6;
+const TIMESHEET_SUGGESTION_POOL = 24;
+const TIMESHEET_SUGGESTION_HISTORY_WEEKS = 4;
+
+// Rank projects that are not on the week yet by likely work: open deliverables due
+// this week or next, recently past due, hours logged in the last few weeks, and
+// active or pinned deliverables. Returns the strongest candidates, best first.
+function buildTimesheetWorkSuggestions(projects, weeks, weekStart) {
+  const start = new Date(weekStart);
+  start.setHours(0, 0, 0, 0);
+  // Calendar-day steps stay on local midnight across daylight saving changes.
+  const at = (days) => {
+    const date = new Date(start);
+    date.setDate(date.getDate() + days);
+    return date;
+  };
+  const thisWeekEnd = at(7);
+  const nextWeekEnd = at(14);
+  const pastDueFloor = at(-21);
+  const weekRows = (offset) => {
+    const value = weeks?.[formatWeekKey(at(offset * 7))];
+    return Array.isArray(value?.entries) ? value.entries : [];
+  };
+  const onSheet = new Set(weekRows(0).map(getTimesheetEntryMatchKey).filter(Boolean));
+  const history = new Map();
+  for (let ago = 1; ago <= TIMESHEET_SUGGESTION_HISTORY_WEEKS; ago++) {
+    for (const entry of weekRows(-ago)) {
+      const key = getTimesheetEntryMatchKey(entry);
+      if (!key) continue;
+      const hours = Object.values(entry.hours || {})
+        .reduce((sum, value) => sum + (Number(value) > 0 ? Number(value) : 0), 0);
+      if (!hours) continue;
+      const list = history.get(key) || new Array(TIMESHEET_SUGGESTION_HISTORY_WEEKS).fill(0);
+      list[ago - 1] = Math.round((list[ago - 1] + hours) * 10) / 10;
+      history.set(key, list);
+    }
+  }
+  const shortDate = (date) =>
+    date.toLocaleDateString(undefined, { weekday: "short", month: "numeric", day: "numeric" });
+  const statusOf = (deliverable) =>
+    String(deliverable?.status || deliverable?.statuses?.[0] || "").trim();
+
+  const results = [];
+  for (const project of Array.isArray(projects) ? projects : []) {
+    const key = getTimesheetProjectMatchKey(project);
+    if (!key || onSheet.has(key)) continue;
+    const open = getOpenTimesheetDeliverables(project).map((deliverable) => ({
+      deliverable,
+      due: parseDueStr(getEffectiveDueStr(deliverable)),
+      status: statusOf(deliverable),
+    }));
+    const hours = history.get(key) || new Array(TIMESHEET_SUGGESTION_HISTORY_WEEKS).fill(0);
+    const firstBy = (test) => open.filter(test).sort((a, b) => a.due - b.due)[0];
+    const dueThisWeek = open.filter(({ due }) => due && due >= start && due < thisWeekEnd);
+    const dueNext = firstBy(({ due }) => due && due >= thisWeekEnd && due < nextWeekEnd);
+    const pastDue = firstBy(({ due, status }) =>
+      due && due >= pastDueFloor && due < start && !/^(waiting|on hold)$/i.test(status));
+    const active = open.filter(({ status }) => /^(in progress|pending review)$/i.test(status));
+    const pinned = open.some(({ deliverable }) => deliverable?.pinned === true);
+    const recentHours = hours.reduce((sum, value, index) => sum + value * [1, 0.6, 0.35, 0.2][index], 0);
+
+    let score = 0;
+    const reasons = [];
+    if (dueThisWeek.length) {
+      const first = dueThisWeek.sort((a, b) => a.due - b.due)[0];
+      score += 60 + 5 * (dueThisWeek.length - 1);
+      reasons.push(`Due ${shortDate(first.due)}: ${first.deliverable.name}`);
+    } else if (dueNext) {
+      score += 35;
+      reasons.push(`Due ${shortDate(dueNext.due)}: ${dueNext.deliverable.name}`);
+    }
+    if (pastDue) {
+      score += 25;
+      reasons.push(`Past due ${shortDate(pastDue.due)}: ${pastDue.deliverable.name}`);
+    }
+    if (recentHours > 0) {
+      score += Math.min(45, recentHours * 3);
+      const total = Math.round(hours.reduce((sum, value) => sum + value, 0) * 10) / 10;
+      reasons.push(hours[0] > 0
+        ? `${hours[0]} h last week`
+        : `${total} h in the last ${TIMESHEET_SUGGESTION_HISTORY_WEEKS} weeks`);
+    }
+    score += Math.min(12, active.length * 4) + (pinned ? 8 : 0);
+    if (!reasons.length && active.length) reasons.push(`In progress: ${active[0].deliverable.name}`);
+    if (score < 10 || !reasons.length) continue;
+
+    const sorted = open.slice().sort((a, b) => (a.due ? a.due.getTime() : Infinity) - (b.due ? b.due.getTime() : Infinity));
+    results.push({
+      key,
+      project,
+      score,
+      reasons: reasons.slice(0, 2),
+      facts: {
+        key,
+        id: String(project.id || ""),
+        name: String(project.nick || project.name || ""),
+        deliverables: sorted.slice(0, 6).map(({ deliverable, status }) => ({
+          name: String(deliverable.name || ""),
+          due: getEffectiveDueStr(deliverable),
+          status,
+        })),
+        hoursByWeeksAgo: hours,
+        pinned,
+      },
+    });
+  }
+  return results
+    .sort((a, b) => b.score - a.score || String(a.project.id || "").localeCompare(String(b.project.id || ""), undefined, { numeric: true }))
+    .slice(0, TIMESHEET_SUGGESTION_POOL);
+}
+
+// Reorder local suggestions by gemini-decision-2 probabilities; keys it omits keep their place at the end.
+function applyTimesheetSuggestionRanking(suggestions, ranking) {
+  if (!Array.isArray(ranking) || !ranking.length) return suggestions;
+  const order = new Map(ranking.map((item, index) => [item?.key, index]));
+  return suggestions
+    .map((item, index) => ({ item, index, rank: order.has(item.key) ? order.get(item.key) : Infinity }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ item }) => item);
+}
+
 function openAddTimesheetProjectDialog(options = {}) {
   const dlg = document.getElementById("timesheetProjectDlg");
   const list = document.getElementById("timesheetProjectList");
@@ -8411,6 +9086,81 @@ function openAddTimesheetProjectDialog(options = {}) {
   const pageSize = 10;
   let limit = pageSize;
   let projects = [];
+  const choose = (project) => {
+    closeDlg("timesheetProjectDlg");
+    if (onSelect) {
+      onSelect(project);
+    } else {
+      addTimesheetEntry(project);
+    }
+  };
+
+  // Suggestions appear only for Add Work, and only while the search box is empty.
+  const suggestHost = document.getElementById("timesheetProjectSuggestions");
+  if (suggestHost) suggestHost.hidden = true;
+  const suggestBox = onSelect ? null : suggestHost;
+  const suggestList = document.getElementById("timesheetProjectSuggestionList");
+  const suggestNote = document.getElementById("timesheetProjectSuggestionNote");
+  let suggestions = [];
+  const rankToken = (openAddTimesheetProjectDialog.rankToken || 0) + 1;
+  openAddTimesheetProjectDialog.rankToken = rankToken;
+  const renderSuggestions = () => {
+    if (!suggestBox || !suggestList) return;
+    const shown = search.value.trim() ? [] : suggestions.slice(0, TIMESHEET_SUGGESTION_LIMIT);
+    suggestBox.hidden = !shown.length;
+    suggestList.replaceChildren(...shown.map(({ project, reasons }) => {
+      const label = [project.id, formatTimesheetProjectName(project)].filter(Boolean).join(" · ");
+      const option = el("button", {
+        className: "ts-project-option ts-project-suggestion",
+        type: "button",
+        title: reasons.join("\n"),
+      });
+      option.append(
+        el("span", { className: "ts-project-suggestion-name", textContent: label || "Unnamed project" }),
+        el("span", { className: "ts-project-suggestion-reason", textContent: reasons.join(" · ") })
+      );
+      option.onclick = () => choose(project);
+      return option;
+    }));
+  };
+  if (suggestBox && suggestList) {
+    suggestions = buildTimesheetWorkSuggestions(db, timesheetDb?.weeks, currentTimesheetWeek);
+    if (suggestNote) {
+      suggestNote.textContent = "";
+      suggestNote.title = "";
+    }
+    const bridge = window.pywebview?.api;
+    if (suggestions.length >= 2 && typeof bridge?.rank_timesheet_work_suggestions === "function") {
+      if (suggestNote) suggestNote.textContent = "Ranking…";
+      const today = new Date();
+      const iso = (date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"),
+        String(date.getDate()).padStart(2, "0")].join("-");
+      Promise.resolve(bridge.rank_timesheet_work_suggestions({
+        weekStart: iso(getWeekStartDate(currentTimesheetWeek)),
+        today: iso(today),
+        candidates: suggestions.map(({ facts }) => facts),
+      }))
+        .catch(() => null)
+        .then((result) => {
+          if (openAddTimesheetProjectDialog.rankToken !== rankToken || !dlg.open) return;
+          if (result?.status === "success") {
+            suggestions = applyTimesheetSuggestionRanking(suggestions, result.ranking);
+            if (suggestNote) {
+              suggestNote.textContent = "Ranked by AI";
+              suggestNote.title = `Ordered by Google ${result.model || "gemini-decision-2"} from due dates, ` +
+                "statuses and recent hours.";
+            }
+            renderSuggestions();
+          } else if (suggestNote) {
+            suggestNote.textContent = "";
+            suggestNote.title = result?.reason === "no_api_key"
+              ? "Add a Google API key in Settings to rank suggestions with AI."
+              : "";
+          }
+        });
+    }
+  }
+
   const renderProjects = () => {
     list.innerHTML = "";
     projects.slice(0, limit).forEach((project) => {
@@ -8420,14 +9170,7 @@ function openAddTimesheetProjectDialog(options = {}) {
         type: "button",
         textContent: [project.id, name].filter(Boolean).join(" · ") || "Unnamed project",
       });
-      option.onclick = () => {
-        closeDlg("timesheetProjectDlg");
-        if (onSelect) {
-          onSelect(project);
-        } else {
-          addTimesheetEntry(project);
-        }
-      };
+      option.onclick = () => choose(project);
       list.appendChild(option);
     });
 
@@ -8442,6 +9185,7 @@ function openAddTimesheetProjectDialog(options = {}) {
   search.oninput = () => {
     limit = pageSize;
     projects = searchTimesheetProjects(db, search.value);
+    renderSuggestions();
     renderProjects();
     list.scrollTop = 0;
   };
@@ -8473,6 +9217,7 @@ function navigateTimesheetWeek(direction) {
 }
 
 function goToCurrentWeek() {
+  timesheetFocusDay = null;
   void flushPendingTimesheetSave();
   currentTimesheetWeek = getWeekStartDate(new Date());
   renderTimesheets();
@@ -9040,32 +9785,51 @@ function getWorkloadBankSummary(entries = getWorkloadBankEntries()) {
   };
 }
 
+// The ··· menu holds export, the Workload Bank, and view toggles. It closes on
+// an outside click, on Escape, and after any action that is not a toggle.
+function installTimesheetMoreMenu() {
+  const menu = document.getElementById("tsMoreMenu");
+  if (!menu || menu.dataset.bound === "true") return;
+  menu.dataset.bound = "true";
+  const summary = menu.querySelector("summary");
+  menu.addEventListener("click", (event) => {
+    const button = event.target.closest(".ts-more-panel button");
+    if (button && !button.hasAttribute("aria-pressed")) menu.open = false;
+  });
+  menu.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !menu.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    menu.open = false;
+    summary?.focus();
+  });
+  document.addEventListener("click", (event) => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }, true);
+}
+
 function setActiveTimesheetSubtab(tab) {
-  const nextTab = tab === "bank" ? "bank" : "weekly";
+  const nextTab = ["bank", "daily"].includes(tab) ? tab : "weekly";
   if (activeTimesheetSubtab !== nextTab) {
     void flushPendingTimesheetSave();
   }
   activeTimesheetSubtab = nextTab;
 
-  const weeklyBtn = document.getElementById("timesheetTabWeekly");
-  const bankBtn = document.getElementById("timesheetTabBank");
+  // The week view and its focused-day mode share one panel; the Workload Bank
+  // replaces it (and the week header) until "Back to timesheet" is chosen.
+  const isBank = nextTab === "bank";
+  const header = document.getElementById("tsPageHeader");
   const weeklyView = document.getElementById("timesheetWeeklyView");
   const bankView = document.getElementById("timesheetBankView");
-
-  const isBank = activeTimesheetSubtab === "bank";
-  if (weeklyBtn) {
-    weeklyBtn.classList.toggle("active", !isBank);
-    weeklyBtn.setAttribute("aria-selected", String(!isBank));
-  }
-  if (bankBtn) {
-    bankBtn.classList.toggle("active", isBank);
-    bankBtn.setAttribute("aria-selected", String(isBank));
-  }
+  if (header) header.hidden = isBank;
   if (weeklyView) weeklyView.hidden = isBank;
   if (bankView) bankView.hidden = !isBank;
 
   if (isBank) {
     renderWorkloadBank();
+  } else if (weeklyView && typeof syncTimesheetColumns === "function") {
+    syncTimesheetColumns();
+    updateTimesheetTotals(getWeekEntries(formatWeekKey(currentTimesheetWeek)));
   }
 }
 
@@ -10348,6 +11112,7 @@ function renderExpenses() {
   if (!projects.length) {
     if (emptyState) emptyState.style.display = "block";
     if (totalsBar) totalsBar.style.display = "none";
+    updateExpenseTotals([]);
     return;
   }
 
@@ -11352,6 +12117,8 @@ function updateExpenseTotals(projects) {
   if (reimbursementEl) reimbursementEl.textContent = "$" + mileageReimbursement.toFixed(2);
   if (expenseEl) expenseEl.textContent = "$" + totalExpense.toFixed(2);
   if (grandTotalEl) grandTotalEl.textContent = "$" + grandTotal.toFixed(2);
+  const summary = document.getElementById("tsExpenseAmount");
+  if (summary) summary.textContent = "$" + grandTotal.toFixed(2);
 }
 
 function updateAllExpenseTotals(projectIndex) {
@@ -12345,9 +13112,7 @@ function getDeclarativeClickAction(name) {
     installFirstRunPlugins: () => installFirstRunPlugins(),
     installOnboardingPlugins: () => installOnboardingPlugins(),
     nextOnboardingStep: () => nextOnboardingStep(),
-    onDeleteActiveProjectFromPageView: () => onDeleteActiveProjectFromPageView(),
     onDeleteCurrentProject: () => onDeleteCurrentProject(),
-    openWorkflowBuilder: () => openWorkflowBuilder(null),
     prevOnboardingStep: () => prevOnboardingStep(),
     showApiKeyHelp: () => showApiKeyHelp(),
     skipOnboarding: () => skipOnboarding(),
@@ -15656,12 +16421,7 @@ async function handleActivityTrayDwgCompare(activityId, pairIndex = 0) {
 }
 
 function handleActivityTrayReviewCanvasPanel(activityId) {
-  if (!canvasPanelScheduleState.pendingResult) {
-    toast("Those findings were already reviewed.");
-    acceptActivity(activityId);
-    return;
-  }
-  showCanvasPanelScheduleFindings(canvasPanelScheduleState.pendingResult);
+  toast("Canvas Panel Schedule tool was removed.");
   acceptActivity(activityId);
 }
 
@@ -16835,11 +17595,11 @@ function readPublishPaperSizeControl(selectEl, customInputEl) {
 
 async function askPublishExcelRefresh(launchContext, { requireSelection = false, allowExcelRefresh = true } = {}) {
   const dialog = document.getElementById("publishExcelRefreshDlg");
-  const refresh = document.getElementById("publishExcelRefreshRefresh");
-  const quick = document.getElementById("publishExcelRefreshQuick");
+  const publishBtn = document.getElementById("publishExcelRefreshPublish");
   const cancel = document.getElementById("publishExcelRefreshCancel");
   const refreshHelp = document.getElementById("publishExcelRefreshHelp");
   const workbookNote = document.getElementById("publishExcelRefreshWorkbook");
+  const modelExtentsCheckbox = document.getElementById("publishPrintModelExtents");
   const list = document.getElementById("publishPrintList");
   const folderNote = document.getElementById("publishPrintFolder");
   const count = document.getElementById("publishPrintCount");
@@ -16853,9 +17613,22 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
   const customPaperInput = document.getElementById("publishPrintCustomPaperSize");
   const paperNote = document.getElementById("publishPrintPaperSizeNote");
   const openDwgWarn = document.getElementById("publishPrintOpenDwgWarn");
-  if (!dialog || !refresh || !quick || !cancel || !list || dialog.open) return null;
+  if (!dialog || !publishBtn || !cancel || !list || dialog.open) return null;
+  const quality = document.getElementById("publishRunQuality");
+  const qualityValue = document.getElementById("publishRunQualityValue");
+  const stripLayers = document.getElementById("publishRunStripLayers");
+  const refreshExcel = document.getElementById("publishRunExcel");
+  const summary = document.getElementById("publishRunSummary");
+  const defaults = userSettings.publishDwgOptions || {};
+  quality.value = String(defaults.shrinkPercent ?? 100);
+  stripLayers.checked = defaults.stripPdfLayers !== false;
+  refreshExcel.checked = allowExcelRefresh;
   const api = window.pywebview?.api;
   let closed = false;
+  if (modelExtentsCheckbox) modelExtentsCheckbox.checked = false;
+  let excelStatus = null;
+  let excelCheckSeq = 0;
+  let excelCheckTimer = 0;
 
   const autoDetectEnabled = userSettings.publishDwgOptions?.autoDetectPaperSize !== false;
   let detectedPaperSize = "";
@@ -16864,10 +17637,10 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
   let paperDetectionState = "idle";
   let paperDetectionAttemptedFor = "";
   let paperDetectionSeq = 0;
-  const initialPaperSize =
-    launchContext?.publishPaperSize !== undefined
-      ? String(launchContext.publishPaperSize || "").trim()
-      : String(userSettings.publishDwgOptions?.paperSize || "").trim();
+  const hasExplicitInitialPaperSize = launchContext?.publishPaperSize !== undefined;
+  const initialPaperSize = hasExplicitInitialPaperSize
+    ? String(launchContext.publishPaperSize || "").trim()
+    : String(userSettings.publishDwgOptions?.paperSize || "").trim();
   setPublishPaperSizeControl(paperSelect, customPaperInput, initialPaperSize);
 
   const updatePaperUi = () => {
@@ -16883,6 +17656,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       customPaperInput.hidden = paperSelect.value !== PUBLISH_PAPER_SIZE_CUSTOM_VALUE;
     }
     const effectiveSize = paperState.value || detectedPaperSize;
+    updateRunSummary();
     if (paperChips) {
       paperChips.querySelectorAll(".publish-paper-chip").forEach((chip) => {
         chip.classList.toggle("is-active", Boolean(effectiveSize) && chip.dataset.paperSize === effectiveSize);
@@ -16945,25 +17719,88 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       });
   };
 
-  refresh.hidden = !allowExcelRefresh;
-  if (refreshHelp) refreshHelp.hidden = !allowExcelRefresh;
-  quick.classList.toggle("primary", !allowExcelRefresh);
+  const updateExcelHelp = () => {
+    refreshHelp.textContent = allowExcelRefresh
+      ? "Updated workbooks can refresh and save linked DWGs in AutoCAD."
+      : "Drawings will plot as last saved.";
+    refreshHelp.classList.toggle("cad-warning", allowExcelRefresh);
+    workbookNote.hidden = true;
+    workbookNote.textContent = "";
+  };
+  updateExcelHelp();
 
-  workbookNote.hidden = true;
-  workbookNote.textContent = "";
-  if (allowExcelRefresh) {
-    const lookup = window.pywebview?.api?.get_publish_excel_workbook?.(launchContext);
-    Promise.resolve(lookup)
-      .then((workbook) => {
-        if (workbook?.status !== "success" || closed || !dialog.open) return;
-        const savedAt = formatActivityDateTime(Date.parse(workbook.savedAt));
-        workbookNote.textContent = workbook.openInExcel
-          ? `${workbook.name} is open in Excel (last saved ${savedAt}). Save it before refreshing.`
-          : `${workbook.name} was last saved ${savedAt}.`;
-        workbookNote.hidden = false;
-      })
-      .catch(() => {});
-  }
+  const updateWorkbookNote = (workbook) => {
+    if (!allowExcelRefresh || closed || !dialog.open || !workbookNote) return;
+    if (workbook?.status === "none" && workbook.hasLockFile) {
+      workbookNote.textContent =
+        "An Excel lock file was found in the discipline folder without a matching workbook — linked sheets will be checked before plotting.";
+      workbookNote.hidden = false;
+      return;
+    }
+    if (workbook?.status !== "success") {
+      workbookNote.hidden = true;
+      workbookNote.textContent = "";
+      return;
+    }
+    const savedAt = formatActivityDateTime(Date.parse(workbook.savedAt));
+    const openName = String(workbook.openWorkbookName || workbook.name || "").trim();
+    const staleFiles = Array.isArray(workbook.staleFiles) ? workbook.staleFiles : [];
+    const staleCount = staleFiles.length;
+    const staleLabel =
+      staleCount === 1
+        ? staleFiles[0]
+        : `${staleCount} selected sheets`;
+    let text = "";
+    if (workbook.openInExcel) {
+      if (staleCount > 0) {
+        text =
+          openName && openName !== workbook.name
+            ? `${openName} is open in Excel (newest saved: ${workbook.name}, ${savedAt}). ${staleLabel} will refresh automatically from the saved file — save in Excel first if you made edits.`
+            : `${workbook.name} is open in Excel (last saved ${savedAt}). ${staleLabel} will refresh automatically from the saved file — save in Excel first if you made edits.`;
+      } else if (workbook.autoDecision === "skip") {
+        text =
+          openName && openName !== workbook.name
+            ? `${openName} is open in Excel (newest saved: ${workbook.name}, ${savedAt}). Selected sheets match the saved file — save in Excel first if you made edits.`
+            : `${workbook.name} is open in Excel (last saved ${savedAt}). Selected sheets match the saved file — save in Excel first if you made edits.`;
+      } else {
+        text =
+          openName && openName !== workbook.name
+            ? `${openName} is open in Excel (newest saved: ${workbook.name}, ${savedAt}). Save it before publishing if you made edits.`
+            : `${workbook.name} is open in Excel (last saved ${savedAt}). Save it before publishing if you made edits.`;
+      }
+    } else if (workbook.autoDecision === "refresh" && staleCount > 0) {
+      text = `${workbook.name} was updated ${savedAt} — newer than ${staleLabel}. Linked sheets will refresh automatically before plotting.`;
+    } else if (workbook.autoDecision === "skip") {
+      text = `${workbook.name} has not changed since the selected sheets were saved (${savedAt}). Plotting directly.`;
+    } else {
+      text = `${workbook.name} was last saved ${savedAt}. Linked sheets will be checked automatically before plotting.`;
+    }
+    workbookNote.textContent = text;
+    workbookNote.hidden = !text;
+  };
+
+  const refreshExcelWorkbookStatus = (selectedPaths = null) => {
+    if (!allowExcelRefresh || closed || !dialog.open || !api?.get_publish_excel_workbook) return;
+    clearTimeout(excelCheckTimer);
+    excelCheckTimer = setTimeout(() => {
+      if (closed || !dialog.open) return;
+      const seq = ++excelCheckSeq;
+      const paths = Array.isArray(selectedPaths)
+        ? selectedPaths
+        : rows.filter((row) => row.checked).map((row) => row.path);
+      const lookup = paths.length
+        ? api.get_publish_excel_workbook(launchContext, paths)
+        : api.get_publish_excel_workbook(launchContext);
+      Promise.resolve(lookup)
+        .then((workbook) => {
+          if (closed || !dialog.open || seq !== excelCheckSeq) return;
+          excelStatus = workbook || null;
+          updateWorkbookNote(excelStatus);
+          sync();
+        })
+        .catch(() => {});
+    }, 80);
+  };
 
   // Each row is { path, key, inFolder, checked }; rows keep the print order.
   let rows = [];
@@ -16977,22 +17814,48 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
     .filter(Boolean);
   // Sheets the launch already named stay the only checked ones; otherwise all are checked.
   const launchKeys = new Set(launchFiles.map(keyOf));
+  // Preserve unchecked selections if a sheet briefly disappears during polling (save/network blip).
+  const uncheckedKeys = new Set();
   folderNote.textContent = "";
+
+  function updateRunSummary() {
+    const paper = readPublishPaperSizeControl(paperSelect, customPaperInput);
+    const size = paper.value || detectedPaperSize;
+    const label = paper.invalid ? "Enter a custom size" : size ? formatPublishPaperSizeLabel(size)
+      : paperDetectionState === "loading" ? "Detecting size…" : "Size at plot time";
+    qualityValue.textContent = quality.value + "%";
+    summary.textContent = [label, quality.value + "% quality",
+      stripLayers.checked ? "Layers removed" : "Layers retained",
+      modelExtentsCheckbox.checked ? "Model extents" : "Layouts"].join(" · ");
+  }
 
   const sync = () => {
     const checkedRows = rows.filter((row) => row.checked);
     const checked = checkedRows.length;
     count.textContent = rows.length ? `${checked} of ${rows.length} selected` : "";
+    publishBtn.textContent = checked ? `Publish ${checked} sheet${checked === 1 ? "" : "s"}` : "Publish";
     selectAll.disabled = clear.disabled = !rows.length;
     if (hint) hint.hidden = !folderPath || rows.length < 2;
     const openChecked = checkedRows.filter((row) => row.openInAutocad);
     if (openDwgWarn) {
       if (openChecked.length > 0) {
-        const names = openChecked.slice(0, 2).map((row) => getWindowsPathLeaf(row.path)).join(", ");
-        const extra = openChecked.length > 2 ? ` +${openChecked.length - 2} more` : "";
-        openDwgWarn.textContent = allowExcelRefresh
-          ? `Open in AutoCAD (${names}${extra}): Refresh Excel links skips open drawings. Save & close them first, or use Quick print to plot as last saved.`
-          : `Open in AutoCAD (${names}${extra}): Quick print plots drawings as last saved (unsaved edits in AutoCAD will not appear).`;
+        const openStaleSet = new Set(
+          (Array.isArray(excelStatus?.openStaleFiles) ? excelStatus.openStaleFiles : []).map((name) =>
+            String(name || "").toLowerCase()
+          )
+        );
+        const blockingOpen = allowExcelRefresh
+          ? openChecked.filter((row) => openStaleSet.has(getWindowsPathLeaf(row.path).toLowerCase()))
+          : [];
+        if (blockingOpen.length > 0) {
+          const names = blockingOpen.slice(0, 2).map((row) => getWindowsPathLeaf(row.path)).join(", ");
+          const extra = blockingOpen.length > 2 ? ` +${blockingOpen.length - 2} more` : "";
+          openDwgWarn.textContent = `Open in AutoCAD (${names}${extra}): Excel workbook is newer, so save & close these drawings before publishing or linked Excel refresh will be skipped.`;
+        } else {
+          const names = openChecked.slice(0, 2).map((row) => getWindowsPathLeaf(row.path)).join(", ");
+          const extra = openChecked.length > 2 ? ` +${openChecked.length - 2} more` : "";
+          openDwgWarn.textContent = `Open in AutoCAD (${names}${extra}): plots as last saved (unsaved edits in AutoCAD will not appear).`;
+        }
         openDwgWarn.hidden = false;
       } else {
         openDwgWarn.hidden = true;
@@ -17001,7 +17864,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
     }
     const paperInvalid = readPublishPaperSizeControl(paperSelect, customPaperInput).invalid;
     // With no sheets listed Publish finds or asks for the drawings itself, as before.
-    refresh.disabled = quick.disabled = loading || paperInvalid || (!checked && (requireSelection || rows.length > 0));
+    publishBtn.disabled = loading || paperInvalid || (!checked && (requireSelection || rows.length > 0));
   };
 
   const folderSheetNames = () =>
@@ -17067,8 +17930,11 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       box.checked = row.checked;
       box.onchange = () => {
         row.checked = box.checked;
+        if (row.checked) uncheckedKeys.delete(row.key);
+        else uncheckedKeys.add(row.key);
         item.classList.toggle("is-unchecked", !row.checked);
         sync();
+        refreshExcelWorkbookStatus();
       };
       const label = document.createElement("label");
       const text = document.createElement("span");
@@ -17198,8 +18064,9 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       const row = {
         path, key, inFolder: true,
         openInAutocad: entry.openInAutocad,
-        checked: initial && launchKeys.size ? launchKeys.has(key) : true,
+        checked: initial && launchKeys.size ? launchKeys.has(key) : !uncheckedKeys.has(key),
       };
+      if (!row.checked) uncheckedKeys.add(key);
       rows.splice(at, 0, row);
       byKey.set(key, row);
       changed = true;
@@ -17209,6 +18076,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
 
   const addOtherFile = (path) => {
     const key = keyOf(path);
+    uncheckedKeys.delete(key);
     const known = rows.find((row) => row.key === key);
     if (known) {
       known.checked = true;
@@ -17252,7 +18120,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
         .filter((file) => String(file?.path || "").trim());
       const paths = fileEntries.map((file) => String(file.path).trim());
       rememberedPaperSizeForFolder = String(result?.rememberedPaperSize || "").trim();
-      if (!initialPaperSize && !paperSelectionTouched && rememberedPaperSizeForFolder) {
+      if (!hasExplicitInitialPaperSize && !initialPaperSize && !paperSelectionTouched && rememberedPaperSizeForFolder) {
         setPublishPaperSizeControl(paperSelect, customPaperInput, rememberedPaperSizeForFolder);
         updatePaperUi();
       }
@@ -17267,6 +18135,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       mergeFolderFiles(fileEntries, true);
       launchFiles.forEach(addOtherFile);
       render();
+      refreshExcelWorkbookStatus();
       if (!detectedPaperSize) {
         runPaperSizeDetection(paths[0] || launchFiles[0] || folderPath || "");
       }
@@ -17279,8 +18148,11 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       closed = true;
       dialog.removeEventListener("close", onClose);
       clearInterval(pollTimer);
-      refresh.onclick = quick.onclick = cancel.onclick = null;
+      clearTimeout(excelCheckTimer);
+      publishBtn.onclick = cancel.onclick = null;
+      quality.oninput = stripLayers.onchange = modelExtentsCheckbox.onchange = refreshExcel.onchange = null;
       browse.onclick = selectAll.onclick = clear.onclick = null;
+      if (modelExtentsCheckbox) modelExtentsCheckbox.checked = false;
       if (paperSelect) {
         paperSelect.onchange = null;
         if (paperSelect.options?.[0]?.value === "") {
@@ -17294,10 +18166,8 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
         openDwgWarn.hidden = true;
         openDwgWarn.textContent = "";
       }
-      refresh.hidden = false;
       if (refreshHelp) refreshHelp.hidden = false;
-      quick.classList.remove("primary");
-      refresh.disabled = quick.disabled = false;
+      publishBtn.disabled = false;
       resolve(picked);
     };
     const choose = (refreshLinks) => {
@@ -17310,6 +18180,9 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       const resolvedPaperSize = paperState.value || detectedPaperSize;
       picked = {
         refresh: refreshLinks,
+        shrinkPercent: Number(quality.value),
+        stripPdfLayers: stripLayers.checked,
+        plotModelExtents: Boolean(modelExtentsCheckbox?.checked),
         files: selectedRows.map((row) => row.path),
         fromDisciplineFolder: !launchFiles.length && selectedRows.some((row) => row.inFolder),
         paperSize: resolvedPaperSize,
@@ -17319,8 +18192,18 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       dialog.close();
     };
     dialog.addEventListener("close", onClose);
-    refresh.onclick = () => choose(true);
-    quick.onclick = () => choose(false);
+    quality.oninput = stripLayers.onchange = modelExtentsCheckbox.onchange = updateRunSummary;
+    refreshExcel.onchange = () => {
+      allowExcelRefresh = refreshExcel.checked;
+      // Discard stale workbook results if the user switches refresh off mid-check.
+      clearTimeout(excelCheckTimer);
+      excelCheckSeq++;
+      excelStatus = null;
+      updateExcelHelp();
+      refreshExcelWorkbookStatus();
+      sync();
+    };
+    publishBtn.onclick = () => choose(allowExcelRefresh);
     cancel.onclick = () => dialog.close();
     if (paperSelect) {
       paperSelect.onchange = () => {
@@ -17352,12 +18235,18 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       };
     }
     selectAll.onclick = () => {
+      uncheckedKeys.clear();
       rows.forEach((row) => { row.checked = true; });
       render();
+      refreshExcelWorkbookStatus();
     };
     clear.onclick = () => {
-      rows.forEach((row) => { row.checked = false; });
+      rows.forEach((row) => {
+        row.checked = false;
+        uncheckedKeys.add(row.key);
+      });
       render();
+      refreshExcelWorkbookStatus();
     };
     browse.onclick = async () => {
       if (!api?.select_files) {
@@ -17378,6 +18267,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
             .filter((path) => /\.dwg$/i.test(path));
           addedPaths.forEach(addOtherFile);
           render();
+          refreshExcelWorkbookStatus();
           if (!detectedPaperSize && addedPaths[0]) {
             runPaperSizeDetection(addedPaths[0]);
           }
@@ -17397,6 +18287,7 @@ async function askPublishExcelRefresh(launchContext, { requireSelection = false,
       return;
     }
     runPaperSizeDetection(launchFiles[0] || "");
+    if (allowExcelRefresh && launchFiles.length) refreshExcelWorkbookStatus(launchFiles);
     browse.disabled = false;
     browse.focus();
   });
@@ -17715,20 +18606,6 @@ function updateActivityStatusFromPayload(payload = {}) {
     ? clampActivityProgress(explicitProgress, existing?.progress ?? 0)
     : deriveToolActivityProgress(toolId, rawMessage, existing?.progress ?? 5);
 
-  if (toolId === "toolCircuitBreaker") {
-    const panelCount = Math.max(Number(payload?.panelCount || existing?.panelCount || 0), 0);
-    const completedCount = Math.max(
-      Number(
-        payload?.completedCount ??
-          (Number(payload?.successCount || 0) + Number(payload?.failureCount || 0))
-      ) || 0,
-      0
-    );
-    if (status === ACTIVITY_STATUS.RUNNING && panelCount > 0) {
-      nextProgress = clampActivityProgress(20 + (completedCount / panelCount) * 70, nextProgress);
-    }
-  }
-
   if (!existing) {
     beginActivity({
       activityId,
@@ -18014,6 +18891,7 @@ const DEFAULT_CLEAN_DWG_OPTIONS = {
   purge: true,
   audit: true,
   hatchColor: true,
+  matchLayerState: true,
 };
 const DEFAULT_PUBLISH_DWG_OPTIONS = {
   automateProjectDisciplinePublish: true,
@@ -18521,6 +19399,10 @@ function renderHeaderDisciplineSwitcher() {
 
   const active = getActiveDiscipline();
   switcher.dataset.activeDiscipline = active;
+  const trigger = document.getElementById("headerDisciplineBtn");
+  trigger.querySelector("span").textContent = active;
+  trigger.querySelector("use").setAttribute("href", `#header-${active}`);
+  trigger.setAttribute("aria-label", `Change active discipline, ${active}`);
 
   HEADER_DISCIPLINE_TOGGLE_OPTIONS.forEach(({ discipline, label }) => {
     const button = switcher.querySelector(
@@ -18581,7 +19463,7 @@ function setActiveDiscipline(discipline) {
 }
 
 function handleHeaderDisciplineSwitcherKeydown(e) {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
   const selectableOptions = HEADER_DISCIPLINE_TOGGLE_OPTIONS;
   if (!selectableOptions.length) return;
 
@@ -18594,10 +19476,10 @@ function handleHeaderDisciplineSwitcherKeydown(e) {
   let nextIndex = currentIndex;
   if (e.key === "Home") nextIndex = 0;
   if (e.key === "End") nextIndex = selectableOptions.length - 1;
-  if (e.key === "ArrowLeft") {
+  if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
     nextIndex = (currentIndex - 1 + selectableOptions.length) % selectableOptions.length;
   }
-  if (e.key === "ArrowRight") {
+  if (e.key === "ArrowRight" || e.key === "ArrowDown") {
     nextIndex = (currentIndex + 1) % selectableOptions.length;
   }
 
@@ -18608,10 +19490,50 @@ function handleHeaderDisciplineSwitcherKeydown(e) {
     ?.focus();
 }
 
+function initializeHeaderDropdown(button) {
+  const dropdown = button.parentElement;
+  const panel = document.getElementById(button.getAttribute("aria-controls"));
+  const isOpen = () => button.getAttribute("aria-expanded") === "true";
+  const close = () => button.setAttribute("aria-expanded", "false");
+  function open() {
+    button.setAttribute("aria-expanded", "true");
+    const target = panel.querySelector('[aria-checked="true"]') || panel.querySelector("button");
+    target?.focus();
+  }
+  button.onclick = () => isOpen() ? close() : open();
+  dropdown.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && isOpen()) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      button.focus();
+    } else if (event.target === button && event.key === "ArrowDown") {
+      event.preventDefault();
+      open();
+    }
+  });
+  dropdown.addEventListener("focusout", (event) => {
+    if (isOpen() && !dropdown.contains(event.relatedTarget)) close();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (isOpen() && !dropdown.contains(event.target)) close();
+  }, true);
+  // Close before a utility opens a dialog so focus can return to More.
+  panel.addEventListener("click", (event) => {
+    if (isOpen() && event.target.closest("button")) {
+      close();
+      button.focus();
+    }
+  }, true);
+  window.addEventListener("resize", close);
+}
+
 function initializeHeaderDisciplineSwitcher() {
   const switcher = document.getElementById("headerDisciplineSwitcher");
   if (!switcher) return;
 
+  initializeHeaderDropdown(document.getElementById("headerDisciplineBtn"));
+  initializeHeaderDropdown(document.getElementById("headerMoreBtn"));
   switcher.querySelectorAll(".header-discipline-toggle").forEach((button) => {
     button.onclick = () => setActiveDiscipline(button.dataset.discipline);
   });
@@ -19708,17 +20630,15 @@ async function refreshAppUpdateStatus({ manual = false } = {}) {
     }
 
     if (res.status !== "success") {
-      const failure = new Error(res.message || "Update check failed");
-      failure.rateLimited = res.rateLimited === true;
-      throw failure;
+      throw new Error(res.message || "Update check failed");
     }
 
+    updateBtn?.classList.toggle("update-available", !!res.update_available);
     if (res.update_available) {
       latestAppUpdate = res;
       if (updateBtn) {
         updateBtn.style.display = "inline-flex";
         updateBtn.textContent = `Update to v${res.latest_version}`;
-        updateBtn.dataset.downloadUrl = res.download_url || "";
       }
       versionChip?.classList.add("has-update");
       if (manual) toast(`Update available (v${res.latest_version}).`);
@@ -19726,7 +20646,6 @@ async function refreshAppUpdateStatus({ manual = false } = {}) {
       latestAppUpdate = null;
       if (updateBtn) {
         updateBtn.style.display = "none";
-        updateBtn.removeAttribute("data-download-url");
         updateBtn.textContent = "Update";
       }
       versionChip?.classList.remove("has-update");
@@ -19734,15 +20653,15 @@ async function refreshAppUpdateStatus({ manual = false } = {}) {
     }
   } catch (e) {
     console.warn("Update check failed:", e);
-    if (manual) toast(e?.rateLimited ? e.message : "Update check failed.");
+    if (manual) toast(e?.message || "Update check failed.");
   }
 }
 
 async function installAppUpdate() {
   const updateBtn = document.getElementById("appUpdateBtn");
-  const downloadUrl =
-    updateBtn?.dataset.downloadUrl || latestAppUpdate?.download_url;
-  if (!downloadUrl) {
+  // The update always comes from the build published on the office server; the
+  // backend reads the server manifest itself, so nothing is passed from the page.
+  if (!latestAppUpdate?.update_available) {
     toast("No update available.");
     return;
   }
@@ -19750,12 +20669,10 @@ async function installAppUpdate() {
   try {
     if (updateBtn) {
       updateBtn.disabled = true;
-      updateBtn.textContent = "Downloading...";
+      updateBtn.textContent = "Updating...";
     }
     toast("Updating... the app will restart when finished.");
-    const res = await window.pywebview.api.download_and_install_app_update(
-      downloadUrl
-    );
+    const res = await window.pywebview.api.download_and_install_app_update();
     if (res.status !== "success") throw new Error(res.message);
     toast(
       res.message ||
@@ -19977,11 +20894,59 @@ function syncCleanOptionsInputs() {
   setCheckboxValue("settings_clean_purge", cleanOptions.purge);
   setCheckboxValue("settings_clean_audit", cleanOptions.audit);
   setCheckboxValue("settings_clean_hatchColor", cleanOptions.hatchColor);
+  setCheckboxValue("settings_clean_matchLayerState", cleanOptions.matchLayerState !== false);
   setCheckboxValue("clean_modal_stripXrefs", cleanOptions.stripXrefs);
   setCheckboxValue("clean_modal_setByLayer", cleanOptions.setByLayer);
   setCheckboxValue("clean_modal_purge", cleanOptions.purge);
   setCheckboxValue("clean_modal_audit", cleanOptions.audit);
   setCheckboxValue("clean_modal_hatchColor", cleanOptions.hatchColor);
+  setCheckboxValue("clean_modal_matchLayerState", cleanOptions.matchLayerState !== false);
+}
+
+function formatPublishQualityPreview(quality) {
+  if (!Number.isFinite(quality) || quality >= 100) return "100% (Original)";
+  if (quality >= 70) return `${quality}% · High (vectors sharp)`;
+  if (quality >= 35) return `${quality}% · Balanced (vectors sharp)`;
+  return `${quality}% · Compact (vectors sharp)`;
+}
+
+function updatePublishDefaultsPreview() {
+  const preview = document.getElementById("publishDefaultsPreview");
+  if (!preview) return;
+  const control = key => document.getElementById("publish_modal_" + key);
+  const automatic = control("automateProjectDisciplinePublish").checked;
+  const refresh = control("refreshExcelOleLinks").checked;
+  const paper = control("paperSize");
+  const custom = paper.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE;
+  const size = custom ? control("customPaperSize").value.trim() : paper.selectedOptions[0]?.textContent;
+  const incomplete = custom && !size;
+  const quality = Number(control("shrinkPercent").value);
+  const excelEffect = document.getElementById("publishExcelEffect");
+  excelEffect.textContent = refresh
+    ? "Updated workbooks can trigger a refresh and save of linked DWGs."
+    : "Plot drawings as last saved.";
+  excelEffect.classList.toggle("cad-warning", refresh);
+  const rows = [
+    ["Drawings", automatic ? "Discipline folder · top-level DWGs" : "Select drawings manually"],
+    ["Sheet", size || "Custom size needed"],
+    ["Excel links", refresh ? "Check for updates" : "As saved"],
+    ["PDF layers", control("stripPdfLayers").checked ? "Removed" : "Preserved"],
+    ["Quality", formatPublishQualityPreview(quality)],
+  ];
+  preview.replaceChildren();
+  for (const [label, value] of rows) {
+    const term = document.createElement("dt");
+    const description = document.createElement("dd");
+    term.textContent = label;
+    description.textContent = value;
+    preview.append(term, description);
+  }
+  document.getElementById("publishFromSettings").disabled = incomplete;
+  document.getElementById("publishDefaultNotice").textContent = incomplete
+    ? "Enter a custom size or choose a preset."
+    : !paper.value || paper.value === "__ask__"
+      ? "A remembered folder size can be preselected."
+      : "Publish opens drawing selection.";
 }
 
 function syncPublishOptionsInputs() {
@@ -19996,10 +20961,6 @@ function syncPublishOptionsInputs() {
   );
   setCheckboxValue(
     "settings_publish_autoDetectPaperSize",
-    publishOptions.autoDetectPaperSize
-  );
-  setCheckboxValue(
-    "publish_modal_autoDetectPaperSize",
     publishOptions.autoDetectPaperSize
   );
   setCheckboxValue(
@@ -20035,6 +20996,11 @@ function syncPublishOptionsInputs() {
       paperSize
     );
   });
+  const modalPaper = document.getElementById("publish_modal_paperSize");
+  if (modalPaper && !paperSize && publishOptions.autoDetectPaperSize === false) {
+    modalPaper.value = "__ask__";
+  }
+  updatePublishDefaultsPreview();
 }
 
 function syncManageLayersOptionsInputs() {
@@ -20164,6 +21130,7 @@ async function populateSettingsModal() {
   document.getElementById("settings_userName").value =
     userSettings.userName || "";
   document.getElementById("settings_apiKey").value = userSettings.apiKey || "";
+  document.getElementById("settingsApiKeyStatus").textContent = "";
   document.getElementById("settings_defaultPmInitials").value =
     userSettings.defaultPmInitials || "";
   document.getElementById("settings_autocadPath").value =
@@ -20248,7 +21215,14 @@ async function refreshEnvironmentReadiness() {
   if (!listEl || !summaryEl) return;
   if (refreshBtn && !refreshBtn.dataset.boundReadiness) {
     refreshBtn.dataset.boundReadiness = "1";
-    refreshBtn.onclick = () => void refreshEnvironmentReadiness();
+    refreshBtn.onclick = () => {
+      void refreshEnvironmentReadiness();
+      void refreshSetupChecks("settingsAi");
+    };
+    const checkAi = () => void refreshSetupChecks("settingsAi");
+    document.getElementById("settingsAiRefresh").onclick = checkAi;
+    document.querySelector('#settingsDlg [aria-controls="settings-page-tools"]')
+      ?.addEventListener("click", checkAi);
   }
   const api = window.pywebview?.api;
   if (!api || typeof api.get_environment_readiness !== "function") {
@@ -20271,34 +21245,15 @@ async function refreshEnvironmentReadiness() {
     const issueCount = Number(res.issueCount || 0);
     summaryEl.textContent =
       issueCount === 0
-        ? `All ${readyCount}/${totalCount} checks ready.`
+        ? `${readyCount}/${totalCount} checks ready.`
         : `${readyCount}/${totalCount} ready — ${issueCount} item${issueCount === 1 ? "" : "s"} need attention.`;
 
     listEl.innerHTML = "";
-    const statusIcons = { ok: "✓", warn: "!", missing: "✕", info: "i" };
     res.items.forEach((item) => {
-      const status = String(item.status || "info");
-      const li = document.createElement("li");
-      li.className = `env-readiness-item is-${status}`;
-
-      const badge = document.createElement("span");
-      badge.className = "env-readiness-badge";
-      badge.setAttribute("aria-hidden", "true");
-      badge.textContent = statusIcons[status] || "i";
-
-      const textWrap = document.createElement("div");
-      textWrap.className = "env-readiness-text";
-      const labelEl = document.createElement("div");
-      labelEl.className = "env-readiness-label";
-      labelEl.textContent = String(item.label || "");
-      const detailEl = document.createElement("div");
-      detailEl.className = "env-readiness-detail";
-      detailEl.textContent = String(item.detail || "");
-      textWrap.append(labelEl, detailEl);
-
-      li.append(badge, textWrap);
-
-      if (item.action && item.actionLabel) {
+      const li = createReadinessRow(item);
+      if (item.action === "install") {
+        li.append(setupActionButton(item, li));
+      } else if (item.action && item.actionLabel) {
         const actionBtn = document.createElement("button");
         actionBtn.type = "button";
         actionBtn.className = "btn ghost tiny";
@@ -20544,12 +21499,10 @@ async function runDataTransfer(action) {
   dialog.oncancel = event => event.preventDefault();
   dialog.showModal();
   try {
-    if (!(await flushPageSave())) throw new Error("Save your note changes before transferring data.");
     if (!(await flushPendingProjectSave())) throw new Error("Save your project changes before transferring data.");
     await Promise.all([
       debouncedSaveUserSettings.flush(), debouncedSaveActivityHistory.flush(),
-      debouncedSaveChecklists.flush(), debouncedSaveLightingSchedule.flush(),
-      debouncedSaveTitle24.flush(),
+      debouncedSaveChecklists.flush(),
     ]);
     while (dataTransferPendingWrites.size) {
       await Promise.allSettled([...dataTransferPendingWrites]);
@@ -21466,11 +22419,6 @@ function getGlobalPageImportantItems(page) {
   });
 }
 
-function openGlobalPageAtImportant(page) {
-  pendingImportantPageScroll = true;
-  void openGlobalPage(page);
-}
-
 function getProjectSubpageAncestors(project, subpage) {
   const byId = new Map(getProjectSubpages(project).map((item) => [item.id, item]));
   const ancestors = [];
@@ -22022,10 +22970,8 @@ function normalizeProject(project) {
     checklistProfiles: normalizeProjectChecklistProfiles(
       project.checklistProfiles || { [ACIES_ELECTRICAL_SCOPE_PROFILE_KEY]: project.checklistProfile }
     ),
-    lightingSchedule: normalizeLightingSchedule(
-      project.lightingSchedule || createDefaultLightingSchedule()
-    ),
-    title24: normalizeTitle24(project.title24 || createDefaultTitle24()),
+    ...(project.lightingSchedule ? { lightingSchedule: project.lightingSchedule } : {}),
+    ...(project.title24 ? { title24: project.title24 } : {}),
   };
   delete out.overviewDeliverableId;
   syncProjectAttachmentFields(out);
@@ -22075,12 +23021,6 @@ function migrateProjects(raw = []) {
       project = convertLegacyProject(item);
       changed = true;
     } else {
-      if (needsLightingScheduleMigration(item?.lightingSchedule)) {
-        changed = true;
-      }
-      if (needsTitle24Migration(item?.title24)) {
-        changed = true;
-      }
       if (projectHasLegacyActiveState(item)) {
         changed = true;
       }
@@ -22156,7 +23096,12 @@ async function pinUrgentDeliverables() {
   );
 }
 
+let copyProjectLocallyDialogSessionId = 0;
+let localProjectManagerComparisonRequestId = 0;
+const localProjectManagerDirectionRequestIds = { to_local: 0, to_server: 0 };
+
 function resetCopyProjectLocallyDialogState() {
+  copyProjectLocallyDialogSessionId += 1;
   copyProjectLocallyDialogState = {
     ...DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE,
     replacementReview: createDefaultLocalProjectManagerReplacementReviewState(),
@@ -22756,17 +23701,20 @@ async function ensureLocalProjectManagerManagedFoldersLoaded() {
   if (copyProjectLocallyDialogState.copyPreviewLoaded !== true) return;
   if (copyProjectLocallyDialogState.managedFoldersInitialized === true) return;
 
+  const sessionId = copyProjectLocallyDialogSessionId;
   copyProjectLocallyDialogState.managedFoldersInitialized = true;
   const managedOptions = copyProjectLocallyDialogState.folderOptions.filter(
     (option) => option?.hasChildFolders === true && isLocalProjectManagerManagedRoot(option?.name)
   );
   for (const option of managedOptions) {
+    if (sessionId !== copyProjectLocallyDialogSessionId) return;
     option.childrenExpanded = true;
     await ensureCopyProjectLocallyFolderChildrenLoaded(option.id, {
       expand: true,
       silent: true,
     });
   }
+  if (sessionId !== copyProjectLocallyDialogSessionId) return;
   renderCopyProjectLocallyDialog();
 }
 
@@ -22775,6 +23723,7 @@ async function ensureLocalProjectManagerManagedFoldersLoaded() {
 async function loadSyncScopeTreeChildren(relativePath = "", { force = false } = {}) {
   const serverPath = getLocalProjectManagerServerPathInfo().path;
   if (!serverPath || !window.pywebview?.api?.preview_sync_folder_children) return [];
+  const sessionId = copyProjectLocallyDialogSessionId;
   const normalizedRel = normalizeSyncScopeRelativePath(relativePath);
   const key = normalizedRel.toLowerCase();
   if (!force && Array.isArray(copyProjectLocallyDialogState.syncTreeNodes[key])) {
@@ -22790,6 +23739,7 @@ async function loadSyncScopeTreeChildren(relativePath = "", { force = false } = 
       copyProjectLocallyDialogState.launchContext || null,
       copyProjectLocallyDialogState.syncScope || null
     );
+    if (sessionId !== copyProjectLocallyDialogSessionId) return [];
     if (res?.status !== "success") {
       throw new Error(res?.message || "Failed to load project folders.");
     }
@@ -22797,11 +23747,14 @@ async function loadSyncScopeTreeChildren(relativePath = "", { force = false } = 
     copyProjectLocallyDialogState.syncTreeNodes[key] = children;
     return children;
   } catch (error) {
+    if (sessionId !== copyProjectLocallyDialogSessionId) return [];
     toast(error?.message || "Failed to load project folders.", 5000);
     return [];
   } finally {
-    copyProjectLocallyDialogState.syncTreeLoading[key] = false;
-    renderCopyProjectLocallyDialog();
+    if (sessionId === copyProjectLocallyDialogSessionId) {
+      copyProjectLocallyDialogState.syncTreeLoading[key] = false;
+      renderCopyProjectLocallyDialog();
+    }
   }
 }
 
@@ -22972,6 +23925,7 @@ function renderProjectSyncScopeTree(container) {
 }
 
 async function openProjectSyncFoldersSettingsView() {
+  const sessionId = copyProjectLocallyDialogSessionId;
   copyProjectLocallyDialogState.foldersSettingsVisible = true;
   if (!copyProjectLocallyDialogState.syncScope) {
     const linkedProject = getLocalProjectManagerLinkedProject(
@@ -22982,9 +23936,11 @@ async function openProjectSyncFoldersSettingsView() {
   }
   renderCopyProjectLocallyDialog();
   const rootChildren = await loadSyncScopeTreeChildren("");
+  if (sessionId !== copyProjectLocallyDialogSessionId) return;
   const scope = copyProjectLocallyDialogState.syncScope || getDefaultProjectSyncScope();
   // Auto-expand top-level included folders that have children so nested Archive folders are immediately visible.
   for (const node of rootChildren) {
+    if (sessionId !== copyProjectLocallyDialogSessionId) return;
     const rel = normalizeSyncScopeRelativePath(node?.relativePath || node?.name || "");
     if (!rel || !node?.hasChildFolders) continue;
     const state = getSyncScopeDirState(rel, scope);
@@ -22996,6 +23952,7 @@ async function openProjectSyncFoldersSettingsView() {
       }
     }
   }
+  if (sessionId !== copyProjectLocallyDialogSessionId) return;
   renderCopyProjectLocallyDialog();
 }
 
@@ -23206,6 +24163,8 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null, optio
     resolvedOptions.initialView === "folders" ||
     (resolvedOptions.initialView !== "review" && preview?.localProjectExists !== true);
 
+  copyProjectLocallyDialogSessionId += 1;
+  const dialogSessionId = copyProjectLocallyDialogSessionId;
   copyProjectLocallyDialogState = {
     ...DEFAULT_COPY_PROJECT_LOCALLY_DIALOG_STATE,
     activeTab: "copy",
@@ -23257,6 +24216,7 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null, optio
 
   renderCopyProjectLocallyDialog();
   queueMicrotask(async () => {
+    if (dialogSessionId !== copyProjectLocallyDialogSessionId) return;
     if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
       await openProjectSyncFoldersSettingsView();
       return;
@@ -23306,6 +24266,28 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null, optio
             result.syncScope = deepCloneJson(copyProjectLocallyDialogState.syncScope, null);
             result.syncScopeDirty = copyProjectLocallyDialogState.syncScopeDirty === true;
           }
+          if (result) {
+            result.wasLocalProject = copyProjectLocallyDialogState.localProjectExists === true;
+            result.remainingComparison = {
+              summary: copyProjectLocallyDialogState.comparisonSummary?.summary || "mixed",
+              recommendation:
+                copyProjectLocallyDialogState.comparisonSummary?.recommendation || "none",
+              conflictCandidateCount:
+                Number(copyProjectLocallyDialogState.comparisonSummary?.conflictCandidateCount) || 0,
+              serverToLocalCandidates: (
+                copyProjectLocallyDialogState.copyToLocal?.candidateFiles || []
+              ).map((entry) => ({
+                relativePath: entry?.relativePath || "",
+                selectedByDefault: entry?.selectedByDefault !== false,
+              })),
+              localToServerCandidates: (
+                copyProjectLocallyDialogState.sync?.candidateFiles || []
+              ).map((entry) => ({
+                relativePath: entry?.relativePath || "",
+                selectedByDefault: entry?.selectedByDefault !== false,
+              })),
+            };
+          }
         } else if (action === "copy") {
           result = {
             action: "copy",
@@ -23313,6 +24295,7 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null, optio
             syncScope: deepCloneJson(copyProjectLocallyDialogState.syncScope, null),
             syncScopeDirty: copyProjectLocallyDialogState.syncScopeDirty === true,
             serverProjectPath: getLocalProjectManagerServerPathInfo().path || "",
+            wasLocalProject: copyProjectLocallyDialogState.localProjectExists === true,
             replaceExistingLocal:
               copyProjectLocallyDialogState.localProjectExists === true &&
               copyProjectLocallyDialogState.replacementReview?.visible === true &&
@@ -23323,6 +24306,8 @@ async function openCopyProjectLocallyDialog(preview, launchContext = null, optio
             launchContext: deepCloneJson(copyProjectLocallyDialogState.launchContext, null),
           };
         }
+      } else if (copyProjectLocallyDialogState.foldersSettingsVisible === true) {
+        dialog.dataset.localProjectManagerClosedFromFolders = "true";
       }
       dialog.returnValue = "";
       dialog.dataset.localProjectManagerAction = "";
@@ -23513,6 +24498,7 @@ function normalizeLocalProjectManagerDirectionCandidateFile(
         ? formatCopyProjectLocallySizeLabel(sizeBytesValue)
         : "Size unavailable"),
     selected: candidate?.selectedByDefault === true,
+    selectedByDefault: candidate?.selectedByDefault !== false,
     lockWarning: String(candidate?.lockWarning || "").trim(),
   };
 }
@@ -24888,11 +25874,13 @@ async function resolveLocalProjectManagerConflicts(conflicts, strategy) {
       if (!confirmed || copyProjectLocallyDialogState !== state) return;
     }
 
+    const apiServerPath = typeof convertPath === "function" ? convertPath(serverPath) : serverPath;
     const result = await window.pywebview.api.resolve_local_project_manager_conflicts(
       state.localProjectPath,
-      serverPath,
+      apiServerPath,
       conflicts.map((conflict) => conflict.relativePath),
-      strategy
+      strategy,
+      state.syncScope || null
     );
     if (result?.status !== "success") {
       throw new Error(result?.message || "Conflict resolution failed.");
@@ -25617,16 +26605,19 @@ async function chooseAndPreviewCopyProjectLocallyServerFolder() {
   }
 
   const launchContext = copyProjectLocallyDialogState.launchContext || null;
+  const manualLaunchContext = launchContext ? { ...launchContext, localProjectPath: "" } : null;
   const selectedPath = String(selection.path || "").trim();
-  copyProjectLocallyDialogState.manualServerProjectPath = normalizeWindowsPath(selectedPath);
+  const sessionId = copyProjectLocallyDialogSessionId;
   const preview = await window.pywebview.api.preview_copy_project_locally(
-    selectedPath,
-    launchContext
+    convertPath(selectedPath),
+    manualLaunchContext
   );
+  if (sessionId !== copyProjectLocallyDialogSessionId) return;
   if (preview?.status !== "success") {
     throw new Error(preview?.message || "Failed to load project folders.");
   }
-  applyCopyProjectLocallyPreviewResult(preview, launchContext);
+  copyProjectLocallyDialogState.manualServerProjectPath = normalizeWindowsPath(selectedPath);
+  applyCopyProjectLocallyPreviewResult(preview, manualLaunchContext);
   copyProjectLocallyDialogState.comparisonSummary = null;
   copyProjectLocallyDialogState.comparisonBannerMessage = "";
   renderCopyProjectLocallyDialog();
@@ -25659,6 +26650,13 @@ async function loadLocalProjectManagerDirectionPreview(
     return null;
   }
 
+  const directionKey = direction === "to_local" ? "to_local" : "to_server";
+  const sessionId = copyProjectLocallyDialogSessionId;
+  const requestId = (localProjectManagerDirectionRequestIds[directionKey] || 0) + 1;
+  localProjectManagerDirectionRequestIds[directionKey] = requestId;
+  const isStale = () =>
+    sessionId !== copyProjectLocallyDialogSessionId ||
+    requestId !== localProjectManagerDirectionRequestIds[directionKey];
   directionState.previewLoading = true;
   directionState.previewLoaded = false;
   directionState.previewError = "";
@@ -25677,11 +26675,14 @@ async function loadLocalProjectManagerDirectionPreview(
         ? { syncScope: copyProjectLocallyDialogState.syncScope }
         : {}),
     };
+    const apiServerPath =
+      typeof convertPath === "function" ? convertPath(serverPathInfo.path) : serverPathInfo.path;
     const result = await apiMethod(
       localProjectPath,
-      serverPathInfo.path,
+      apiServerPath,
       previewLaunchContext
     );
+    if (isStale()) return null;
     if (result?.status !== "success") {
       throw new Error(result?.message || "Failed to load recommendations.");
     }
@@ -25707,11 +26708,14 @@ async function loadLocalProjectManagerDirectionPreview(
     directionState.previewLoaded = true;
     return result;
   } catch (error) {
+    if (isStale()) return null;
     directionState.previewError = error?.message || "Failed to load recommendations.";
     return null;
   } finally {
-    directionState.previewLoading = false;
-    renderCopyProjectLocallyDialog();
+    if (!isStale()) {
+      directionState.previewLoading = false;
+      renderCopyProjectLocallyDialog();
+    }
   }
 }
 
@@ -25792,6 +26796,7 @@ async function openLocalProjectManagerReplacementReview() {
     return false;
   }
 
+  const sessionId = copyProjectLocallyDialogSessionId;
   const reviewState = createDefaultLocalProjectManagerReplacementReviewState();
   reviewState.visible = true;
   reviewState.previewLoading = true;
@@ -25801,12 +26806,20 @@ async function openLocalProjectManagerReplacementReview() {
   renderCopyProjectLocallyDialog();
 
   try {
+    const apiServerPath =
+      typeof convertPath === "function" ? convertPath(serverPathInfo.path) : serverPathInfo.path;
     const result = await window.pywebview.api.preview_copy_project_locally_replacement(
-      serverPathInfo.path,
+      apiServerPath,
       copyProjectLocallyDialogState.launchContext || null,
       selectionPayload.selectedFolderNames,
       selectionPayload.selectedFolderRequests
     );
+    if (
+      sessionId !== copyProjectLocallyDialogSessionId ||
+      copyProjectLocallyDialogState.replacementReview !== reviewState
+    ) {
+      return false;
+    }
     if (result?.status !== "success") {
       throw new Error(result?.message || "Failed to preview local replacement.");
     }
@@ -25854,12 +26867,23 @@ async function openLocalProjectManagerReplacementReview() {
       : [];
     return true;
   } catch (error) {
+    if (
+      sessionId !== copyProjectLocallyDialogSessionId ||
+      copyProjectLocallyDialogState.replacementReview !== reviewState
+    ) {
+      return false;
+    }
     reviewState.previewLoading = false;
     reviewState.previewLoaded = false;
     reviewState.previewError = error?.message || "Failed to preview local replacement.";
     return false;
   } finally {
-    renderCopyProjectLocallyDialog();
+    if (
+      sessionId === copyProjectLocallyDialogSessionId &&
+      copyProjectLocallyDialogState.replacementReview === reviewState
+    ) {
+      renderCopyProjectLocallyDialog();
+    }
   }
 }
 
@@ -26011,6 +27035,11 @@ async function runLocalProjectManagerTimestampComparison() {
     return;
   }
 
+  const sessionId = copyProjectLocallyDialogSessionId;
+  const requestId = ++localProjectManagerComparisonRequestId;
+  const isStale = () =>
+    sessionId !== copyProjectLocallyDialogSessionId ||
+    requestId !== localProjectManagerComparisonRequestId;
   copyProjectLocallyDialogState.comparisonLoading = true;
   copyProjectLocallyDialogState.sync.timestampComparisonLoading = true;
   copyProjectLocallyDialogState.sync.previewLoading = true;
@@ -26019,16 +27048,19 @@ async function runLocalProjectManagerTimestampComparison() {
 
   try {
     const activeScope = copyProjectLocallyDialogState.syncScope || null;
+    const apiServerPath =
+      typeof convertPath === "function" ? convertPath(serverPathInfo.path) : serverPathInfo.path;
     const result = activeScope
       ? await window.pywebview.api.compare_project_timestamps(
           localProjectPath,
-          serverPathInfo.path,
+          apiServerPath,
           activeScope
         )
       : await window.pywebview.api.compare_project_timestamps(
           localProjectPath,
-          serverPathInfo.path
+          apiServerPath
         );
+    if (isStale()) return;
 
     if (result?.status !== "success") {
       throw new Error(result?.message || "Failed to compare project files.");
@@ -26053,7 +27085,9 @@ async function runLocalProjectManagerTimestampComparison() {
     if (!appliedDirectionPreviews) {
       // Check local changes first when an older backend omits direction previews.
       await loadLocalProjectManagerDirectionPreview("to_server", { force: true });
+      if (isStale()) return;
       await loadLocalProjectManagerDirectionPreview("to_local", { force: true });
+      if (isStale()) return;
     }
 
     const hasConflicts = Number(result?.conflictCandidateCount) > 0;
@@ -26088,16 +27122,19 @@ async function runLocalProjectManagerTimestampComparison() {
       copyProjectLocallyDialogState.syncReviewVisible = false;
     }
   } catch (error) {
+    if (isStale()) return;
     copyProjectLocallyDialogState.comparisonSummary = null;
     copyProjectLocallyDialogState.comparisonBannerMessage =
       error?.message || "Failed to compare project files.";
     copyProjectLocallyDialogState.comparisonBannerTone = "warning";
   } finally {
-    copyProjectLocallyDialogState.comparisonLoading = false;
-    copyProjectLocallyDialogState.sync.timestampComparisonLoading = false;
-    copyProjectLocallyDialogState.sync.previewLoading = false;
-    copyProjectLocallyDialogState.copyToLocal.previewLoading = false;
-    renderCopyProjectLocallyDialog();
+    if (!isStale()) {
+      copyProjectLocallyDialogState.comparisonLoading = false;
+      copyProjectLocallyDialogState.sync.timestampComparisonLoading = false;
+      copyProjectLocallyDialogState.sync.previewLoading = false;
+      copyProjectLocallyDialogState.copyToLocal.previewLoading = false;
+      renderCopyProjectLocallyDialog();
+    }
   }
 }
 
@@ -29367,48 +30404,9 @@ function createDeliverableCardTopActions(deliverable, project, card) {
   );
   quickAccessDropdown.classList.add("deliverable-card-quick-access-action");
 
-  if (project) {
-    const openButton = createDeliverableCardActionButton({
-      className: "deliverable-card-open-page-action",
-      title: "Open project notes",
-      ariaLabel: "Open project notes",
-      iconPath: NOTE_ICON_PATH,
-      onClick: () => {
-        closeDeliverableCardActionOverlays();
-        openProjectPage(project);
-      },
-    });
-    openButton.appendChild(el("span", { textContent: "Notes" }));
-    leftActions.appendChild(openButton);
-  }
   leftActions.append(statusDropdown, toolDropdown, quickAccessDropdown);
   statusDropdown.querySelector("button")?.appendChild(el("span", { textContent: "Status" }));
   toolDropdown.querySelector("button")?.appendChild(el("span", { textContent: "Tools" }));
-  // Important-line alert -> jumps to the page carrying the first flag
-  if (project) {
-    const importantItems = getProjectImportantItems(project);
-    if (importantItems.length) {
-      const importantBtn = createDeliverableCardActionButton({
-        className: "deliverable-card-important-action",
-        title: `${importantItems.length} important line${
-          importantItems.length === 1 ? "" : "s"
-        } in project notes`,
-        ariaLabel: "Open important project notes",
-        iconPath: ALERT_ICON_PATH,
-        onClick: () => {
-          closeDeliverableCardActionOverlays();
-          const first = importantItems[0];
-          const subpage = first?.subpageId
-            ? getProjectSubpageById(project, first.subpageId)
-            : null;
-          pendingImportantPageScroll = true;
-          openProjectPage(project, subpage);
-        },
-      });
-      importantBtn.dataset.importantCount = String(importantItems.length);
-      rightActions.append(importantBtn);
-    }
-  }
   rightActions.appendChild(createDeliverableActionsDropdown(deliverable, project, card));
   actions.append(leftActions, rightActions);
 
@@ -31876,8 +32874,6 @@ function addAiImportantToProject(projectIndex, aiProject, rawAiData) {
   db[projectIndex] = target;
   void save();
   render();
-  pendingImportantPageScroll = true;
-  openProjectPage(target, appended.subpage);
   return { kind: "important", ...appended };
 }
 
@@ -33093,6 +34089,18 @@ const KANBAN_COLUMN_SLUGS = {
   nodate: "nodate",
 };
 
+const BOARD_COLUMN_ICONS = {
+  pinned: "M14 3l7 7-2 1h-2l-4 5v3l-8-8h3l5-4V5zM9 15l-6 6",
+  "in-progress": "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 6v12a6 6 0 0 0 0-12",
+  waiting: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2",
+  "on-hold": "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M9 9v6M15 9v6",
+  "pending-review": "M2 12Q12 -3 22 12Q12 27 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  complete: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6",
+  "completed-by-others": "M2 12l5 5L17 7M11 15l2 2L23 7",
+  delivered: "M3 10l18-7-7 18-3-8zM11 13L21 3",
+  nodate: "M3 7q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2zM7 3v4M17 3v4M3 10h18M9 15h6",
+};
+
 function formatProjectWeekLabel(weekStart) {
   const start = new Date(weekStart);
   const end = new Date(weekStart);
@@ -33392,6 +34400,7 @@ function renderCardView(items = db, projectListContextMap = null) {
 
     const header = el("header", { className: "kanban-column__header" });
     const titleWrap = el("div", { className: "kanban-column__title" });
+    if (BOARD_COLUMN_ICONS[slug]) titleWrap.appendChild(createIcon(BOARD_COLUMN_ICONS[slug], 19));
     titleWrap.append(
       el("span", {
         className: "kanban-column__label",
@@ -34621,8 +35630,6 @@ function createBlankProject(options = {}) {
     deliverables: deliverable ? [deliverable] : [],
     pinned: false,
     pinnedOrder: null,
-    lightingSchedule: createDefaultLightingSchedule(),
-    title24: createDefaultTitle24(),
   };
 }
 
@@ -34685,6 +35692,90 @@ async function confirmDiscardEditDlgChanges({ dirty = isEditDlgDirty() } = {}) {
     cancelLabel: "Keep editing",
     danger: true,
   });
+}
+
+function pageHtmlToPlainText(html) {
+  const raw = String(html || "");
+  if (!raw.trim()) return "";
+  const spaced = raw
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|h[1-6]|tr|blockquote)>/gi, "\n");
+  let text = "";
+  if (typeof DOMParser === "function") {
+    const doc = new DOMParser().parseFromString(spaced, "text/html");
+    text = doc.body?.textContent || "";
+  } else {
+    text = spaced.replace(/<[^>]+>/g, "");
+  }
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function getProjectNotesText(project) {
+  if (!project || typeof project !== "object") return "";
+  if (String(project.notes || "").trim()) return String(project.notes);
+  return pageHtmlToPlainText(project?.page?.html || "");
+}
+
+function openProjectNotesModal(project) {
+  if (!project || typeof project !== "object") return;
+  const dlg = document.getElementById("projectNotesDlg");
+  const titleEl = document.getElementById("projectNotesTitle");
+  const subtitleEl = document.getElementById("projectNotesSubtitle");
+  const textarea = document.getElementById("projectNotesTextarea");
+  const saveBtn = document.getElementById("projectNotesSaveBtn");
+  const cancelBtn = document.getElementById("projectNotesCancelBtn");
+  const closeBtn = document.getElementById("projectNotesCloseBtn");
+  if (!dlg || !textarea || !saveBtn) return;
+
+  const projectId = String(project.id || "").trim();
+  const projectName = String(project.name || "").trim();
+  if (titleEl) {
+    titleEl.textContent = `Project Notes — ${projectId || projectName || "Untitled"}`;
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = projectId && projectName ? projectName : "";
+    subtitleEl.hidden = !(projectId && projectName);
+  }
+  textarea.value = getProjectNotesText(project);
+
+  const closeWithoutSaving = () => {
+    if (dlg.open) dlg.close();
+  };
+  const saveAndClose = () => {
+    project.notes = textarea.value.trim();
+    save();
+    render();
+    if (typeof renderProjectsRowDetail === "function") renderProjectsRowDetail();
+    if (dlg.open) dlg.close();
+    toast("Project notes saved.");
+  };
+
+  saveBtn.onclick = saveAndClose;
+  if (cancelBtn) cancelBtn.onclick = closeWithoutSaving;
+  if (closeBtn) closeBtn.onclick = closeWithoutSaving;
+  textarea.onkeydown = (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      saveAndClose();
+    }
+  };
+  dlg.onclick = (event) => {
+    if (event.target === dlg) closeWithoutSaving();
+  };
+
+  if (!dlg.open) dlg.showModal();
+  setTimeout(() => {
+    textarea.focus();
+    const len = textarea.value.length;
+    try {
+      textarea.setSelectionRange(len, len);
+    } catch (_) {
+      // Ignore selection errors on unsupported elements.
+    }
+  }, 0);
 }
 
 function openEdit(i, deliverableId = "") {
@@ -34786,12 +35877,7 @@ function removeProject(i, { skipConfirm = false } = {}) {
     // 1. Close edit modal if open
     closeDlg("editDlg", { force: true });
 
-    // 2. Close page view if currently viewing this project or any of its subpages
-    if (pageNav?.project === project) {
-      closePageView();
-    }
-
-    // 3. Remove from in-memory db and save BEFORE destroying backend workbooks/records
+    // 2. Remove from in-memory db and save BEFORE destroying backend workbooks/records
     const currentIndex = db.indexOf(project);
     if (currentIndex >= 0) {
       db.splice(currentIndex, 1);
@@ -34814,13 +35900,7 @@ function removeProject(i, { skipConfirm = false } = {}) {
       return;
     }
 
-    // 4. Delete managed page workbooks now that the DB removal is persisted
-    const cleanupResult = await deleteManagedPageWorkbooks([
-      project,
-      ...getProjectSubpages(project),
-    ]);
-
-    // 5. Backend database / checklist cleanup
+    // 4. Backend database / checklist cleanup
     if (window.pywebview?.api?.delete_project) {
       try {
         await window.pywebview.api.delete_project(project.id, project.name);
@@ -34829,23 +35909,15 @@ function removeProject(i, { skipConfirm = false } = {}) {
       }
     }
 
-    // 6. Re-render and notify
+    // 5. Re-render and notify
     render();
     toast(`Project "${projectTitle}" deleted.`);
-    reportPageWorkbookCleanup(cleanupResult);
   })();
 }
 
 function onDeleteCurrentProject() {
   if (editIndex < 0 || !db[editIndex]) return;
   removeProject(editIndex);
-}
-
-function onDeleteActiveProjectFromPageView() {
-  if (!pageNav?.project) return;
-  const idx = db.indexOf(pageNav.project);
-  if (idx < 0) return;
-  removeProject(idx);
 }
 
 async function removeDeliverable(project, deliverable) {
@@ -35860,15 +36932,7 @@ function flushPendingModalDeliverableTasks() {
 }
 
 function readForm() {
-  const baseSchedule =
-    editIndex >= 0 && db[editIndex] ? db[editIndex].lightingSchedule : null;
-  const baseTitle24 =
-    editIndex >= 0 && db[editIndex] ? db[editIndex].title24 : null;
   const existingProject = editIndex >= 0 && db[editIndex] ? db[editIndex] : null;
-  const lightingSchedule = normalizeLightingSchedule(
-    baseSchedule ?? createDefaultLightingSchedule()
-  );
-  const title24 = normalizeTitle24(baseTitle24 ?? createDefaultTitle24());
   const out = {
     id: val("f_id"),
     name: val("f_name"),
@@ -35894,8 +36958,8 @@ function readForm() {
     deliverables: [],
     pinned: !!existingProject?.pinned,
     pinnedOrder: normalizePinnedProjectOrder(existingProject?.pinnedOrder),
-    lightingSchedule,
-    title24,
+    ...(existingProject?.lightingSchedule ? { lightingSchedule: existingProject.lightingSchedule } : {}),
+    ...(existingProject?.title24 ? { title24: existingProject.title24 } : {}),
   };
 
   document.querySelectorAll("#deliverableList .deliverable-card").forEach((card) => {
@@ -36138,8 +37202,6 @@ function importRows(rows, hasHeader = true) {
       path: (path || "").trim(),
       refs: refsList,
       deliverables: [deliverable],
-      lightingSchedule: createDefaultLightingSchedule(),
-      title24: createDefaultTitle24(),
     });
     added++;
   }
@@ -36158,176 +37220,8 @@ function hasActiveChecklistSelection() {
   return Boolean(getChecklistById(activeChecklistTabId));
 }
 
-function getGlobalPageSearchText(page) {
-  const title = String(page?.title || "");
-  if (isCanvasPage(page?.page)) {
-    const nodeText = (page.page.canvas?.nodes || [])
-      .map((node) => String(node?.text || ""))
-      .filter(Boolean)
-      .join("\n");
-    return `${title}\n${nodeText}`;
-  }
-  const body = pageHtmlToPlainText(page?.page?.html || "");
-  return `${title}\n${body}`;
-}
-
-function globalPageMatchesSearch(page, query) {
-  const q = String(query || "").trim().toLowerCase();
-  if (!q) return true;
-  return getGlobalPageSearchText(page).toLowerCase().includes(q);
-}
-
-function createGlobalPageSearchSnippet(text, query, fallbackLength = 140) {
-  const raw = String(text || "").trim();
-  if (!raw) return "";
-  const q = String(query || "").trim().toLowerCase();
-  if (!q) {
-    return raw.slice(0, fallbackLength) + (raw.length > fallbackLength ? "..." : "");
-  }
-  const lower = raw.toLowerCase();
-  const idx = lower.indexOf(q);
-  if (idx === -1) {
-    return raw.slice(0, fallbackLength) + (raw.length > fallbackLength ? "..." : "");
-  }
-  const contextChars = 70;
-  const start = Math.max(0, idx - contextChars);
-  const end = Math.min(raw.length, idx + q.length + contextChars);
-  return `${start > 0 ? "..." : ""}${raw.slice(start, end)}${end < raw.length ? "..." : ""}`;
-}
-
 function renderGlobalPagesView() {
-  const listEl = document.getElementById("globalPagesList");
-  const emptyState = document.getElementById("notesEmptyState");
-  const searchInput = document.getElementById("notesSearch");
-  const pages = Array.isArray(globalPages) ? globalPages : [];
-  const hasPages = pages.length > 0;
-  if (emptyState) emptyState.hidden = hasPages;
-  if (listEl) listEl.hidden = !hasPages && !globalPageTrash.length;
-  if (searchInput) {
-    searchInput.disabled = !hasPages;
-    if (searchInput.value !== notesSearchQuery) {
-      searchInput.value = notesSearchQuery;
-    }
-  }
-  if (!listEl) return;
-  listEl.innerHTML = "";
-  if (globalPageTrash.length) {
-    const trash = document.createElement("details");
-    const summary = document.createElement("summary");
-    summary.textContent = `Trash (${globalPageTrash.length})`;
-    trash.appendChild(summary);
-    globalPageTrash.forEach((entry) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "btn";
-      button.textContent = `Restore ${entry.title || "Untitled"}`;
-      button.onclick = () => void restoreNotesTrash(null, entry.id);
-      trash.appendChild(button);
-    });
-    listEl.appendChild(trash);
-  }
-  const query = String(notesSearchQuery || "").trim().toLowerCase();
-  const visible = pages.filter((p) => globalPageMatchesSearch(p, query));
-  const importantList = createGlobalPagesImportantList(visible);
-  if (importantList) listEl.appendChild(importantList);
-  if (!visible.length) {
-    // With no pages at all the "No pages yet" state already says so.
-    if (hasPages) {
-      listEl.appendChild(
-        el("div", {
-          className: "global-pages-empty muted",
-          textContent: "No pages match your search.",
-        })
-      );
-    }
-    return;
-  }
-  visible.forEach((page) => listEl.appendChild(createGlobalPageCard(page, query)));
-}
-
-// Flagged lines (including dropped emails) across workspace pages, so they read as
-// a to-address list. Clearing the "!" flag in the page removes the entry.
-function createGlobalPagesImportantList(pages) {
-  const rows = [];
-  pages.forEach((page) => {
-    getGlobalPageImportantItems(page).forEach((item) => rows.push({ page, item }));
-  });
-  if (!rows.length) return null;
-  const section = el("section", {
-    className: "global-pages-important",
-    "aria-label": "Important items in pages",
-  });
-  section.appendChild(
-    el("div", {
-      className: "global-pages-important-title",
-      textContent: `Important · ${rows.length}`,
-    })
-  );
-  rows.forEach(({ page, item }) => {
-    const row = el("button", {
-      className: "global-pages-important-row",
-      type: "button",
-      title: `Open ${page.title || "Untitled"}`,
-      onclick: () => openGlobalPageAtImportant(page),
-    });
-    row.append(
-      el("span", { className: "global-pages-important-flag", textContent: "!", "aria-hidden": "true" }),
-      el("span", { className: "global-pages-important-text", textContent: item.text || "Flagged line" }),
-      el("span", { className: "global-pages-important-page muted", textContent: page.title || "Untitled" })
-    );
-    section.appendChild(row);
-  });
-  return section;
-}
-
-function createGlobalPageCard(page, searchQuery = "") {
-  const query = String(searchQuery || "").trim().toLowerCase();
-  const card = el("button", {
-    className: "global-page-card",
-    type: "button",
-    onclick: () => openGlobalPage(page),
-  });
-  const titleText = page.title || "Untitled";
-  const title = el("div", {
-    className: "global-page-card-title",
-  });
-  const isCanvas = isCanvasPage(page.page);
-  if (isCanvas) {
-    const icon = el("span", { className: "global-page-kind-icon", title: "Canvas" });
-    icon.innerHTML =
-      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><line x1="7" y1="7.5" x2="10.5" y2="16"></line><line x1="17" y1="7.5" x2="13.5" y2="16"></line></svg>';
-    title.appendChild(icon);
-  }
-  title.appendChild(highlightText(titleText, query));
-  const importantCount = getGlobalPageImportantItems(page).length;
-  if (importantCount) {
-    title.appendChild(
-      el("span", {
-        className: "global-page-important-badge",
-        textContent: `! ${importantCount}`,
-        title: `${importantCount} important item${importantCount === 1 ? "" : "s"}`,
-      })
-    );
-  }
-  const preview = el("div", {
-    className: "global-page-card-preview muted",
-  });
-  if (isCanvas) {
-    const count = page.page.canvas?.nodes?.length || 0;
-    preview.appendChild(
-      highlightText(count ? `Canvas · ${count} item${count === 1 ? "" : "s"}` : "Empty canvas", query)
-    );
-  } else {
-    const previewText = pageHtmlToPlainText(page.page?.html || "");
-    const previewSnippet = createGlobalPageSearchSnippet(previewText, query);
-    preview.appendChild(highlightText(previewSnippet || "Empty page", query));
-  }
-  const del = createTabDeleteIcon("Delete page", (e) => {
-    e.stopPropagation();
-    deleteGlobalPage(page);
-  });
-  card.append(title, preview, del);
-  return card;
+  // Project Notes / Pages tab removed.
 }
 
 function renderChecklistsView() {
@@ -36368,146 +37262,6 @@ function createTabDeleteIcon(title, onClick) {
   span.innerHTML =
     '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>';
   return span;
-}
-
-function openGlobalPageCreateMenu(anchor) {
-  const existing = document.getElementById("globalPageCreateMenu");
-  if (existing) {
-    existing.remove();
-    return;
-  }
-  const menu = el("div", {
-    className: "page-slash-menu",
-    id: "globalPageCreateMenu",
-    role: "menu",
-  });
-  const options = [
-    {
-      label: "Document",
-      hint: "Rich text page for notes and writing",
-      icon: "Aa",
-      kind: "",
-    },
-    {
-      label: "Canvas",
-      hint: "Freeform board for connecting ideas",
-      icon: "◇",
-      kind: "canvas",
-    },
-  ];
-  options.forEach((option) => {
-    const item = el("button", {
-      className: "page-slash-menu-item",
-      type: "button",
-      role: "menuitem",
-      onclick: () => {
-        cleanup();
-        promptCreateGlobalPage(option.kind);
-      },
-    });
-    item.appendChild(el("span", { className: "page-slash-menu-icon", textContent: option.icon }));
-    const line = el("span", { className: "page-slash-menu-line" });
-    line.appendChild(el("span", { textContent: option.label }));
-    line.appendChild(el("small", { className: "muted", textContent: ` ${option.hint}` }));
-    item.appendChild(line);
-    menu.appendChild(item);
-  });
-  document.body.appendChild(menu);
-  const rect = anchor?.getBoundingClientRect?.();
-  if (rect) {
-    menu.style.top = `${Math.round(rect.bottom + 6)}px`;
-    menu.style.left = `${Math.round(
-      Math.min(rect.left, window.innerWidth - menu.offsetWidth - 12)
-    )}px`;
-  }
-  const cleanup = () => {
-    menu.remove();
-    document.removeEventListener("pointerdown", onOutside, true);
-    document.removeEventListener("keydown", onKey, true);
-  };
-  const onOutside = (e) => {
-    if (!menu.contains(e.target) && e.target !== anchor) cleanup();
-  };
-  const onKey = (e) => {
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      cleanup();
-    }
-  };
-  document.addEventListener("pointerdown", onOutside, true);
-  document.addEventListener("keydown", onKey, true);
-  menu.querySelector("button")?.focus();
-}
-
-async function promptCreateGlobalPage(kind = "") {
-  const label = kind === "canvas" ? "canvas" : "page";
-  const name = await promptAction(`Enter a title for the new ${label}:`, {
-    title: kind === "canvas" ? "New canvas" : "New page",
-    placeholder: "Untitled",
-    confirmLabel: "Create",
-  });
-  if (name === null) return;
-  const page = createGlobalPage({ title: name.trim() || "Untitled", kind });
-  globalPages.push(page);
-  activeGlobalPageId = page.id;
-  saveGlobalPages();
-  renderGlobalPagesView();
-  openGlobalPage(page);
-}
-
-async function deleteGlobalPage(page) {
-  if (!page) return;
-  if (!await flushPageSave()) return;
-  const index = globalPages.indexOf(page);
-  if (index < 0) return;
-  const entry = { id: createId("trash"), title: page.title, deletedAt: new Date().toISOString(), pages: [page] };
-  globalPageTrash.push(entry);
-  globalPages.splice(index, 1);
-  if (!await saveGlobalPages({ silent: true })) {
-    globalPages.splice(index, 0, page);
-    globalPageTrash = globalPageTrash.filter((item) => item !== entry);
-    toast("Could not move the page to trash. Please try again.");
-    return;
-  }
-  if (activeGlobalPageId === page.id) activeGlobalPageId = globalPages[0]?.id || null;
-  if (pageNav.globalPage?.id === page.id) await closePageView();
-  renderGlobalPagesView();
-  toast(`Moved "${page.title || "Untitled"}" to trash.`, {
-    actionLabel: "Undo",
-    onAction: () => restoreNotesTrash(null, entry.id),
-  });
-}
-
-async function restoreNotesTrash(project, entryId) {
-  if (!await flushPageSave()) return;
-  const trash = project ? (project.pageTrash || []) : globalPageTrash;
-  const entry = trash.find((item) => item.id === entryId);
-  if (!entry) return;
-  const pages = project ? getProjectSubpages(project) : globalPages;
-  // Keep IDs for wiki links and hierarchy; never overwrite a live page.
-  if (entry.pages.some((restored) => pages.some((page) => page.id === restored.id))) {
-    toast("A page with this ID already exists. Restore was cancelled to protect it.");
-    return;
-  }
-  const restored = project ? entry.pages : entry.pages.map(normalizeGlobalPage).filter(Boolean);
-  if (project) {
-    const ids = new Set([...pages, ...restored].map((page) => page.id));
-    restored.forEach((page) => { if (!ids.has(page.parentId)) page.parentId = null; });
-  }
-  pages.push(...restored);
-  const index = trash.indexOf(entry);
-  trash.splice(index, 1);
-  const ok = project ? await save({ silent: true }) : await saveGlobalPages({ silent: true });
-  if (!ok) {
-    pages.splice(pages.length - restored.length, restored.length);
-    trash.splice(index, 0, entry);
-    toast("Could not restore the page. Please try again.");
-    return;
-  }
-  renderGlobalPagesView();
-  if (project) { render(); if (pageNav.project === project) renderPageView(); }
-  else if (pageNav.globalPage) renderPageView();
-  toast(`Restored "${entry.title || "Untitled"}".`);
 }
 
 function createChecklistSearchResultItem(item, numberLookup) {
@@ -37288,13 +38042,13 @@ const HIDDEN_PLUGIN_BUNDLES = new Set([
 ]);
 
 // Plugin releases after v0.3.0 ship every plugin in this one bundle.
-const COMBINED_PLUGIN_BUNDLE = "ElectricalCommands.bundle";
-const COMBINED_PLUGIN_LABEL = "ACIES Commands";
+const COMBINED_PLUGIN_BUNDLE = "AciesRibbon.bundle";
+const COMBINED_PLUGIN_LABEL = "ACIES Ribbon";
 
 function normalizeBundleCoreName(bundleName) {
   const core = String(bundleName || "").replace(".bundle", "");
   // The combined bundle has no plugin name of its own to show.
-  if (core === "ElectricalCommands") return "ACIES Commands";
+  if (core === "AciesRibbon") return "ACIES Ribbon";
   return core.replace("ElectricalCommands.", "");
 }
 
@@ -37568,7 +38322,7 @@ async function fetchDescriptionForBundle(bundleName) {
   }
 
   // Construct RAW URL. Pattern: AutoCADCommands/<CoreName>/<CoreName>_descriptions.json
-  const url = `https://raw.githubusercontent.com/jacobhusband/ElectricalCommands/main/AutoCADCommands/${coreName}/${coreName}_descriptions.json`;
+  const url = `https://raw.githubusercontent.com/jacobhusband/ACIES-Ribbon/main/src/AutoCADCommands/${coreName}/${coreName}_descriptions.json`;
 
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
@@ -37612,8 +38366,8 @@ async function fetchBundleStatuses({ silent = false } = {}) {
   bundlesLoadingPromise = (async () => {
     const response = await window.pywebview.api.get_bundle_statuses();
     if (response.status !== "success") throw new Error(response.message);
-    // The backend explains why the plugin list could not be refreshed (for example,
-    // GitHub's hourly limit), which otherwise reads as "not published yet".
+    // The backend explains why the ribbon is unavailable (for example, the office
+    // server could not be reached), which otherwise reads only as "not available".
     if (response.notice && !silent) toast(response.notice);
     const data = Array.isArray(response.data)
       ? response.data.filter(isVisiblePluginBundle)
@@ -37679,7 +38433,7 @@ async function renderBundles(bundles) {
       btnClass = "btn-accent";
     } else if (bundle.state === "not_published") {
       statusClass = "not-installed";
-      statusTitle = "Release asset not published yet";
+      statusTitle = "Not available on the office server";
       btnText = "Unavailable";
       btnClass = "";
     } else {
@@ -37741,13 +38495,12 @@ async function renderBundles(bundles) {
     btn.dataset.bundleName = bundle.bundle_name;
     if (bundle.state === "not_published") {
       btn.disabled = true;
-      btn.title = "This bundle is not yet available as a published release asset.";
+      btn.title = "Connect to the office network or VPN to install this from the ACIES update server.";
     } else {
       btn.dataset.actionType = btnText;
     }
 
-    // Note: We rely on 'bundle.asset' from the backend for installation URL.
-    // If backend doesn't provide it, we assume standard release naming.
+    // 'bundle.asset' names the server archive; the backend reads and verifies it.
     if (bundle.state !== "installed" && bundle.asset) {
       btn.dataset.asset = JSON.stringify(bundle.asset);
     }
@@ -38322,5134 +39075,6 @@ const panelScheduleManagerState = {
   launchContext: null,
 };
 
-function getPanelScheduleManagerProjectKey(project, index = 0) {
-  return String(
-    project?.id ||
-      project?.number ||
-      project?.projectNumber ||
-      project?.name ||
-      "project-" + (index + 1)
-  ).trim();
-}
-
-function getPanelScheduleManagerProjectOptions() {
-  return (Array.isArray(db) ? db : [])
-    .map((project, index) => ({
-      project,
-      id: getPanelScheduleManagerProjectKey(project, index),
-      label: String(
-        project?.nick || project?.name || project?.id || "Project " + (index + 1)
-      ).trim(),
-      path: normalizeProjectPath(project?.path || ""),
-    }))
-    .filter((entry) => entry.id);
-}
-
-function filterPanelScheduleProjects(options, query) {
-  const rawQuery = String(query || "").trim();
-  if (!rawQuery) return [...options];
-  if (typeof scoreProjectForPicker === "function") {
-    const terms = parseProjectSearchQuery(rawQuery);
-    if (!terms.length) return [...options];
-    return options
-      .map((entry, idx) => ({
-        entry,
-        idx,
-        score: scoreProjectForPicker(
-          {
-            id: entry.id,
-            name: entry.project?.name || entry.label || "",
-            nick: entry.project?.nick || "",
-            path: entry.project?.path || "",
-          },
-          terms,
-          { extraFields: [entry.label] }
-        ),
-      }))
-      .filter(({ score }) => Number.isFinite(score))
-      .sort((a, b) => a.score - b.score || a.idx - b.idx)
-      .map(({ entry }) => entry);
-  }
-  const normalize = (value) =>
-    String(value || "")
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/\p{M}/gu, "")
-      .replace(/['’ʼ`′]/g, "")
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim();
-  const terms = normalize(rawQuery).split(" ").filter(Boolean);
-  return options.filter((entry) => {
-    const text = normalize([entry.id, entry.label, entry.project?.name, entry.project?.nick].join(" "));
-    return terms.every((term) => text.includes(term));
-  });
-}
-
-function getSelectedPanelScheduleManagerProject() {
-  return (
-    getPanelScheduleManagerProjectOptions().find(
-      (entry) => entry.id === panelScheduleManagerState.projectId
-    ) || null
-  );
-}
-
-function clearPanelScheduleManagerPoll() {
-  if (panelScheduleManagerState.pollTimer) {
-    clearTimeout(panelScheduleManagerState.pollTimer);
-    panelScheduleManagerState.pollTimer = 0;
-  }
-}
-
-function schedulePanelScheduleManagerPoll() {
-  clearPanelScheduleManagerPoll();
-  const dlg = document.getElementById("panelScheduleManagerDlg");
-  if (!dlg?.open || !panelScheduleManagerState.sessionId) return;
-  panelScheduleManagerState.pollTimer = window.setTimeout(() => {
-    void pollPanelScheduleManager();
-  }, 5000);
-}
-
-function setPanelScheduleManagerLoading(loading, message = "Reading panel schedules") {
-  panelScheduleManagerState.loading = Boolean(loading);
-  const loadingEl = document.getElementById("psmLoading");
-  if (loadingEl) {
-    loadingEl.hidden = !loading;
-    const spinner = loadingEl.querySelector(".spinner");
-    if (spinner) spinner.textContent = message;
-  }
-  renderPanelScheduleManagerVisibility();
-}
-
-function setPanelScheduleManagerSyncStatus(text, kind = "") {
-  const status = document.getElementById("psmSyncStatus");
-  if (!status) return;
-  status.textContent = text;
-  status.classList.toggle("is-synced", kind === "synced");
-  status.classList.toggle("is-dirty", kind === "dirty");
-  status.classList.toggle("is-conflict", kind === "conflict");
-}
-
-function renderPanelScheduleManagerVisibility() {
-  const hasPanels = panelScheduleManagerState.panels.length > 0;
-  const loading = panelScheduleManagerState.loading;
-  const empty = document.getElementById("psmEmpty");
-  const workspace = document.getElementById("psmWorkspace");
-  if (empty) empty.hidden = loading || hasPanels;
-  if (workspace) workspace.hidden = loading || !hasPanels;
-}
-
-function renderPanelScheduleManagerProjects() {
-  const select = document.getElementById("psmProjectSelect");
-  if (!select) return;
-  const options = getPanelScheduleManagerProjectOptions();
-  const search = document.getElementById("psmProjectSearch");
-  const matches = filterPanelScheduleProjects(options, search?.value);
-  const selected = options.find((entry) => entry.id === panelScheduleManagerState.projectId);
-  const label = document.getElementById("psmProjectLabel");
-  if (label) label.textContent = selected ? `${selected.id} · ${selected.label}` : "Choose project";
-  const count = document.getElementById("psmProjectResultCount");
-  if (count) count.textContent = `${matches.length} matching project${matches.length === 1 ? "" : "s"}`;
-  select.replaceChildren();
-  if (!matches.length) {
-    select.appendChild(el("option", { value: "", textContent: options.length ? "No matching projects" : "No projects available" }));
-    select.disabled = true;
-    return;
-  }
-  select.disabled = false;
-  matches.forEach((entry) => {
-    select.appendChild(el("option", { value: entry.id, textContent: `${entry.id} · ${entry.label}` }));
-  });
-  select.value = panelScheduleManagerState.projectId;
-}
-
-function renderPanelScheduleManagerConnection() {
-  const pathButton = document.getElementById("psmWorkbookPath");
-  const openButton = document.getElementById("psmOpenWorkbookBtn");
-  const path = panelScheduleManagerState.workbookPath;
-  if (pathButton) {
-    pathButton.textContent = path || "No workbook selected";
-    pathButton.title = path ? "Open " + path : "No workbook selected";
-    pathButton.disabled = !path;
-  }
-  if (openButton) openButton.disabled = !path;
-}
-
-function getActivePanelScheduleManagerPanel() {
-  return (
-    panelScheduleManagerState.panels.find(
-      (panel) => panel.worksheetName === panelScheduleManagerState.activeWorksheetName
-    ) || panelScheduleManagerState.panels[0] || null
-  );
-}
-
-function getPanelScheduleManagerDisplayName(panel) {
-  const panelName = String(panel?.panelName || panel?.worksheetName || "Panel").trim();
-  const section = String(panel?.sectionLabel || "").trim();
-  return section && !panelName.toUpperCase().includes(section.toUpperCase())
-    ? panelName + " - " + section
-    : panelName;
-}
-
-function renderPanelScheduleManagerPanelList() {
-  const list = document.getElementById("psmPanelList");
-  const count = document.getElementById("psmPanelCount");
-  if (count) count.textContent = String(panelScheduleManagerState.panels.length);
-  if (!list) return;
-  list.replaceChildren();
-  panelScheduleManagerState.panels.forEach((panel) => {
-    const button = el("button", {
-      type: "button",
-      className:
-        panel.worksheetName === panelScheduleManagerState.activeWorksheetName
-          ? "is-active"
-          : "",
-    });
-    button.append(
-      el("span", { textContent: getPanelScheduleManagerDisplayName(panel) }),
-      el("span", { textContent: String(panel.worksheetName || "") })
-    );
-    button.addEventListener("click", () => {
-      panelScheduleManagerState.activeWorksheetName = panel.worksheetName;
-      renderPanelScheduleManager();
-    });
-    list.appendChild(button);
-  });
-}
-
-function setPanelScheduleManagerInputValue(input, value) {
-  const normalized = value === null || value === undefined ? "" : String(value);
-  if (input.value !== normalized) input.value = normalized;
-}
-
-function createPanelScheduleCircuitInput(circuitIndex, field, value, className = "") {
-  return el("input", {
-    type: "text",
-    value: value === null || value === undefined ? "" : String(value),
-    className,
-    "data-psm-circuit-index": String(circuitIndex),
-    "data-psm-circuit-field": field,
-    autocomplete: "off",
-  });
-}
-
-function getPanelScheduleManagerCircuitPairs(circuits = []) {
-  const pairsByRow = new Map();
-  (Array.isArray(circuits) ? circuits : []).forEach((circuit, circuitIndex) => {
-    const circuitNumber = Number(circuit?.circuitNumber);
-    const sourceRow = Number(circuit?.sourceRow);
-    const order = Number.isFinite(sourceRow) && sourceRow > 0
-      ? sourceRow
-      : Math.ceil((Number.isFinite(circuitNumber) ? circuitNumber : circuitIndex + 1) / 2);
-    const key = Number.isFinite(sourceRow) && sourceRow > 0
-      ? "row-" + sourceRow
-      : "pair-" + order;
-    const pair = pairsByRow.get(key) || { order, left: null, right: null };
-    const declaredSide = String(circuit?.side || "").toLowerCase();
-    const side = declaredSide === "left" || declaredSide === "right"
-      ? declaredSide
-      : circuitNumber % 2 === 0
-        ? "right"
-        : "left";
-    pair[side] = { circuit, circuitIndex };
-    pairsByRow.set(key, pair);
-  });
-  return Array.from(pairsByRow.values()).sort((left, right) => left.order - right.order);
-}
-
-function appendPanelScheduleManagerCircuitCell(row, entry, field, className, side) {
-  const cell = document.createElement("td");
-  cell.classList.add("psm-circuit-input-cell", "psm-" + side + "-side");
-  if (entry) {
-    cell.appendChild(
-      createPanelScheduleCircuitInput(
-        entry.circuitIndex,
-        field,
-        entry.circuit[field],
-        className
-      )
-    );
-  }
-  row.appendChild(cell);
-}
-
-function appendPanelScheduleManagerCircuitNumber(row, entry, side) {
-  row.appendChild(
-    el("td", {
-      className: "psm-circuit-number psm-" + side + "-side",
-      textContent: entry ? String(entry.circuit.circuitNumber ?? "") : "",
-    })
-  );
-}
-
-function updatePanelScheduleManagerCircuitCount(panel = null) {
-  const count = document.getElementById("psmCircuitCountText");
-  if (!count) return;
-  const circuits = Array.isArray(panel?.circuits) ? panel.circuits : [];
-  const highestCircuit = circuits.reduce(
-    (highest, circuit) => Math.max(highest, Number(circuit?.circuitNumber) || 0),
-    0
-  );
-  count.textContent = highestCircuit
-    ? highestCircuit + " circuits loaded"
-    : "No circuits loaded";
-}
-
-function scrollPanelScheduleManagerCircuits(destination = "page") {
-  const viewport = document.getElementById("psmCircuitTableWrap");
-  if (!viewport) return;
-  const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-  const pageSize = Math.max(160, Math.floor(viewport.clientHeight * 0.8));
-  if (destination === "bottom") {
-    viewport.scrollTop = maxScrollTop;
-  } else if (destination === "top") {
-    viewport.scrollTop = 0;
-  } else {
-    viewport.scrollTop = Math.min(maxScrollTop, viewport.scrollTop + pageSize);
-  }
-  viewport.focus({ preventScroll: true });
-}
-
-function handlePanelScheduleManagerCircuitWheel(event) {
-  const viewport = event.currentTarget;
-  if (!(viewport instanceof HTMLElement) || event.ctrlKey || event.shiftKey) return;
-  if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
-  const multiplier = event.deltaMode === 1
-    ? 36
-    : event.deltaMode === 2
-      ? viewport.clientHeight
-      : 1;
-  const delta = event.deltaY * multiplier;
-  const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-  const nextScrollTop = Math.min(
-    maxScrollTop,
-    Math.max(0, viewport.scrollTop + delta)
-  );
-  if (nextScrollTop === viewport.scrollTop) return;
-  event.preventDefault();
-  event.stopPropagation();
-  viewport.scrollTop = nextScrollTop;
-}
-
-function renderPanelScheduleManagerEditor() {
-  const panel = getActivePanelScheduleManagerPanel();
-  const title = document.getElementById("psmActivePanelTitle");
-  const worksheet = document.getElementById("psmWorksheetName");
-  const validation = document.getElementById("psmPanelValidation");
-  const rows = document.getElementById("psmCircuitRows");
-  if (!panel) {
-    if (rows) rows.replaceChildren();
-    updatePanelScheduleManagerCircuitCount();
-    return;
-  }
-  if (title) title.textContent = getPanelScheduleManagerDisplayName(panel);
-  if (worksheet) worksheet.textContent = "Excel worksheet: " + (panel.worksheetName || "");
-  if (validation) validation.textContent = panel.validationStatus || "VALID";
-  updatePanelScheduleManagerCircuitCount(panel);
-
-  const editableFields = new Set(panel.editablePanelFields || []);
-  document.querySelectorAll("[data-psm-panel-field]").forEach((input) => {
-    const field = input.dataset.psmPanelField;
-    setPanelScheduleManagerInputValue(input, panel[field]);
-    input.disabled = editableFields.size > 0 && !editableFields.has(field);
-  });
-  const mainBreakerInput = document.querySelector(
-    '[data-psm-panel-field="mainBreakerAmps"]'
-  );
-  if (mainBreakerInput) {
-    mainBreakerInput.disabled =
-      (editableFields.size > 0 && !editableFields.has("mainBreakerAmps")) ||
-      panel.mainType === "MLO";
-  }
-
-  if (!rows) return;
-  rows.replaceChildren();
-  getPanelScheduleManagerCircuitPairs(panel.circuits).forEach((pair) => {
-    const row = document.createElement("tr");
-    appendPanelScheduleManagerCircuitNumber(row, pair.left, "odd");
-    const oddFields = [
-      ["notes", "psm-cell-notes"],
-      ["loadTypeCode", "psm-cell-load"],
-      ["polesInput", "psm-cell-poles"],
-      ["breakerAmpsInput", "psm-cell-trip"],
-      ["loadDescription", "psm-cell-description"],
-      ["connectedKvaInput", "psm-cell-kva"],
-    ];
-    oddFields.forEach(([field, className]) => {
-      appendPanelScheduleManagerCircuitCell(row, pair.left, field, className, "odd");
-    });
-
-    row.appendChild(
-      el("td", {
-        className: "psm-circuit-phase",
-        textContent: String(
-          pair.left?.circuit?.phasePole || pair.right?.circuit?.phasePole || ""
-        ),
-      })
-    );
-
-    const evenFields = [
-      ["connectedKvaInput", "psm-cell-kva"],
-      ["loadDescription", "psm-cell-description"],
-      ["breakerAmpsInput", "psm-cell-trip"],
-      ["polesInput", "psm-cell-poles"],
-      ["loadTypeCode", "psm-cell-load"],
-      ["notes", "psm-cell-notes"],
-    ];
-    evenFields.forEach(([field, className]) => {
-      appendPanelScheduleManagerCircuitCell(row, pair.right, field, className, "even");
-    });
-    appendPanelScheduleManagerCircuitNumber(row, pair.right, "even");
-    rows.appendChild(row);
-  });
-}
-
-function renderPanelScheduleManagerConflict() {
-  const banner = document.getElementById("psmConflictBanner");
-  const message = document.getElementById("psmConflictMessage");
-  const changes = document.getElementById("psmConflictChanges");
-  const hasConflict = Boolean(panelScheduleManagerState.conflictPath);
-  if (banner) banner.hidden = !hasConflict;
-  if (!hasConflict) return;
-  if (message) {
-    message.textContent =
-      "The linked workbook was left untouched. Review the highlighted copy, then reload Excel changes before saving again.";
-  }
-  if (changes) {
-    const items = panelScheduleManagerState.conflictChanges
-      .slice(0, 4)
-      .map(
-        (change) =>
-          change.worksheetName + " " + change.address + ": " + change.field
-      );
-    const remaining = Math.max(
-      panelScheduleManagerState.conflictChanges.length - items.length,
-      0
-    );
-    changes.textContent =
-      items.join(" • ") + (remaining ? " • +" + remaining + " more" : "");
-  }
-}
-
-function formatPanelScheduleManagerSyncTime(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function updatePanelScheduleManagerControls() {
-  const hasProject = Boolean(panelScheduleManagerState.projectId);
-  const chooseButton = document.getElementById("psmChooseWorkbookBtn");
-  if (chooseButton) chooseButton.disabled = !hasProject || panelScheduleManagerState.loading;
-  const emptyButton = document.getElementById("psmEmptyChooseBtn");
-  if (emptyButton) {
-    emptyButton.disabled = panelScheduleManagerState.loading;
-    emptyButton.textContent = hasProject ? "Choose Excel file" : "Choose project";
-  }
-  const emptyTitle = document.querySelector("#psmEmpty h3");
-  const emptyDescription = document.querySelector("#psmEmpty p");
-  if (emptyTitle) emptyTitle.textContent = hasProject
-    ? "Link this project's panel schedule workbook"
-    : "Choose a project to get started";
-  if (emptyDescription) emptyDescription.textContent = hasProject
-    ? "Select the existing .xls or .xlsx file used by the AutoCAD OLE objects."
-    : "Search by project number, client or address, then link its Excel workbook.";
-  const reloadButton = document.getElementById("psmReloadBtn");
-  const saveButton = document.getElementById("psmSaveBtn");
-  const footer = document.getElementById("psmFooterMessage");
-  const connected = Boolean(panelScheduleManagerState.sessionId);
-  const conflicted = Boolean(panelScheduleManagerState.conflictPath);
-  if (reloadButton) reloadButton.disabled = !connected || panelScheduleManagerState.saving;
-  if (saveButton) {
-    saveButton.disabled =
-      !connected ||
-      !panelScheduleManagerState.dirty ||
-      panelScheduleManagerState.saving ||
-      conflicted;
-    saveButton.textContent = panelScheduleManagerState.saving
-      ? "Saving to Excel..."
-      : "Save changes to Excel";
-  }
-  if (conflicted) {
-    setPanelScheduleManagerSyncStatus("Conflict copy created", "conflict");
-    if (footer) {
-      footer.textContent = "Reload from Excel before continuing this edit session.";
-    }
-  } else if (panelScheduleManagerState.dirty) {
-    setPanelScheduleManagerSyncStatus("Unsaved app changes", "dirty");
-    if (footer) footer.textContent = "Changes are local until you save them to Excel.";
-  } else if (connected) {
-    setPanelScheduleManagerSyncStatus("Excel synchronized", "synced");
-    if (footer) {
-      const syncTime = formatPanelScheduleManagerSyncTime(
-        panelScheduleManagerState.lastSyncedAt
-      );
-      footer.textContent =
-        "Watching Excel for changes" + (syncTime ? " • Last synced " + syncTime : "") + ".";
-    }
-  } else {
-    setPanelScheduleManagerSyncStatus("Not connected");
-    if (footer) footer.textContent = panelScheduleManagerState.projectId
-      ? "Choose a project workbook to begin."
-      : "Choose a project above, then link its panel schedule workbook.";
-  }
-}
-
-function renderPanelScheduleManager() {
-  renderPanelScheduleManagerProjects();
-  renderPanelScheduleManagerConnection();
-  renderPanelScheduleManagerVisibility();
-  renderPanelScheduleManagerPanelList();
-  renderPanelScheduleManagerEditor();
-  renderPanelScheduleManagerConflict();
-  updatePanelScheduleManagerControls();
-}
-
-function applyPanelScheduleManagerPayload(payload, { preserveSelection = true } = {}) {
-  const previousWorksheet = preserveSelection
-    ? panelScheduleManagerState.activeWorksheetName
-    : "";
-  panelScheduleManagerState.sessionId = String(payload?.sessionId || "").trim();
-  panelScheduleManagerState.workbookPath = String(payload?.workbookPath || "").trim();
-  panelScheduleManagerState.panels = deepCloneJson(payload?.panels, []);
-  panelScheduleManagerState.revision = String(payload?.revision || "").trim();
-  panelScheduleManagerState.lastSyncedAt = String(payload?.lastSyncedAt || "").trim();
-  panelScheduleManagerState.activeWorksheetName =
-    panelScheduleManagerState.panels.some(
-      (panel) => panel.worksheetName === previousWorksheet
-    )
-      ? previousWorksheet
-      : String(panelScheduleManagerState.panels[0]?.worksheetName || "");
-  panelScheduleManagerState.dirty = false;
-  panelScheduleManagerState.conflictPath = "";
-  panelScheduleManagerState.conflictChanges = [];
-  renderPanelScheduleManager();
-  schedulePanelScheduleManagerPoll();
-}
-
-async function closePanelScheduleManagerSession() {
-  clearPanelScheduleManagerPoll();
-  const sessionId = panelScheduleManagerState.sessionId;
-  panelScheduleManagerState.sessionId = "";
-  if (sessionId && window.pywebview?.api?.close_panel_schedule_manager) {
-    try {
-      await window.pywebview.api.close_panel_schedule_manager(sessionId);
-    } catch (_) {
-      // Session cleanup is best effort when the window is closing.
-    }
-  }
-}
-
-async function connectPanelScheduleManager(workbookPath = "") {
-  if (!panelScheduleManagerState.projectId) {
-    toast("Choose a project first.");
-    return;
-  }
-  if (!window.pywebview?.api?.start_panel_schedule_manager) {
-    toast("Panel Schedule Manager is unavailable in this environment.");
-    return;
-  }
-  await closePanelScheduleManagerSession();
-  panelScheduleManagerState.panels = [];
-  panelScheduleManagerState.workbookPath = String(workbookPath || "").trim();
-  panelScheduleManagerState.dirty = false;
-  panelScheduleManagerState.conflictPath = "";
-  setPanelScheduleManagerLoading(true);
-  try {
-    const result = await window.pywebview.api.start_panel_schedule_manager(
-      panelScheduleManagerState.projectId,
-      panelScheduleManagerState.workbookPath || null
-    );
-    if (result?.status === "unbound") {
-      panelScheduleManagerState.workbookPath = "";
-      panelScheduleManagerState.panels = [];
-      renderPanelScheduleManager();
-      return;
-    }
-    if (result?.status !== "success") {
-      throw new Error(result?.message || "Could not read the panel schedule workbook.");
-    }
-    applyPanelScheduleManagerPayload(result, { preserveSelection: false });
-  } catch (error) {
-    panelScheduleManagerState.panels = [];
-    panelScheduleManagerState.workbookPath = "";
-    toast(error?.message || "Could not open the panel schedule workbook.");
-    renderPanelScheduleManager();
-  } finally {
-    setPanelScheduleManagerLoading(false);
-  }
-}
-
-async function choosePanelScheduleManagerWorkbook() {
-  if (!panelScheduleManagerState.projectId) {
-    const picker = document.getElementById("psmProjectPicker");
-    if (picker) picker.open = true;
-    return;
-  }
-  if (!window.pywebview?.api?.select_files) {
-    toast("The Excel file picker is unavailable.");
-    return;
-  }
-  const selectedProject = getSelectedPanelScheduleManagerProject();
-  try {
-    const selection = await window.pywebview.api.select_files({
-      allow_multiple: false,
-      file_types: ["Excel Panel Schedules (*.xls;*.xlsx)"],
-      default_directory:
-        selectedProject?.path || panelScheduleManagerState.projectPath || undefined,
-    });
-    if (selection?.status === "success" && selection.paths?.length) {
-      await connectPanelScheduleManager(selection.paths[0]);
-    }
-  } catch (error) {
-    toast(error?.message || "Could not select the Excel workbook.");
-  }
-}
-
-async function openPanelScheduleManagerPath(path) {
-  const target = String(path || "").trim();
-  if (!target || !window.pywebview?.api?.open_path) return;
-  const result = await window.pywebview.api.open_path(target);
-  if (result?.status && result.status !== "success") {
-    toast(result.message || "Could not open the Excel workbook.");
-  }
-}
-
-function showPanelScheduleManagerConflict(result) {
-  panelScheduleManagerState.conflictPath = String(result?.conflictPath || "").trim();
-  panelScheduleManagerState.conflictChanges = deepCloneJson(result?.changes, []);
-  renderPanelScheduleManagerConflict();
-  updatePanelScheduleManagerControls();
-  toast("Excel changed while you were editing. A highlighted conflict copy was created.");
-}
-
-async function pollPanelScheduleManager() {
-  clearPanelScheduleManagerPoll();
-  const dlg = document.getElementById("panelScheduleManagerDlg");
-  if (
-    !dlg?.open ||
-    !panelScheduleManagerState.sessionId ||
-    panelScheduleManagerState.saving
-  ) {
-    schedulePanelScheduleManagerPoll();
-    return;
-  }
-  try {
-    const result = await window.pywebview.api.poll_panel_schedule_manager(
-      panelScheduleManagerState.sessionId,
-      panelScheduleManagerState.dirty
-    );
-    if (result?.status === "updated") {
-      applyPanelScheduleManagerPayload(result);
-      toast("Panel schedules refreshed from Excel.");
-      return;
-    }
-    if (result?.status === "conflict") {
-      showPanelScheduleManagerConflict(result);
-    } else if (result?.status === "error") {
-      setPanelScheduleManagerSyncStatus("Excel sync unavailable", "conflict");
-    }
-  } catch (_) {
-    setPanelScheduleManagerSyncStatus("Excel sync unavailable", "conflict");
-  }
-  schedulePanelScheduleManagerPoll();
-}
-
-async function reloadPanelScheduleManagerFromExcel({ skipConfirm = false } = {}) {
-  if (!panelScheduleManagerState.sessionId || panelScheduleManagerState.saving) return;
-  if (
-    !skipConfirm &&
-    panelScheduleManagerState.dirty &&
-    !(await confirmAction("Your unsaved edits in the app are lost, and the latest Excel values load.", {
-      title: "Reload from Excel?",
-      confirmLabel: "Discard and reload",
-      danger: true,
-    }))
-  ) {
-    return;
-  }
-  setPanelScheduleManagerLoading(true, "Reloading Excel changes");
-  try {
-    const result = await window.pywebview.api.reload_panel_schedule_manager(
-      panelScheduleManagerState.sessionId
-    );
-    if (result?.status !== "updated") {
-      throw new Error(result?.message || "Could not reload the panel schedule workbook.");
-    }
-    applyPanelScheduleManagerPayload(result);
-    toast("Latest Excel changes loaded.");
-  } catch (error) {
-    toast(error?.message || "Could not reload the Excel workbook.");
-  } finally {
-    setPanelScheduleManagerLoading(false);
-  }
-}
-
-async function savePanelScheduleManager() {
-  if (
-    !panelScheduleManagerState.sessionId ||
-    !panelScheduleManagerState.dirty ||
-    panelScheduleManagerState.saving ||
-    panelScheduleManagerState.conflictPath
-  ) {
-    return;
-  }
-  panelScheduleManagerState.saving = true;
-  updatePanelScheduleManagerControls();
-  try {
-    const result = await window.pywebview.api.save_panel_schedule_manager(
-      panelScheduleManagerState.sessionId,
-      panelScheduleManagerState.panels
-    );
-    if (result?.status === "conflict") {
-      showPanelScheduleManagerConflict(result);
-      return;
-    }
-    if (result?.status !== "saved") {
-      throw new Error(result?.message || "Could not save changes to Excel.");
-    }
-    applyPanelScheduleManagerPayload(result);
-    const count = Number(result.changedCellCount || 0);
-    toast(
-      "Saved " + count + " changed Excel cell" + (count === 1 ? "" : "s") + "."
-    );
-  } catch (error) {
-    toast(error?.message || "Could not save changes to Excel.");
-  } finally {
-    panelScheduleManagerState.saving = false;
-    updatePanelScheduleManagerControls();
-    schedulePanelScheduleManagerPoll();
-  }
-}
-
-function markPanelScheduleManagerDirty() {
-  panelScheduleManagerState.dirty = true;
-  updatePanelScheduleManagerControls();
-}
-
-function handlePanelScheduleManagerInput(event) {
-  const target = event.target;
-  const panel = getActivePanelScheduleManagerPanel();
-  if (
-    !panel ||
-    !(
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLSelectElement
-    )
-  ) {
-    return;
-  }
-  const panelField = target.dataset.psmPanelField;
-  if (panelField) {
-    panel[panelField] = target.value;
-    if (panelField === "panelName" || panelField === "sectionLabel") {
-      panel.displayName = getPanelScheduleManagerDisplayName(panel);
-      renderPanelScheduleManagerPanelList();
-      const title = document.getElementById("psmActivePanelTitle");
-      if (title) title.textContent = panel.displayName;
-    }
-    if (panelField === "mainType") {
-      const mainBreakerInput = document.querySelector(
-        '[data-psm-panel-field="mainBreakerAmps"]'
-      );
-      if (mainBreakerInput) mainBreakerInput.disabled = target.value === "MLO";
-    }
-    markPanelScheduleManagerDirty();
-    return;
-  }
-  const circuitIndex = Number(target.dataset.psmCircuitIndex);
-  const circuitField = target.dataset.psmCircuitField;
-  if (
-    Number.isInteger(circuitIndex) &&
-    circuitField &&
-    panel.circuits?.[circuitIndex]
-  ) {
-    panel.circuits[circuitIndex][circuitField] = target.value;
-    markPanelScheduleManagerDirty();
-  }
-}
-
-async function openPanelScheduleManager() {
-  const launchContext = resolveCadLaunchContextForTool();
-  panelScheduleManagerState.launchContext = deepCloneJson(launchContext, null);
-  const contextProjectId = getLaunchContextProjectId(launchContext);
-  const projects = getPanelScheduleManagerProjectOptions();
-  const contextProject = projects.find((entry) => entry.id === contextProjectId);
-  const selected = contextProject || projects.find((entry) => entry.id === panelScheduleManagerState.projectId) || null;
-  const search = document.getElementById("psmProjectSearch");
-  if (search) search.value = "";
-  const picker = document.getElementById("psmProjectPicker");
-  if (picker) picker.open = false;
-  panelScheduleManagerState.projectId = selected?.id || contextProjectId || "";
-  panelScheduleManagerState.projectPath =
-    selected?.path || getLaunchContextProjectRoot(launchContext) || "";
-  panelScheduleManagerState.workbookPath = "";
-  panelScheduleManagerState.panels = [];
-  panelScheduleManagerState.activeWorksheetName = "";
-  panelScheduleManagerState.dirty = false;
-  panelScheduleManagerState.conflictPath = "";
-  panelScheduleManagerState.conflictChanges = [];
-  const dlg = document.getElementById("panelScheduleManagerDlg");
-  if (!dlg) return;
-  if (!dlg.open) dlg.showModal();
-  renderPanelScheduleManager();
-  if (panelScheduleManagerState.projectId) {
-    await connectPanelScheduleManager();
-  }
-}
-
-async function closePanelScheduleManager() {
-  if (
-    panelScheduleManagerState.dirty &&
-    !(await confirmAction("Your unsaved edits in the app are lost.", {
-      title: "Close Panel Schedules?",
-      confirmLabel: "Discard and close",
-      danger: true,
-    }))
-  ) {
-    return;
-  }
-  await closePanelScheduleManagerSession();
-  const dlg = document.getElementById("panelScheduleManagerDlg");
-  if (dlg?.open) dlg.close();
-}
-
-// --- Circuit Breaker AI (Panel Schedule) ---
-
-const circuitBreakerState = {
-  panels: [],
-  activePanelId: "",
-  nextPanelNumber: 1,
-  outputMode: "new",
-  newOutputExtension: "xlsx",
-  newOutputPath: "",
-  existingOutputPath: "",
-  launchContext: null,
-  running: false,
-  activeJobId: "",
-  activeActivityId: "",
-  panelSchedulePollTimer: 0,
-  lastHandledTerminalJobId: "",
-  lastPanelScheduleStatus: null,
-  pasteTargetKind: "",
-  revealOnCompleteJobId: "",
-};
-
-function generateCircuitBreakerPanelId() {
-  return `panel_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function createCircuitBreakerPanel() {
-  const number = circuitBreakerState.nextPanelNumber++;
-  return {
-    id: generateCircuitBreakerPanelId(),
-    label: `Panel ${number}`,
-    panelName: "",
-    inputMode: "field_photos",
-    breakerPaths: [],
-    directoryPaths: [],
-    panelLabelPaths: [],
-    mainBreakerPaths: [],
-    breakerFiles: [],
-    directoryFiles: [],
-    panelLabelFiles: [],
-    mainBreakerFiles: [],
-    breakerPathCoverage: [],
-    breakerFileCoverage: [],
-  };
-}
-
-const CIRCUIT_BREAKER_PHOTO_FIELDS = Object.freeze({
-  breaker: {
-    paths: "breakerPaths",
-    files: "breakerFiles",
-    pathCoverage: "breakerPathCoverage",
-    fileCoverage: "breakerFileCoverage",
-  },
-  directory: { paths: "directoryPaths", files: "directoryFiles" },
-  panelLabel: { paths: "panelLabelPaths", files: "panelLabelFiles" },
-  mainBreaker: { paths: "mainBreakerPaths", files: "mainBreakerFiles" },
-});
-
-function normalizeCircuitBreakerPaths(paths) {
-  if (!Array.isArray(paths)) {
-    paths = paths ? [paths] : [];
-  }
-  return paths
-    .map((path) => String(path || "").trim())
-    .filter(Boolean);
-}
-
-function normalizeCircuitBreakerFiles(files) {
-  if (!files) return [];
-  if (Array.isArray(files)) return files.filter(Boolean);
-  if (typeof files.length === "number") {
-    return Array.from(files).filter(Boolean);
-  }
-  return [files].filter(Boolean);
-}
-
-function normalizeCircuitBreakerPhotoKind(kind) {
-  return Object.prototype.hasOwnProperty.call(CIRCUIT_BREAKER_PHOTO_FIELDS, kind)
-    ? kind
-    : "";
-}
-
-function setCircuitBreakerPasteTarget(kind) {
-  const normalized = normalizeCircuitBreakerPhotoKind(kind);
-  if (!normalized) return;
-  circuitBreakerState.pasteTargetKind = normalized;
-}
-
-function getCircuitBreakerDropTargetKind(target) {
-  const zone = target?.closest?.(
-    "#cbBreakerDrop, #cbDirectoryDrop, #cbPanelLabelDrop, #cbMainBreakerDrop"
-  );
-  if (!zone) return "";
-  const kindById = {
-    cbBreakerDrop: "breaker",
-    cbDirectoryDrop: "directory",
-    cbPanelLabelDrop: "panelLabel",
-    cbMainBreakerDrop: "mainBreaker",
-  };
-  return kindById[zone.id] || "";
-}
-
-function resolveCircuitBreakerPasteTargetKind(eventTarget = null) {
-  const panel = getActiveCircuitBreakerPanel();
-  if (!panel) return "";
-  const eventKind = getCircuitBreakerDropTargetKind(eventTarget);
-  if (eventKind) return eventKind;
-  if (panel.inputMode === "existing_directory") {
-    return "directory";
-  }
-  return normalizeCircuitBreakerPhotoKind(circuitBreakerState.pasteTargetKind);
-}
-
-function getCircuitBreakerClipboardImageFiles(clipboardData) {
-  if (!clipboardData) return [];
-  const files = Array.from(clipboardData.files || []).filter((file) =>
-    String(file?.type || "").toLowerCase().startsWith("image/")
-  );
-  if (files.length) return files;
-  return Array.from(clipboardData.items || [])
-    .map((item) => item.getAsFile?.())
-    .filter((file) =>
-      String(file?.type || "").toLowerCase().startsWith("image/")
-    );
-}
-
-function hasCircuitBreakerPhotoSelection(paths = [], files = []) {
-  return (
-    normalizeCircuitBreakerPaths(paths).length > 0 ||
-    normalizeCircuitBreakerFiles(files).length > 0
-  );
-}
-
-function getCircuitBreakerPhotoNames(paths = [], files = []) {
-  const names = normalizeCircuitBreakerPaths(paths).map((path) => {
-    const parts = String(path).split(/[\\/]/);
-    return parts[parts.length - 1] || path;
-  });
-  normalizeCircuitBreakerFiles(files).forEach((file) => {
-    names.push(file.name || "upload");
-  });
-  return names;
-}
-
-function getCircuitBreakerPhotoSummary(paths = [], files = []) {
-  const names = getCircuitBreakerPhotoNames(paths, files);
-  if (!names.length) {
-    return {
-      label: "No photos selected",
-      title: "",
-    };
-  }
-  if (names.length === 1) {
-    return {
-      label: names[0],
-      title: names[0],
-    };
-  }
-  return {
-    label: `${names.length} photos selected`,
-    title: names.join("\n"),
-  };
-}
-
-function ensureCircuitBreakerPanels() {
-  if (Array.isArray(circuitBreakerState.panels) && circuitBreakerState.panels.length) {
-    return;
-  }
-  const initialPanel = createCircuitBreakerPanel();
-  circuitBreakerState.panels = [initialPanel];
-  circuitBreakerState.activePanelId = initialPanel.id;
-}
-
-function getActiveCircuitBreakerPanel() {
-  ensureCircuitBreakerPanels();
-  const active =
-    circuitBreakerState.panels.find(
-      (panel) => panel.id === circuitBreakerState.activePanelId
-    ) || circuitBreakerState.panels[0];
-  if (active && active.id !== circuitBreakerState.activePanelId) {
-    circuitBreakerState.activePanelId = active.id;
-  }
-  return active || null;
-}
-
-function getCircuitBreakerPanelDisplayName(panel) {
-  if (!panel) return "Panel";
-  const customName = String(panel.panelName || "").trim();
-  return customName || panel.label || "Panel";
-}
-
-function isCircuitBreakerPanelReady(panel) {
-  if (!panel) return false;
-  if (panel.inputMode === "existing_directory") {
-    return Boolean(hasCircuitBreakerPhotoSelection(panel.directoryPaths, panel.directoryFiles));
-  }
-  return Boolean(
-    hasCircuitBreakerPhotoSelection(panel.breakerPaths, panel.breakerFiles) &&
-    hasCircuitBreakerPhotoSelection(panel.directoryPaths, panel.directoryFiles)
-  );
-}
-
-function getCircuitBreakerReadyCounts() {
-  ensureCircuitBreakerPanels();
-  const total = circuitBreakerState.panels.length;
-  const ready = circuitBreakerState.panels.filter((panel) =>
-    isCircuitBreakerPanelReady(panel)
-  ).length;
-  return { ready, total };
-}
-
-function setActiveCircuitBreakerPanel(panelId) {
-  if (circuitBreakerState.running) return;
-  const panel = circuitBreakerState.panels.find((item) => item.id === panelId);
-  if (!panel) return;
-  circuitBreakerState.activePanelId = panel.id;
-  updateCircuitBreakerUi();
-}
-
-function addCircuitBreakerPanel() {
-  if (circuitBreakerState.running) return;
-  ensureCircuitBreakerPanels();
-  const panel = createCircuitBreakerPanel();
-  circuitBreakerState.panels.push(panel);
-  circuitBreakerState.activePanelId = panel.id;
-  updateCircuitBreakerUi();
-}
-
-function removeCircuitBreakerPanel(panelId) {
-  if (circuitBreakerState.running) return;
-  ensureCircuitBreakerPanels();
-  if (circuitBreakerState.panels.length <= 1) return;
-  const index = circuitBreakerState.panels.findIndex(
-    (panel) => panel.id === panelId
-  );
-  if (index < 0) return;
-  circuitBreakerState.panels.splice(index, 1);
-  if (circuitBreakerState.activePanelId === panelId) {
-    const nextPanel =
-      circuitBreakerState.panels[Math.max(0, index - 1)] ||
-      circuitBreakerState.panels[0] ||
-      null;
-    circuitBreakerState.activePanelId = nextPanel ? nextPanel.id : "";
-  }
-  updateCircuitBreakerUi();
-}
-
-function getCircuitBreakerOutputPath() {
-  return circuitBreakerState.outputMode === "existing"
-    ? circuitBreakerState.existingOutputPath
-    : circuitBreakerState.newOutputPath;
-}
-
-function getCircuitBreakerLaunchDefaultDirectory() {
-  return getLaunchContextProjectRoot(circuitBreakerState.launchContext);
-}
-
-function normalizeCircuitBreakerOutputExtension(value) {
-  const normalized = String(value || "")
-    .trim()
-    .toLowerCase()
-    .replace(/^\./, "");
-  if (normalized === "xls" || normalized === "xlsx") {
-    return normalized;
-  }
-  return "xlsx";
-}
-
-function getCircuitBreakerOutputExtensionFromPath(path) {
-  const ext = String(path || "")
-    .trim()
-    .split(".")
-    .pop()
-    ?.toLowerCase();
-  if (ext === "xls" || ext === "xlsx") {
-    return ext;
-  }
-  return "";
-}
-
-function setCircuitBreakerStatus(message, isError = false) {
-  const statusEl = document.getElementById("cbRunStatus");
-  if (!statusEl) return;
-  statusEl.textContent = message || "";
-  statusEl.classList.toggle("text-danger", Boolean(isError));
-}
-
-function getPanelScheduleToolCard() {
-  return document.getElementById("toolCircuitBreaker");
-}
-
-
-
-function clearPanelScheduleStatusPoll() {
-  if (circuitBreakerState.panelSchedulePollTimer) {
-    clearTimeout(circuitBreakerState.panelSchedulePollTimer);
-    circuitBreakerState.panelSchedulePollTimer = 0;
-  }
-}
-
-function schedulePanelScheduleStatusPoll(jobId, delay = 1000) {
-  clearPanelScheduleStatusPoll();
-  if (!jobId || circuitBreakerState.activeJobId !== jobId) return;
-  circuitBreakerState.panelSchedulePollTimer = window.setTimeout(() => {
-    void pollPanelScheduleBackgroundStatus(jobId);
-  }, Math.max(0, Number(delay) || 0));
-}
-
-function renderCircuitBreakerPanelTabs() {
-  const tabsContainer = document.getElementById("cbPanelTabs");
-  if (!tabsContainer) return;
-  ensureCircuitBreakerPanels();
-  tabsContainer.innerHTML = "";
-  const canRemove = circuitBreakerState.panels.length > 1 && !circuitBreakerState.running;
-  circuitBreakerState.panels.forEach((panel) => {
-    const isActive = panel.id === circuitBreakerState.activePanelId;
-    const tab = el("div", {
-      className: `cb-panel-tab ${isActive ? "is-active" : ""}`,
-      role: "presentation",
-    });
-
-    const tabBtn = el("button", {
-      className: "cb-panel-tab-btn",
-      type: "button",
-      title: getCircuitBreakerPanelDisplayName(panel),
-      onclick: () => setActiveCircuitBreakerPanel(panel.id),
-    });
-    tabBtn.setAttribute("role", "tab");
-    tabBtn.setAttribute("aria-selected", isActive ? "true" : "false");
-    tabBtn.setAttribute("tabindex", isActive ? "0" : "-1");
-    tabBtn.appendChild(
-      el("span", {
-        className: "cb-panel-tab-label",
-        textContent: getCircuitBreakerPanelDisplayName(panel),
-      })
-    );
-    tabBtn.appendChild(
-      el("span", {
-        className: "cb-panel-tab-state",
-        textContent: isCircuitBreakerPanelReady(panel) ? "Ready" : "Pending",
-      })
-    );
-
-    const removeBtn = el("button", {
-      className: "cb-panel-tab-remove",
-      type: "button",
-      title: `Remove ${panel.label || "panel"}`,
-      disabled: !canRemove,
-      onclick: (event) => {
-        event.stopPropagation();
-        removeCircuitBreakerPanel(panel.id);
-      },
-    });
-    removeBtn.innerHTML = `
-      <svg width="10" height="10" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M13 1L1 13M1 1L13 13" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    `;
-
-    tab.appendChild(tabBtn);
-    tab.appendChild(removeBtn);
-    tabsContainer.appendChild(tab);
-  });
-}
-
-function removeCircuitBreakerPhoto(panelId, kind, index, source = "auto") {
-  if (circuitBreakerState.running) return;
-  const panel = circuitBreakerState.panels.find((p) => p.id === panelId);
-  if (!panel) return;
-  const fields = CIRCUIT_BREAKER_PHOTO_FIELDS[normalizeCircuitBreakerPhotoKind(kind)];
-  if (!fields) return;
-  const paths = Array.isArray(panel[fields.paths]) ? panel[fields.paths] : [];
-  const files = Array.isArray(panel[fields.files]) ? panel[fields.files] : [];
-  if (source === "path" && paths && paths.length > 0) {
-    paths.splice(index, 1);
-    if (fields.pathCoverage && Array.isArray(panel[fields.pathCoverage])) {
-      panel[fields.pathCoverage].splice(index, 1);
-    }
-  } else if (source === "file" && files && files.length > 0) {
-    files.splice(index, 1);
-    if (fields.fileCoverage && Array.isArray(panel[fields.fileCoverage])) {
-      panel[fields.fileCoverage].splice(index, 1);
-    }
-  } else if (paths && paths.length > 0) {
-    paths.splice(index, 1);
-    if (fields.pathCoverage && Array.isArray(panel[fields.pathCoverage])) {
-      panel[fields.pathCoverage].splice(index, 1);
-    }
-  } else if (files && files.length > 0) {
-    files.splice(index, 1);
-    if (fields.fileCoverage && Array.isArray(panel[fields.fileCoverage])) {
-      panel[fields.fileCoverage].splice(index, 1);
-    }
-  }
-  updateCircuitBreakerUi();
-}
-
-function setCircuitBreakerPhotoCoverage(panelId, source, index, value) {
-  const panel = circuitBreakerState.panels.find((p) => p.id === panelId);
-  if (!panel) return;
-  const field = source === "path" ? "breakerPathCoverage" : "breakerFileCoverage";
-  if (!Array.isArray(panel[field])) panel[field] = [];
-  panel[field][index] = String(value || "").trimStart().slice(0, 160);
-}
-
-function formatCircuitBreakerBytes(bytes) {
-  if (bytes === 0) return "0 Bytes";
-  const k = 1024;
-  const sizes = ["Bytes", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-}
-
-function renderCircuitBreakerFileList(
-  containerId,
-  paths,
-  files,
-  kind,
-  panelId,
-  pathCoverage = [],
-  fileCoverage = []
-) {
-  const container = document.getElementById(containerId);
-  if (!container) return;
-  container.innerHTML = "";
-
-  const items = [];
-  if (paths && paths.length > 0) {
-    paths.forEach((path, index) => {
-      const parts = path.split(/[\\/]/);
-      const name = parts[parts.length - 1];
-      items.push({
-        name,
-        index,
-        source: "path",
-        isPath: true,
-        coverage: pathCoverage[index] || "",
-      });
-    });
-  }
-  if (files && files.length > 0) {
-    files.forEach((file, index) => {
-      items.push({
-        name: file.name || "Pasted image",
-        size: file.size,
-        index,
-        source: "file",
-        isPath: false,
-        coverage: fileCoverage[index] || "",
-      });
-    });
-  }
-
-  if (items.length === 0) {
-    return;
-  }
-
-  items.forEach((item, displayIndex) => {
-    const fileItem = document.createElement("div");
-    fileItem.className = "cb-file-item";
-
-    const mainRow = document.createElement("div");
-    mainRow.className = "cb-file-item-main";
-
-    const info = document.createElement("div");
-    info.className = "cb-file-item-info";
-
-    const iconSpan = document.createElement("span");
-    iconSpan.className = "cb-file-item-icon";
-    iconSpan.innerHTML = `
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M19 3H5C3.9 3 3 3.9 3 5V19C3 20.1 3.9 21 5 21H19C20.1 21 21 20.1 21 19V5C21 3.9 20.1 3 19 3Z" stroke="currentColor" stroke-width="2"/>
-        <path d="M8.5 10C9.32843 10 10 9.32843 10 8.5C10 7.67157 9.32843 7 8.5 7C7.67157 7 7 7.67157 7 8.5C7 9.32843 7.67157 10 8.5 10Z" fill="currentColor"/>
-        <path d="M21 15L16 10L5 21" stroke="currentColor" stroke-width="2"/>
-      </svg>
-    `;
-
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "cb-file-item-name";
-    nameSpan.textContent =
-      kind === "breaker"
-        ? `Photo ${displayIndex + 1} · ${item.name}`
-        : item.name;
-    nameSpan.title = item.name;
-
-    info.appendChild(iconSpan);
-    info.appendChild(nameSpan);
-
-    if (item.size !== undefined) {
-      const sizeSpan = document.createElement("span");
-      sizeSpan.className = "cb-file-item-size";
-      sizeSpan.textContent = formatCircuitBreakerBytes(item.size);
-      info.appendChild(sizeSpan);
-    }
-
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "cb-file-item-remove";
-    removeBtn.type = "button";
-    removeBtn.title = "Remove photo";
-    removeBtn.innerHTML = `
-      <svg width="12" height="12" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M13 1L1 13M1 1L13 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    `;
-    removeBtn.disabled = circuitBreakerState.running;
-    removeBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      removeCircuitBreakerPhoto(panelId, kind, item.index, item.source);
-    });
-
-    mainRow.appendChild(info);
-    mainRow.appendChild(removeBtn);
-    fileItem.appendChild(mainRow);
-
-    if (kind === "breaker") {
-      const coverageRow = document.createElement("label");
-      coverageRow.className = "cb-file-coverage";
-      const coverageLabel = document.createElement("span");
-      coverageLabel.textContent = "Circuit coverage";
-      const coverageInput = document.createElement("input");
-      coverageInput.type = "text";
-      coverageInput.value = item.coverage;
-      coverageInput.placeholder = "e.g. 11-31 and 12-32";
-      coverageInput.maxLength = 160;
-      coverageInput.disabled = circuitBreakerState.running;
-      coverageInput.setAttribute(
-        "aria-label",
-        `Circuit coverage shown in ${item.name}`
-      );
-      coverageInput.addEventListener("input", (event) => {
-        setCircuitBreakerPhotoCoverage(
-          panelId,
-          item.source,
-          item.index,
-          event.target.value
-        );
-      });
-      coverageRow.appendChild(coverageLabel);
-      coverageRow.appendChild(coverageInput);
-      fileItem.appendChild(coverageRow);
-    }
-    container.appendChild(fileItem);
-  });
-}
-
-function updateCircuitBreakerUi() {
-  ensureCircuitBreakerPanels();
-  const activePanel = getActiveCircuitBreakerPanel();
-  const breakerFile = document.getElementById("cbBreakerFile");
-  const directoryFile = document.getElementById("cbDirectoryFile");
-  const panelLabelFile = document.getElementById("cbPanelLabelFile");
-  const mainBreakerFile = document.getElementById("cbMainBreakerFile");
-  const newRow = document.getElementById("cbNewScheduleRow");
-  const newFormatRow = document.getElementById("cbNewScheduleFormatRow");
-  const newFormatSelect = document.getElementById("cbNewScheduleFormat");
-  const existingRow = document.getElementById("cbExistingScheduleRow");
-  const newPath = document.getElementById("cbNewSchedulePath");
-  const existingPath = document.getElementById("cbExistingSchedulePath");
-  const browseNewBtn = document.getElementById("cbBrowseNewScheduleBtn");
-  const clearNewBtn = document.getElementById("cbClearNewScheduleBtn");
-  const browseExistingBtn = document.getElementById("cbBrowseExistingScheduleBtn");
-  const clearExistingBtn = document.getElementById("cbClearExistingScheduleBtn");
-  const addPanelBtn = document.getElementById("cbAddPanelTabBtn");
-  const panelNameInput = document.getElementById("cbPanelName");
-  const runBtn = document.getElementById("cbRunPanelScheduleBtn");
-  const modeNew = document.getElementById("cbOutputModeNew");
-  const modeExisting = document.getElementById("cbOutputModeExisting");
-  const breakerDrop = document.getElementById("cbBreakerDrop");
-  const directoryDrop = document.getElementById("cbDirectoryDrop");
-  const panelLabelDrop = document.getElementById("cbPanelLabelDrop");
-  const mainBreakerDrop = document.getElementById("cbMainBreakerDrop");
-  const runningOverlay = document.getElementById("cbRunningOverlay");
-
-  renderCircuitBreakerPanelTabs();
-
-  if (breakerFile) {
-    const summary = getCircuitBreakerPhotoSummary(
-      activePanel?.breakerPaths,
-      activePanel?.breakerFiles
-    );
-    breakerFile.textContent = summary.label;
-    breakerFile.title = summary.title || summary.label;
-    breakerFile.dataset.empty =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.breakerPaths,
-        activePanel.breakerFiles
-      )
-        ? "false"
-        : "true";
-  }
-  if (directoryFile) {
-    const summary = getCircuitBreakerPhotoSummary(
-      activePanel?.directoryPaths,
-      activePanel?.directoryFiles
-    );
-    directoryFile.textContent = summary.label;
-    directoryFile.title = summary.title || summary.label;
-    directoryFile.dataset.empty =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.directoryPaths,
-        activePanel.directoryFiles
-      )
-        ? "false"
-        : "true";
-  }
-  if (panelLabelFile) {
-    const summary = getCircuitBreakerPhotoSummary(
-      activePanel?.panelLabelPaths,
-      activePanel?.panelLabelFiles
-    );
-    panelLabelFile.textContent = summary.label;
-    panelLabelFile.title = summary.title || summary.label;
-    panelLabelFile.dataset.empty =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.panelLabelPaths,
-        activePanel.panelLabelFiles
-      )
-        ? "false"
-        : "true";
-  }
-  if (mainBreakerFile) {
-    const summary = getCircuitBreakerPhotoSummary(
-      activePanel?.mainBreakerPaths,
-      activePanel?.mainBreakerFiles
-    );
-    mainBreakerFile.textContent = summary.label;
-    mainBreakerFile.title = summary.title || summary.label;
-    mainBreakerFile.dataset.empty =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.mainBreakerPaths,
-        activePanel.mainBreakerFiles
-      )
-        ? "false"
-        : "true";
-  }
-  if (newPath) {
-    const label = circuitBreakerState.newOutputPath || "No file selected";
-    newPath.textContent = label;
-    newPath.title = label;
-    newPath.dataset.empty = circuitBreakerState.newOutputPath ? "false" : "true";
-  }
-  if (existingPath) {
-    const label = circuitBreakerState.existingOutputPath || "No file selected";
-    existingPath.textContent = label;
-    existingPath.title = label;
-    existingPath.dataset.empty = circuitBreakerState.existingOutputPath
-      ? "false"
-      : "true";
-  }
-
-  if (modeNew) {
-    const isActive = circuitBreakerState.outputMode === "new";
-    modeNew.classList.toggle("is-active", isActive);
-    modeNew.setAttribute("aria-pressed", isActive ? "true" : "false");
-  }
-  if (modeExisting) {
-    const isActive = circuitBreakerState.outputMode === "existing";
-    modeExisting.classList.toggle("is-active", isActive);
-    modeExisting.setAttribute("aria-pressed", isActive ? "true" : "false");
-  }
-
-  if (newRow) newRow.hidden = circuitBreakerState.outputMode !== "new";
-  if (newFormatRow) newFormatRow.hidden = circuitBreakerState.outputMode !== "new";
-  if (existingRow) existingRow.hidden = circuitBreakerState.outputMode !== "existing";
-
-  if (newFormatSelect) {
-    const normalizedExtension = normalizeCircuitBreakerOutputExtension(
-      circuitBreakerState.newOutputExtension
-    );
-    if (newFormatSelect.value !== normalizedExtension) {
-      newFormatSelect.value = normalizedExtension;
-    }
-    newFormatSelect.disabled = circuitBreakerState.running;
-  }
-
-  if (panelNameInput && panelNameInput.value !== (activePanel?.panelName || "")) {
-    panelNameInput.value = activePanel?.panelName || "";
-  }
-
-  const outputReady = Boolean(getCircuitBreakerOutputPath());
-  const counts = getCircuitBreakerReadyCounts();
-  const ready = outputReady && counts.total > 0 && counts.ready === counts.total;
-
-  if (runBtn) {
-    runBtn.disabled = circuitBreakerState.running || !ready;
-  }
-
-  if (addPanelBtn) addPanelBtn.disabled = circuitBreakerState.running;
-  if (browseNewBtn) browseNewBtn.disabled = circuitBreakerState.running;
-  if (browseExistingBtn) browseExistingBtn.disabled = circuitBreakerState.running;
-  if (clearNewBtn) {
-    clearNewBtn.disabled =
-      circuitBreakerState.running || !circuitBreakerState.newOutputPath;
-  }
-  if (clearExistingBtn) {
-    clearExistingBtn.disabled =
-      circuitBreakerState.running || !circuitBreakerState.existingOutputPath;
-  }
-
-  // Input Mode Buttons
-  const inputModeField = document.getElementById("cbInputModeField");
-  const inputModeExisting = document.getElementById("cbInputModeExisting");
-  if (inputModeField) {
-    const isActive = (activePanel?.inputMode || "field_photos") === "field_photos";
-    inputModeField.classList.toggle("is-active", isActive);
-    inputModeField.setAttribute("aria-pressed", isActive ? "true" : "false");
-    inputModeField.disabled = circuitBreakerState.running || !activePanel;
-  }
-  if (inputModeExisting) {
-    const isActive = (activePanel?.inputMode || "field_photos") === "existing_directory";
-    inputModeExisting.classList.toggle("is-active", isActive);
-    inputModeExisting.setAttribute("aria-pressed", isActive ? "true" : "false");
-    inputModeExisting.disabled = circuitBreakerState.running || !activePanel;
-  }
-
-  // Conditional Card and Label Changes
-  const breakerCard = document.getElementById("cbBreakerUploadCard");
-  const directoryTitle = document.getElementById("cbDirectoryUploadTitle");
-  const directoryDesc = document.getElementById("cbDirectoryUploadDesc");
-  const directoryDropText = document.getElementById("cbDirectoryDropText");
-  const isExistingDir = (activePanel?.inputMode === "existing_directory");
-
-  if (breakerCard) {
-    breakerCard.hidden = isExistingDir;
-  }
-  if (directoryTitle) {
-    directoryTitle.textContent = isExistingDir 
-      ? "Existing directory document" 
-      : "Circuit directory photos";
-  }
-  if (directoryDesc) {
-    directoryDesc.textContent = isExistingDir
-      ? "Clear photo of the completed directory sheet or schedule document."
-      : "Photos of the directory or schedule labels. A field directory may be split across photos, such as circuits 1-42 on one image and 43-84 on another.";
-  }
-  if (directoryDropText) {
-    directoryDropText.textContent = isExistingDir
-      ? "Drag & drop directory document or click to select"
-      : "Drag & drop photos or click to select";
-  }
-
-  if (breakerDrop) {
-    breakerDrop.dataset.hasFile =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.breakerPaths,
-        activePanel.breakerFiles
-      )
-        ? "true"
-        : "false";
-    breakerDrop.classList.toggle("is-disabled", circuitBreakerState.running);
-  }
-  if (directoryDrop) {
-    directoryDrop.dataset.hasFile =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.directoryPaths,
-        activePanel.directoryFiles
-      )
-        ? "true"
-        : "false";
-    directoryDrop.classList.toggle("is-disabled", circuitBreakerState.running);
-  }
-  if (panelLabelDrop) {
-    panelLabelDrop.dataset.hasFile =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.panelLabelPaths,
-        activePanel.panelLabelFiles
-      )
-        ? "true"
-        : "false";
-    panelLabelDrop.classList.toggle("is-disabled", circuitBreakerState.running);
-  }
-  if (mainBreakerDrop) {
-    mainBreakerDrop.dataset.hasFile =
-      activePanel &&
-      hasCircuitBreakerPhotoSelection(
-        activePanel.mainBreakerPaths,
-        activePanel.mainBreakerFiles
-      )
-        ? "true"
-        : "false";
-    mainBreakerDrop.classList.toggle("is-disabled", circuitBreakerState.running);
-  }
-
-  if (modeNew) modeNew.disabled = circuitBreakerState.running;
-  if (modeExisting) modeExisting.disabled = circuitBreakerState.running;
-  if (panelNameInput) panelNameInput.disabled = circuitBreakerState.running || !activePanel;
-
-  if (runningOverlay) {
-    runningOverlay.hidden = !circuitBreakerState.running;
-  }
-
-  if (activePanel) {
-    renderCircuitBreakerFileList(
-      "cbBreakerFileList",
-      activePanel.breakerPaths,
-      activePanel.breakerFiles,
-      "breaker",
-      activePanel.id,
-      activePanel.breakerPathCoverage,
-      activePanel.breakerFileCoverage
-    );
-    renderCircuitBreakerFileList(
-      "cbDirectoryFileList",
-      activePanel.directoryPaths,
-      activePanel.directoryFiles,
-      "directory",
-      activePanel.id
-    );
-    renderCircuitBreakerFileList(
-      "cbPanelLabelFileList",
-      activePanel.panelLabelPaths,
-      activePanel.panelLabelFiles,
-      "panelLabel",
-      activePanel.id
-    );
-    renderCircuitBreakerFileList(
-      "cbMainBreakerFileList",
-      activePanel.mainBreakerPaths,
-      activePanel.mainBreakerFiles,
-      "mainBreaker",
-      activePanel.id
-    );
-  } else {
-    const list1 = document.getElementById("cbBreakerFileList");
-    if (list1) list1.innerHTML = "";
-    const list2 = document.getElementById("cbDirectoryFileList");
-    if (list2) list2.innerHTML = "";
-    const list3 = document.getElementById("cbPanelLabelFileList");
-    if (list3) list3.innerHTML = "";
-    const list4 = document.getElementById("cbMainBreakerFileList");
-    if (list4) list4.innerHTML = "";
-  }
-
-  if (circuitBreakerState.running) {
-    setCircuitBreakerStatus(
-      `Running ${counts.total} panel${counts.total === 1 ? "" : "s"} in the background...`
-    );
-  } else if (!outputReady) {
-    setCircuitBreakerStatus("Choose where to save or select an existing schedule file.");
-  } else if (ready) {
-    setCircuitBreakerStatus(
-      `Ready to run ${counts.total} panel${counts.total === 1 ? "" : "s"}.`
-    );
-  } else {
-    setCircuitBreakerStatus(
-      `${counts.ready}/${counts.total} panel${counts.total === 1 ? "" : "s"} ready. Complete the required photos for each panel tab.`
-    );
-  }
-}
-
-function resetCircuitBreakerForm({ launchContext = null } = {}) {
-  clearPanelScheduleStatusPoll();
-  circuitBreakerState.panels = [];
-  circuitBreakerState.activePanelId = "";
-  circuitBreakerState.nextPanelNumber = 1;
-  circuitBreakerState.outputMode = "new";
-  circuitBreakerState.newOutputExtension = "xlsx";
-  circuitBreakerState.newOutputPath = "";
-  circuitBreakerState.existingOutputPath = "";
-  circuitBreakerState.launchContext = deepCloneJson(launchContext, null);
-  circuitBreakerState.running = false;
-  circuitBreakerState.activeJobId = "";
-  circuitBreakerState.activeActivityId = "";
-  circuitBreakerState.lastHandledTerminalJobId = "";
-  circuitBreakerState.lastPanelScheduleStatus = null;
-  circuitBreakerState.pasteTargetKind = "";
-  ensureCircuitBreakerPanels();
-  updateCircuitBreakerUi();
-}
-
-function openCircuitBreakerFilePicker(kind) {
-  if (circuitBreakerState.running) return;
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "image/*";
-  input.multiple = true;
-  input.onchange = () => {
-    const files = Array.from(input.files || []);
-    if (files.length) setCircuitBreakerFiles(kind, files);
-  };
-  input.click();
-}
-
-function setCircuitBreakerFiles(kind, files) {
-  const panel = getActiveCircuitBreakerPanel();
-  if (!panel) return;
-  const fields = CIRCUIT_BREAKER_PHOTO_FIELDS[normalizeCircuitBreakerPhotoKind(kind)];
-  if (!fields) return;
-  const nextFiles = normalizeCircuitBreakerFiles(files);
-  panel[fields.files] = nextFiles;
-  panel[fields.paths] = [];
-  if (fields.fileCoverage) {
-    panel[fields.fileCoverage] = nextFiles.map(() => "");
-  }
-  if (fields.pathCoverage) {
-    panel[fields.pathCoverage] = [];
-  }
-  updateCircuitBreakerUi();
-}
-
-function setCircuitBreakerPaths(kind, paths) {
-  const panel = getActiveCircuitBreakerPanel();
-  if (!panel) return;
-  const fields = CIRCUIT_BREAKER_PHOTO_FIELDS[normalizeCircuitBreakerPhotoKind(kind)];
-  if (!fields) return;
-  const nextPaths = normalizeCircuitBreakerPaths(paths);
-  panel[fields.paths] = nextPaths;
-  panel[fields.files] = [];
-  if (fields.pathCoverage) {
-    panel[fields.pathCoverage] = nextPaths.map(() => "");
-  }
-  if (fields.fileCoverage) {
-    panel[fields.fileCoverage] = [];
-  }
-  updateCircuitBreakerUi();
-}
-
-function appendCircuitBreakerFiles(kind, files) {
-  const panel = getActiveCircuitBreakerPanel();
-  if (!panel) return 0;
-  const normalizedKind = normalizeCircuitBreakerPhotoKind(kind);
-  const fields = CIRCUIT_BREAKER_PHOTO_FIELDS[normalizedKind];
-  const nextFiles = normalizeCircuitBreakerFiles(files);
-  if (!fields || !nextFiles.length) return 0;
-  panel[fields.files] = [
-    ...normalizeCircuitBreakerFiles(panel[fields.files]),
-    ...nextFiles,
-  ];
-  if (fields.fileCoverage) {
-    panel[fields.fileCoverage] = [
-      ...(Array.isArray(panel[fields.fileCoverage])
-        ? panel[fields.fileCoverage]
-        : []),
-      ...nextFiles.map(() => ""),
-    ];
-  }
-  setCircuitBreakerPasteTarget(normalizedKind);
-  updateCircuitBreakerUi();
-  return nextFiles.length;
-}
-
-let isSelectingCircuitBreakerImage = false;
-
-async function selectCircuitBreakerImage(kind) {
-  if (isSelectingCircuitBreakerImage) return;
-  const panel = getActiveCircuitBreakerPanel();
-  if (!panel) return;
-  setCircuitBreakerPasteTarget(kind);
-  if (!window.pywebview?.api?.select_files) {
-    toast("File picker is unavailable.");
-    return;
-  }
-  isSelectingCircuitBreakerImage = true;
-  const defaultDirectory = getCircuitBreakerLaunchDefaultDirectory();
-  try {
-    const result = await window.pywebview.api.select_files({
-      allow_multiple: true,
-      file_types: ["Image Files (*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.heif)"],
-      default_directory: defaultDirectory,
-    });
-    if (result?.status === "success" && result.paths?.length) {
-      setCircuitBreakerPaths(kind, result.paths);
-    }
-  } catch (e) {
-    toast("Error selecting photos.");
-  } finally {
-    isSelectingCircuitBreakerImage = false;
-  }
-}
-
-let isSelectingCircuitBreakerSchedule = false;
-
-async function selectCircuitBreakerSchedulePath(mode) {
-  if (isSelectingCircuitBreakerSchedule) return;
-  if (!window.pywebview?.api) {
-    toast("File picker is unavailable.");
-    return;
-  }
-  isSelectingCircuitBreakerSchedule = true;
-  const defaultDirectory = getCircuitBreakerLaunchDefaultDirectory();
-  try {
-    if (mode === "new") {
-      const outputExtension = normalizeCircuitBreakerOutputExtension(
-        circuitBreakerState.newOutputExtension
-      );
-      const projectId = getLaunchContextProjectId(circuitBreakerState.launchContext);
-      const safeId = projectId.replace(/[\\/:*?"<>|]/g, "").trim();
-      const baseName = safeId ? `${safeId} Panel Schedules` : "Panel_Schedule";
-      const selection = await window.pywebview.api.select_template_save_location(
-        defaultDirectory || null,
-        baseName,
-        outputExtension
-      );
-      if (selection?.status === "success" && selection.path) {
-        circuitBreakerState.newOutputPath = selection.path;
-        const selectedExtension = getCircuitBreakerOutputExtensionFromPath(
-          selection.path
-        );
-        if (selectedExtension) {
-          circuitBreakerState.newOutputExtension = selectedExtension;
-        }
-        updateCircuitBreakerUi();
-      }
-      return;
-    }
-
-    const selection = await window.pywebview.api.select_files({
-      allow_multiple: false,
-      file_types: ["Excel Files (*.xlsx;*.xls)"],
-      default_directory: defaultDirectory,
-    });
-    if (selection?.status === "success" && selection.paths?.length) {
-      circuitBreakerState.existingOutputPath = selection.paths[0];
-      updateCircuitBreakerUi();
-    }
-  } catch (e) {
-    toast("Error selecting panel schedule.");
-  } finally {
-    isSelectingCircuitBreakerSchedule = false;
-  }
-}
-
-async function openCircuitBreaker() {
-  const launchContext = resolveCadLaunchContextForTool();
-  const dlg = document.getElementById("circuitBreakerDlg");
-  if (!dlg) return;
-  if (!circuitBreakerState.running) {
-    resetCircuitBreakerForm({ launchContext });
-  }
-  if (!dlg.open) dlg.showModal();
-  updateCircuitBreakerUi();
-}
-
-function closeCircuitBreaker() {
-  const dlg = document.getElementById("circuitBreakerDlg");
-  if (dlg && dlg.open) dlg.close();
-}
-
-
-
-function handleCircuitBreakerDrop(kind, e, zone) {
-  e.preventDefault();
-  if (zone) zone.classList.remove("is-dragover");
-  if (circuitBreakerState.running) return;
-  setCircuitBreakerPasteTarget(kind);
-  const files = Array.from(e.dataTransfer?.files || []);
-  if (files.length) setCircuitBreakerFiles(kind, files);
-}
-
-function handleCircuitBreakerDragOver(e, zone) {
-  e.preventDefault();
-  if (circuitBreakerState.running) return;
-  const kind = getCircuitBreakerDropTargetKind(zone);
-  if (kind) setCircuitBreakerPasteTarget(kind);
-  if (zone) zone.classList.add("is-dragover");
-}
-
-function handleCircuitBreakerDragLeave(e, zone) {
-  e.preventDefault();
-  if (zone) zone.classList.remove("is-dragover");
-}
-
-function handleCircuitBreakerPaste(e) {
-  if (circuitBreakerState.running) return;
-  const imageFiles = getCircuitBreakerClipboardImageFiles(e.clipboardData);
-  if (!imageFiles.length) return;
-  const targetKind = resolveCircuitBreakerPasteTargetKind(e.target);
-  e.preventDefault();
-  if (!targetKind) {
-    toast("Click the breaker or directory upload area before pasting images.");
-    return;
-  }
-  const count = appendCircuitBreakerFiles(targetKind, imageFiles);
-  if (count > 0) {
-    const targetLabel = {
-      breaker: "breaker",
-      directory: "directory",
-      panelLabel: "panel label",
-      mainBreaker: "main breaker",
-    }[targetKind] || "panel";
-    toast(
-      count === 1
-        ? `Pasted 1 ${targetLabel} photo.`
-        : `Pasted ${count} ${targetLabel} photos.`
-    );
-  }
-}
-
-function readFileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(reader.error || new Error("Failed to read file."));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function fileToUploadPayload(file) {
-  if (!file) return null;
-  const dataUrl = await readFileAsDataUrl(file);
-  return { name: file.name || "upload", dataUrl };
-}
-
-async function filesToUploadPayloads(files) {
-  const payloads = await Promise.all(
-    normalizeCircuitBreakerFiles(files).map((file) => fileToUploadPayload(file))
-  );
-  return payloads.filter(Boolean);
-}
-
-async function pollPanelScheduleBackgroundStatus(jobId) {
-  if (!jobId || circuitBreakerState.activeJobId !== jobId) return;
-  if (!window.pywebview?.api?.get_panel_schedule_background_status) return;
-  try {
-    const payload = await window.pywebview.api.get_panel_schedule_background_status(
-      jobId
-    );
-    await handlePanelScheduleBackgroundUpdate(payload, { source: "poll" });
-  } catch (e) {
-    if (circuitBreakerState.activeJobId === jobId) {
-      schedulePanelScheduleStatusPoll(jobId, 1000);
-    }
-  }
-}
-
-async function handlePanelScheduleBackgroundUpdate(payload, { source = "push" } = {}) {
-  if (!payload) return;
-  const jobId = String(
-    payload.jobId || circuitBreakerState.activeJobId || ""
-  ).trim();
-  if (!jobId) return;
-
-  const status = String(payload.status || "").trim().toLowerCase();
-  const activityId = String(
-    payload.activityId || circuitBreakerState.activeActivityId || ""
-  ).trim();
-  const parsedPanelCount = Number(payload.panelCount);
-  const panelCount = Number.isFinite(parsedPanelCount)
-    ? Math.max(1, parsedPanelCount)
-    : 1;
-  const parsedSuccess = Number(payload.successCount);
-  const parsedFailure = Number(payload.failureCount);
-  const successCount = Number.isFinite(parsedSuccess)
-    ? Math.max(0, parsedSuccess)
-    : status === "success"
-      ? 1
-      : 0;
-  const failureCount = Number.isFinite(parsedFailure)
-    ? Math.max(0, parsedFailure)
-    : status === "success"
-      ? 0
-      : 1;
-  const completedCount = Math.min(panelCount, successCount + failureCount);
-  const results = Array.isArray(payload.results) ? payload.results : [];
-  const openFolderPath = String(
-    payload.outputFolder ||
-      (payload.outputPath ? payload.outputPath.split(/[\\/]/).slice(0, -1).join("\\") : "")
-  ).trim();
-  circuitBreakerState.lastPanelScheduleStatus = {
-    jobId,
-    status,
-    source,
-    activityId,
-  };
-  if (activityId) {
-    circuitBreakerState.activeActivityId = activityId;
-  }
-
-  if (status === "running") {
-    window.updateActivityStatus({
-      ...payload,
-      toolId: "toolCircuitBreaker",
-      activityId: activityId || getActivityIdForTool("toolCircuitBreaker", { create: true }),
-      label: "Panel Schedule AI",
-      message:
-        payload.message ||
-        `Running ${panelCount} panel${panelCount === 1 ? "" : "s"} in background...`,
-      panelCount,
-      completedCount,
-      openFolderPath,
-    });
-    if (jobId === circuitBreakerState.activeJobId) {
-      schedulePanelScheduleStatusPoll(jobId, 1000);
-    }
-    return;
-  }
-
-  if (status === "not_found") {
-    if (jobId === circuitBreakerState.activeJobId) {
-      schedulePanelScheduleStatusPoll(jobId, 1000);
-    }
-    return;
-  }
-
-  if (status !== "success" && status !== "error") return;
-  if (circuitBreakerState.lastHandledTerminalJobId === jobId) return;
-  if (circuitBreakerState.activeJobId && jobId !== circuitBreakerState.activeJobId) {
-    return;
-  }
-
-  circuitBreakerState.lastHandledTerminalJobId = jobId;
-  const shouldReveal = circuitBreakerState.revealOnCompleteJobId === jobId;
-  circuitBreakerState.revealOnCompleteJobId = "";
-  circuitBreakerState.activeJobId = "";
-  const terminalActivityId =
-    activityId || getActivityIdForTool("toolCircuitBreaker", { create: true });
-  circuitBreakerState.activeActivityId = "";
-  clearPanelScheduleStatusPoll();
-  circuitBreakerState.running = false;
-  updateCircuitBreakerUi();
-
-  if (status === "success") {
-    let message = payload.message;
-    if (!message) {
-      if (failureCount > 0) {
-        message = `Panel Schedule AI finished: ${successCount} succeeded, ${failureCount} failed.`;
-      } else {
-        message = `Panel Schedule AI complete: ${successCount} panel${successCount === 1 ? "" : "s"} added.`;
-      }
-    } else if (failureCount > 0) {
-      const failedNames = results
-        .filter((item) => item?.status === "error")
-        .map((item) => item?.panelName || item?.panelId)
-        .filter(Boolean);
-      if (failedNames.length) {
-        const listed = failedNames.slice(0, 2).join(", ");
-        message = `${message} Failed: ${listed}${failedNames.length > 2 ? ", ..." : ""}.`;
-      }
-    }
-
-    window.updateActivityStatus({
-      ...payload,
-      toolId: "toolCircuitBreaker",
-      activityId: terminalActivityId,
-      label: "Panel Schedule AI",
-      status:
-        failureCount > 0 ? ACTIVITY_STATUS.WARNING : ACTIVITY_STATUS.SUCCESS,
-      message,
-      panelCount,
-      completedCount,
-      openFolderPath,
-      openFolderLabel: "Open Folder",
-    });
-    if (shouldReveal && successCount > 0) {
-      void revealPanelScheduleOutput(payload.outputPath || openFolderPath);
-    }
-    return;
-  }
-
-  const baseMessage = payload.message || "Panel Schedule AI failed.";
-  const failedNames = results
-    .filter((item) => item?.status === "error")
-    .map((item) => item?.panelName || item?.panelId)
-    .filter(Boolean);
-  const listed = failedNames.length
-    ? ` Failed: ${failedNames.slice(0, 2).join(", ")}${failedNames.length > 2 ? ", ..." : ""}.`
-    : "";
-  const statusMessage = `${baseMessage}${listed}`;
-  window.updateActivityStatus({
-    ...payload,
-    toolId: "toolCircuitBreaker",
-    activityId: terminalActivityId,
-    label: "Panel Schedule AI",
-    status: ACTIVITY_STATUS.ERROR,
-    message: statusMessage,
-    panelCount,
-    completedCount,
-    openFolderPath,
-    openFolderLabel: "Open Folder",
-  });
-}
-
-async function runCircuitBreakerInBackground() {
-  ensureCircuitBreakerPanels();
-  const outputPath = getCircuitBreakerOutputPath();
-  if (!outputPath) {
-    toast("Choose where to save or select an existing panel schedule.");
-    return;
-  }
-  const pendingPanels = circuitBreakerState.panels.filter(
-    (panel) => !isCircuitBreakerPanelReady(panel)
-  );
-  if (pendingPanels.length) {
-    if (pendingPanels.length === 1) {
-      toast(
-        `Complete required photos for ${getCircuitBreakerPanelDisplayName(
-          pendingPanels[0]
-        )}.`
-      );
-    } else {
-      toast(
-        `Complete required photos for ${pendingPanels.length} panels before running.`
-      );
-    }
-    return;
-  }
-  if (!window.pywebview?.api?.run_panel_schedule_background) {
-    toast("Panel Schedule AI is unavailable in this environment.");
-    return;
-  }
-
-  circuitBreakerState.running = true;
-  updateCircuitBreakerUi();
-
-  const panels = [];
-  for (const panel of circuitBreakerState.panels) {
-    const breakerUploads = await filesToUploadPayloads(panel.breakerFiles);
-    const directoryUploads = await filesToUploadPayloads(panel.directoryFiles);
-    const panelLabelUploads = await filesToUploadPayloads(panel.panelLabelFiles);
-    const mainBreakerUploads = await filesToUploadPayloads(panel.mainBreakerFiles);
-    const breakerCoverage = [
-      ...normalizeCircuitBreakerPaths(panel.breakerPaths).map(
-        (_, index) => String(panel.breakerPathCoverage?.[index] || "").trim()
-      ),
-      ...normalizeCircuitBreakerFiles(panel.breakerFiles).map(
-        (_, index) => String(panel.breakerFileCoverage?.[index] || "").trim()
-      ),
-    ];
-    panels.push({
-      panelId: panel.id,
-      panelName: panel.panelName?.trim() || panel.label || "PANEL",
-      inputMode: panel.inputMode || "field_photos",
-      breakerPaths: [...normalizeCircuitBreakerPaths(panel.breakerPaths)],
-      directoryPaths: [...normalizeCircuitBreakerPaths(panel.directoryPaths)],
-      panelLabelPaths: [...normalizeCircuitBreakerPaths(panel.panelLabelPaths)],
-      mainBreakerPaths: [...normalizeCircuitBreakerPaths(panel.mainBreakerPaths)],
-      breakerCoverage,
-      breakerUploads,
-      directoryUploads,
-      panelLabelUploads,
-      mainBreakerUploads,
-    });
-  }
-
-  const firstPanel = panels[0] || {};
-  const payload = {
-    outputMode: circuitBreakerState.outputMode,
-    outputPath,
-    outputExtension:
-      circuitBreakerState.outputMode === "new"
-        ? normalizeCircuitBreakerOutputExtension(
-            circuitBreakerState.newOutputExtension
-          )
-        : "",
-    panels,
-    inputMode: firstPanel.inputMode || "field_photos",
-    breakerPaths: firstPanel.breakerPaths || [],
-    directoryPaths: firstPanel.directoryPaths || [],
-    panelLabelPaths: firstPanel.panelLabelPaths || [],
-    mainBreakerPaths: firstPanel.mainBreakerPaths || [],
-    breakerCoverage: firstPanel.breakerCoverage || [],
-    breakerUploads: firstPanel.breakerUploads || [],
-    directoryUploads: firstPanel.directoryUploads || [],
-    panelLabelUploads: firstPanel.panelLabelUploads || [],
-    mainBreakerUploads: firstPanel.mainBreakerUploads || [],
-    panelName: firstPanel.panelName || "",
-  };
-  const outputFolderPath = outputPath.split(/[\\/]/).slice(0, -1).join("\\");
-  const activityId = beginActivity({
-    activityId: createActivityId("toolCircuitBreaker"),
-    toolId: "toolCircuitBreaker",
-    label: "Panel Schedule AI",
-    message: "Preparing panel schedule job...",
-    progress: 10,
-    rerunLaunchContext: circuitBreakerState.launchContext,
-    rerunDefaultPath:
-      getLaunchContextProjectRoot(circuitBreakerState.launchContext) || outputFolderPath,
-  });
-  payload.activityId = activityId;
-
-  if (
-    await submitPanelScheduleJob({
-      payload,
-      activityId,
-      expectedPanelCount: panels.length,
-      outputFolderPath,
-      onError: () => {
-        circuitBreakerState.running = false;
-        updateCircuitBreakerUi();
-      },
-    })
-  ) {
-    closeCircuitBreaker();
-  }
-}
-
-// Shared by the Panel Schedule AI modal and the canvas "Convert to Panel Schedule"
-// flow. Returns true when the background job actually started.
-async function submitPanelScheduleJob({
-  payload,
-  activityId,
-  expectedPanelCount = 1,
-  outputFolderPath = "",
-  revealOnComplete = false,
-  onError = null,
-}) {
-  const bail = (message) => {
-    clearPanelScheduleStatusPoll();
-    circuitBreakerState.activeJobId = "";
-    circuitBreakerState.activeActivityId = "";
-    circuitBreakerState.revealOnCompleteJobId = "";
-    if (typeof onError === "function") onError();
-    failActivity(activityId, { message });
-    return false;
-  };
-
-  try {
-    const res = await window.pywebview.api.run_panel_schedule_background(payload);
-    if (res?.status === "error") {
-      return bail(res.message || "Failed to start Panel Schedule AI.");
-    }
-
-    const jobId = String(res?.jobId || "").trim();
-    if (!jobId) {
-      return bail("Panel Schedule AI did not return a job id.");
-    }
-
-    const parsedPanelCount = Number(res?.panelCount);
-    const jobPanelCount = Number.isFinite(parsedPanelCount)
-      ? Math.max(1, parsedPanelCount)
-      : expectedPanelCount;
-    const runningMessage = `Running ${jobPanelCount} panel${jobPanelCount === 1 ? "" : "s"} in background...`;
-    circuitBreakerState.activeJobId = jobId;
-    circuitBreakerState.revealOnCompleteJobId = revealOnComplete ? jobId : "";
-    circuitBreakerState.activeActivityId = String(
-      res?.activityId || activityId
-    ).trim() || activityId;
-    circuitBreakerState.lastHandledTerminalJobId = "";
-    circuitBreakerState.lastPanelScheduleStatus = {
-      jobId,
-      status: "running",
-      source: "start",
-      activityId: circuitBreakerState.activeActivityId,
-    };
-    updateActivity(circuitBreakerState.activeActivityId, {
-      message: runningMessage,
-      progress: 20,
-      panelCount: jobPanelCount,
-      completedCount: 0,
-      openFolderPath: outputFolderPath,
-    });
-    schedulePanelScheduleStatusPoll(jobId, 1000);
-    return true;
-  } catch (e) {
-    return bail(e?.message || "Failed to start Panel Schedule AI.");
-  }
-}
-
-window.handlePanelScheduleResult = async function (payload) {
-  await handlePanelScheduleBackgroundUpdate(payload, { source: "push" });
-};
-
-async function revealPanelScheduleOutput(targetPath) {
-  const path = String(targetPath || "").trim();
-  if (!path || !window.pywebview?.api?.reveal_path) return;
-  try {
-    const res = await window.pywebview.api.reveal_path(path);
-    if (String(res?.status || "").toLowerCase() !== "success") {
-      throw new Error(res?.message || "Unable to open the output folder.");
-    }
-  } catch (e) {
-    toast(e?.message || "Couldn't open the output folder.");
-  }
-}
-
-// ---- Canvas selection -> Panel Schedule AI ----
-const CANVAS_PANEL_ROLE_LABELS = {
-  breaker: "Branch breaker photo",
-  as_built_schedule: "As-built schedule (printed)",
-  field_directory: "Field directory card",
-  panel_label: "Panel label / nameplate",
-  main_breaker: "Main breaker photo",
-  ignore: "Skip",
-};
-const CANVAS_PANEL_DIRECTORY_ROLES = ["as_built_schedule", "field_directory"];
-
-function isCanvasPanelDirectoryRole(role) {
-  return CANVAS_PANEL_DIRECTORY_ROLES.includes(role);
-}
-
-// Mirrors _derive_canvas_panel_input_mode in main.py so correcting a role in the
-// dialog moves the mode with it.
-function deriveCanvasPanelInputMode(images) {
-  const usable = images.filter((image) => image.status === "ok");
-  const breakers = usable.filter((image) => image.role === "breaker").length;
-  const asBuilts = usable.filter((image) => image.role === "as_built_schedule").length;
-  const directories = usable.filter((image) => isCanvasPanelDirectoryRole(image.role)).length;
-
-  if (breakers === 0 && directories === 0) return "field_photos";
-  if (asBuilts > 0) return "existing_directory";
-  if (breakers === 0) return "existing_directory";
-  return "field_photos";
-}
-
-const canvasPanelScheduleState = {
-  initialized: false,
-  loading: false,
-  submitting: false,
-  error: "",
-  ownerKey: "",
-  panelName: "",
-  inputMode: "field_photos",
-  blocking: "",
-  blockingMessage: "",
-  summary: "",
-  modeTouched: false,
-  images: [],
-  notes: [],
-  folderToken: "",
-  outputFolder: "",
-  outputPath: "",
-  outputTimer: 0,
-  job: null, // { jobId, activityId, pageKey } while the AI runs in the background
-  pendingResult: null, // findings waiting for the user to review
-  pollTimer: 0,
-};
-
-// Clears the review form. The in-flight job and any unreviewed findings survive, so
-// closing the dialog never throws away an analysis the user already paid for.
-function resetCanvasPanelScheduleState() {
-  if (canvasPanelScheduleState.outputTimer) {
-    clearTimeout(canvasPanelScheduleState.outputTimer);
-  }
-  Object.assign(canvasPanelScheduleState, {
-    loading: false,
-    submitting: false,
-    error: "",
-    ownerKey: "",
-    panelName: "",
-    inputMode: "field_photos",
-    blocking: "",
-    blockingMessage: "",
-    summary: "",
-    modeTouched: false,
-    images: [],
-    notes: [],
-    folderToken: "",
-    outputFolder: "",
-    outputPath: "",
-    outputTimer: 0,
-  });
-}
-
-function initCanvasPanelScheduleDialog() {
-  if (canvasPanelScheduleState.initialized) return;
-  const dlg = document.getElementById("canvasPanelScheduleDlg");
-  if (!dlg) return;
-  canvasPanelScheduleState.initialized = true;
-
-  document
-    .getElementById("cpsCloseBtn")
-    ?.addEventListener("click", closeCanvasPanelScheduleDialog);
-  document
-    .getElementById("cpsCancelBtn")
-    ?.addEventListener("click", closeCanvasPanelScheduleDialog);
-  document
-    .getElementById("cpsConfirmBtn")
-    ?.addEventListener("click", () => void confirmCanvasPanelSchedule());
-
-  document.getElementById("cpsPanelName")?.addEventListener("input", (e) => {
-    canvasPanelScheduleState.panelName = e.target.value;
-    scheduleCanvasPanelScheduleOutputRefresh();
-    renderCanvasPanelScheduleDialog({ skipNameInput: true });
-  });
-
-  ["cpsInputModeField", "cpsInputModeExisting"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("change", (e) => {
-      if (!e.target.checked) return;
-      canvasPanelScheduleState.inputMode = e.target.value;
-      canvasPanelScheduleState.modeTouched = true;
-      renderCanvasPanelScheduleDialog();
-    });
-  });
-
-  document.getElementById("cpsImageList")?.addEventListener("change", (e) => {
-    const select = e.target.closest("select[data-cps-node-id]");
-    if (!select) return;
-    const image = canvasPanelScheduleState.images.find(
-      (item) => item.nodeId === select.dataset.cpsNodeId
-    );
-    if (!image) return;
-    image.role = select.value;
-    // Fixing a misread image should move the mode with it, unless the user has
-    // already overridden the mode by hand.
-    if (!canvasPanelScheduleState.modeTouched) {
-      canvasPanelScheduleState.inputMode = deriveCanvasPanelInputMode(
-        canvasPanelScheduleState.images
-      );
-    }
-    renderCanvasPanelScheduleDialog();
-  });
-
-  dlg.addEventListener("close", resetCanvasPanelScheduleState);
-}
-
-function closeCanvasPanelScheduleDialog() {
-  document.getElementById("canvasPanelScheduleDlg")?.close();
-}
-
-function getCanvasPanelSchedulePageKey() {
-  return `${pageEditorOwnerKey || "page"}::${pageEditorTarget?.id || ""}`;
-}
-
-function clearCanvasPanelClassificationPoll() {
-  if (canvasPanelScheduleState.pollTimer) {
-    clearTimeout(canvasPanelScheduleState.pollTimer);
-    canvasPanelScheduleState.pollTimer = 0;
-  }
-}
-
-function scheduleCanvasPanelClassificationPoll(jobId, delay = 1500) {
-  clearCanvasPanelClassificationPoll();
-  canvasPanelScheduleState.pollTimer = setTimeout(() => {
-    canvasPanelScheduleState.pollTimer = 0;
-    void pollCanvasPanelClassificationStatus(jobId);
-  }, delay);
-}
-
-async function pollCanvasPanelClassificationStatus(jobId) {
-  if (!jobId || canvasPanelScheduleState.job?.jobId !== jobId) return;
-  if (!window.pywebview?.api?.get_canvas_panel_classification_status) return;
-  try {
-    const record = await window.pywebview.api.get_canvas_panel_classification_status(jobId);
-    const status = String(record?.status || "").trim().toLowerCase();
-    if (status === "running" || status === "not_found") {
-      scheduleCanvasPanelClassificationPoll(jobId);
-      return;
-    }
-    handleCanvasPanelClassificationRecord(record);
-  } catch (e) {
-    scheduleCanvasPanelClassificationPoll(jobId);
-  }
-}
-
-// Entry point from the canvas context menu. The AI runs on a worker thread and the
-// findings arrive later, so nothing here blocks the canvas.
-async function openCanvasPanelScheduleDialog() {
-  // Findings already waiting from an earlier run: show them instead of re-analyzing.
-  if (canvasPanelScheduleState.pendingResult) {
-    showCanvasPanelScheduleFindings(canvasPanelScheduleState.pendingResult);
-    return;
-  }
-  // A run is already in flight: open the dialog so it fills in when the AI answers.
-  if (canvasPanelScheduleState.job) {
-    initCanvasPanelScheduleDialog();
-    const runningDlg = document.getElementById("canvasPanelScheduleDlg");
-    if (runningDlg && !runningDlg.open) {
-      canvasPanelScheduleState.loading = true;
-      showDialog(runningDlg);
-      renderCanvasPanelScheduleDialog();
-    }
-    return;
-  }
-
-  const imageNodes = getSelectedCanvasImageNodes();
-  if (!imageNodes.length) {
-    toast("Select at least one image on the canvas.");
-    return;
-  }
-  if (circuitBreakerState.activeJobId) {
-    toast("Panel Schedule AI is already running.");
-    return;
-  }
-  if (!window.pywebview?.api?.run_canvas_panel_classification_background) {
-    toast("Panel Schedule AI is unavailable in this environment.");
-    return;
-  }
-
-  initCanvasPanelScheduleDialog();
-  resetCanvasPanelScheduleState();
-  canvasPanelScheduleState.ownerKey = pageEditorOwnerKey || "page";
-  canvasPanelScheduleState.notes = getSelectedCanvasTextNodes()
-    .map((node) => String(node.text || "").trim())
-    .filter(Boolean);
-
-  const activityId = beginActivity({
-    activityId: createActivityId("canvasPanelSchedule"),
-    label: "Panel Schedule AI",
-    message: `Reading ${imageNodes.length} canvas image${imageNodes.length === 1 ? "" : "s"}...`,
-    progress: 15,
-  });
-
-  try {
-    const res = await window.pywebview.api.run_canvas_panel_classification_background(
-      canvasPanelScheduleState.ownerKey,
-      imageNodes.map((node) => ({ nodeId: node.id, assetPath: node.assetPath })),
-      canvasPanelScheduleState.notes
-    );
-    if (res?.status === "error" || !String(res?.jobId || "").trim()) {
-      failActivity(activityId, {
-        message: res?.message || "Could not start the panel schedule analysis.",
-      });
-      return;
-    }
-    canvasPanelScheduleState.job = {
-      jobId: String(res.jobId).trim(),
-      activityId,
-      pageKey: getCanvasPanelSchedulePageKey(),
-    };
-    canvasPanelScheduleState.loading = true;
-    updateActivity(activityId, {
-      message: "Sorting breakers, directories, panel labels, and main breakers...",
-      progress: 40,
-    });
-    scheduleCanvasPanelClassificationPoll(canvasPanelScheduleState.job.jobId);
-    toast("Analyzing the selection. You'll get the findings in the activity tray.");
-  } catch (e) {
-    failActivity(activityId, {
-      message: e?.message || "Could not start the panel schedule analysis.",
-    });
-  }
-}
-
-function handleCanvasPanelClassificationRecord(record) {
-  const jobId = String(record?.jobId || "").trim();
-  const job = canvasPanelScheduleState.job;
-  if (!jobId || !job || job.jobId !== jobId) return;
-
-  const status = String(record?.status || "").trim().toLowerCase();
-  if (status !== "success" && status !== "error") return;
-
-  clearCanvasPanelClassificationPoll();
-  canvasPanelScheduleState.job = null;
-  canvasPanelScheduleState.loading = false;
-
-  const result = record?.result || {};
-  if (status === "error" || result.status !== "success") {
-    const message =
-      result.message || record?.message || "The AI could not read this selection.";
-    failActivity(job.activityId, { message });
-    canvasPanelScheduleState.error = message;
-    const dlg = document.getElementById("canvasPanelScheduleDlg");
-    if (dlg?.open) renderCanvasPanelScheduleDialog();
-    return;
-  }
-
-  canvasPanelScheduleState.pendingResult = result;
-
-  const dlg = document.getElementById("canvasPanelScheduleDlg");
-  const otherDialogOpen = !!document.querySelector("dialog[open]") && !dlg?.open;
-  // Only steal focus if the user is still on the canvas they started from and is not
-  // busy in another dialog; otherwise the findings wait behind a tray button.
-  const showNow =
-    !!dlg?.open || (!otherDialogOpen && getCanvasPanelSchedulePageKey() === job.pageKey);
-
-  completeActivity(job.activityId, {
-    message: showNow
-      ? `Findings ready: ${result.panelName || "panel"}.`
-      : `Findings ready: ${result.panelName || "panel"}. Review when you're ready.`,
-    canvasPanelReview: !showNow,
-  });
-
-  if (showNow) showCanvasPanelScheduleFindings(result);
-}
-
-window.handleCanvasPanelClassificationResult = function (record) {
-  handleCanvasPanelClassificationRecord(record);
-};
-
-function showCanvasPanelScheduleFindings(result) {
-  initCanvasPanelScheduleDialog();
-  const dlg = document.getElementById("canvasPanelScheduleDlg");
-  if (!dlg) return;
-
-  canvasPanelScheduleState.pendingResult = null;
-  canvasPanelScheduleState.loading = false;
-  canvasPanelScheduleState.error = "";
-  canvasPanelScheduleState.panelName = String(result.panelName || "");
-  canvasPanelScheduleState.inputMode =
-    result.inputMode === "existing_directory" ? "existing_directory" : "field_photos";
-  canvasPanelScheduleState.blocking = String(result.blocking || "");
-  canvasPanelScheduleState.blockingMessage = String(result.blockingMessage || "");
-  canvasPanelScheduleState.summary = String(result.summary || "");
-  canvasPanelScheduleState.modeTouched = false;
-  canvasPanelScheduleState.images = Array.isArray(result.images) ? result.images : [];
-
-  if (!dlg.open) showDialog(dlg);
-  renderCanvasPanelScheduleDialog();
-  hydrateCanvasPanelScheduleThumbnails();
-  void refreshCanvasPanelScheduleOutputPath();
-}
-
-function hydrateCanvasPanelScheduleThumbnails() {
-  if (!window.pywebview?.api?.get_page_asset) return;
-  const list = document.getElementById("cpsImageList");
-  if (!list) return;
-  canvasPanelScheduleState.images.forEach((image) => {
-    const imgEl = list.querySelector(
-      `.cps-image-row[data-cps-node-id="${CSS.escape(String(image.nodeId))}"] .cps-image-thumb`
-    );
-    if (!imgEl) return;
-    window.pywebview.api
-      .get_page_asset(image.assetPath, 240)
-      .then((res) => {
-        if (res?.dataUrl) imgEl.src = res.dataUrl;
-      })
-      .catch(() => {});
-  });
-}
-
-function getCanvasPanelScheduleValidation() {
-  const state = canvasPanelScheduleState;
-  if (state.loading) return { ok: false, message: "" };
-  if (state.error) return { ok: false, message: state.error };
-  if (state.submitting) return { ok: false, message: "" };
-
-  const usable = state.images.filter((image) => image.status === "ok");
-  const breakers = usable.filter((image) => image.role === "breaker").length;
-  const directories = usable.filter((image) => isCanvasPanelDirectoryRole(image.role)).length;
-
-  if (state.inputMode === "existing_directory" && directories === 0) {
-    return {
-      ok: false,
-      message:
-        "Transcribe mode needs at least one As-built schedule or Field directory card image.",
-    };
-  }
-  if (state.inputMode === "field_photos" && (breakers === 0 || directories === 0)) {
-    return {
-      ok: false,
-      message:
-        "Field photo mode needs at least one Breaker photo and at least one As-built schedule or Field directory card.",
-    };
-  }
-  if (!state.panelName.trim()) {
-    return { ok: false, message: "Enter a panel name." };
-  }
-  if (!state.outputPath) {
-    return { ok: false, message: "Preparing the output file..." };
-  }
-  return { ok: true, message: "" };
-}
-
-function renderCanvasPanelScheduleRow(image) {
-  const row = el("div", {
-    className: `cps-image-row${image.status === "ok" ? "" : " is-unavailable"}`,
-    "data-cps-node-id": image.nodeId,
-  });
-  const thumb = el("img", { className: "cps-image-thumb", alt: "" });
-  const meta = el("div", { className: "cps-image-meta" });
-
-  const select = el("select", {
-    className: "cps-image-role",
-    "data-cps-node-id": image.nodeId,
-  });
-  Object.entries(CANVAS_PANEL_ROLE_LABELS).forEach(([value, label]) => {
-    select.appendChild(el("option", { value, textContent: label }));
-  });
-  select.value = image.role || "ignore";
-  select.disabled = image.status !== "ok";
-
-  const detail = el("span", {
-    className: "tiny muted cps-image-reason",
-    textContent:
-      image.status === "ok"
-        ? image.reason || ""
-        : image.message || "This image can't be used.",
-  });
-
-  meta.append(select);
-  if (image.status === "ok" && image.confidence) {
-    meta.appendChild(
-      el("span", {
-        className: "cps-chip",
-        "data-confidence": image.confidence,
-        textContent: image.confidence,
-      })
-    );
-  }
-  meta.appendChild(detail);
-  row.append(thumb, meta);
-  return row;
-}
-
-function renderCanvasPanelScheduleDialog({ skipNameInput = false } = {}) {
-  const state = canvasPanelScheduleState;
-  const loadingEl = document.getElementById("cpsLoading");
-  const errorEl = document.getElementById("cpsError");
-  const contentEl = document.getElementById("cpsContent");
-  if (!loadingEl || !errorEl || !contentEl) return;
-
-  loadingEl.hidden = !state.loading;
-  errorEl.hidden = !state.error;
-  errorEl.textContent = state.error;
-  contentEl.hidden = state.loading || !!state.error;
-
-  if (contentEl.hidden) {
-    const confirmBtnEarly = document.getElementById("cpsConfirmBtn");
-    if (confirmBtnEarly) confirmBtnEarly.disabled = true;
-    return;
-  }
-
-  const nameInput = document.getElementById("cpsPanelName");
-  if (nameInput && !skipNameInput) nameInput.value = state.panelName;
-
-  const fieldRadio = document.getElementById("cpsInputModeField");
-  const existingRadio = document.getElementById("cpsInputModeExisting");
-  if (fieldRadio) fieldRadio.checked = state.inputMode === "field_photos";
-  if (existingRadio) existingRadio.checked = state.inputMode === "existing_directory";
-
-  const list = document.getElementById("cpsImageList");
-  if (list) {
-    list.innerHTML = "";
-    state.images.forEach((image) => list.appendChild(renderCanvasPanelScheduleRow(image)));
-  }
-
-  const notesSection = document.getElementById("cpsNotesSection");
-  const summaryEl = document.getElementById("cpsSummary");
-  const noteList = document.getElementById("cpsNoteList");
-  if (notesSection && summaryEl && noteList) {
-    const hasNotes = !!state.summary || state.notes.length > 0;
-    notesSection.hidden = !hasNotes;
-    summaryEl.textContent = state.summary;
-    noteList.innerHTML = "";
-    state.notes.forEach((note) =>
-      noteList.appendChild(el("li", { className: "tiny muted", textContent: note }))
-    );
-  }
-
-  const outputEl = document.getElementById("cpsOutputPath");
-  if (outputEl) {
-    outputEl.textContent = state.outputPath || "Preparing...";
-    outputEl.dataset.empty = state.outputPath ? "false" : "true";
-  }
-
-  const validation = getCanvasPanelScheduleValidation();
-  const warningEl = document.getElementById("cpsWarning");
-  if (warningEl) {
-    const message = validation.ok ? "" : validation.message || state.blockingMessage;
-    warningEl.hidden = !message;
-    warningEl.textContent = message;
-  }
-
-  const confirmBtn = document.getElementById("cpsConfirmBtn");
-  if (confirmBtn) {
-    confirmBtn.disabled = !validation.ok;
-    confirmBtn.textContent = state.submitting
-      ? "Starting..."
-      : "Create panel schedule";
-  }
-}
-
-function scheduleCanvasPanelScheduleOutputRefresh() {
-  if (canvasPanelScheduleState.outputTimer) {
-    clearTimeout(canvasPanelScheduleState.outputTimer);
-  }
-  canvasPanelScheduleState.outputTimer = setTimeout(() => {
-    canvasPanelScheduleState.outputTimer = 0;
-    void refreshCanvasPanelScheduleOutputPath();
-  }, 300);
-}
-
-async function refreshCanvasPanelScheduleOutputPath() {
-  if (!window.pywebview?.api?.resolve_canvas_panel_schedule_output) return;
-  try {
-    const res = await window.pywebview.api.resolve_canvas_panel_schedule_output(
-      canvasPanelScheduleState.panelName,
-      canvasPanelScheduleState.folderToken
-    );
-    if (res?.status !== "success") return;
-    canvasPanelScheduleState.folderToken = String(res.folderToken || "");
-    canvasPanelScheduleState.outputFolder = String(res.outputFolder || "");
-    canvasPanelScheduleState.outputPath = String(res.outputPath || "");
-    renderCanvasPanelScheduleDialog({ skipNameInput: true });
-  } catch (e) {
-    /* the confirm button stays disabled until a path resolves */
-  }
-}
-
-async function confirmCanvasPanelSchedule() {
-  const state = canvasPanelScheduleState;
-  const validation = getCanvasPanelScheduleValidation();
-  if (!validation.ok) {
-    if (validation.message) toast(validation.message);
-    return;
-  }
-  if (circuitBreakerState.activeJobId) {
-    toast("Panel Schedule AI is already running.");
-    return;
-  }
-  if (!window.pywebview?.api?.run_panel_schedule_background) {
-    toast("Panel Schedule AI is unavailable in this environment.");
-    return;
-  }
-
-  const usable = state.images.filter((image) => image.status === "ok" && image.absPath);
-  const directoryPaths = usable
-    .filter((image) => isCanvasPanelDirectoryRole(image.role))
-    .map((image) => image.absPath);
-  const breakerPaths =
-    state.inputMode === "existing_directory"
-      ? []
-      : usable.filter((image) => image.role === "breaker").map((image) => image.absPath);
-  const panelLabelPaths = usable
-    .filter((image) => image.role === "panel_label")
-    .map((image) => image.absPath);
-  const mainBreakerPaths = usable
-    .filter((image) => image.role === "main_breaker")
-    .map((image) => image.absPath);
-
-  const panelName = state.panelName.trim() || "PANEL";
-  const outputFolderPath = state.outputFolder;
-  const payload = {
-    outputMode: "new",
-    outputPath: state.outputPath,
-    outputExtension: "xlsx",
-    panels: [
-      {
-        panelId: "canvas_panel_1",
-        panelName,
-        inputMode: state.inputMode,
-        breakerPaths,
-        directoryPaths,
-        panelLabelPaths,
-        mainBreakerPaths,
-        breakerUploads: [],
-        directoryUploads: [],
-        panelLabelUploads: [],
-        mainBreakerUploads: [],
-      },
-    ],
-    inputMode: state.inputMode,
-    breakerPaths,
-    directoryPaths,
-    panelLabelPaths,
-    mainBreakerPaths,
-    panelName,
-  };
-
-  const activityId = beginActivity({
-    activityId: createActivityId("toolCircuitBreaker"),
-    toolId: "toolCircuitBreaker",
-    label: "Panel Schedule AI",
-    message: `Preparing panel schedule for ${panelName}...`,
-    progress: 10,
-    rerunDefaultPath: outputFolderPath,
-  });
-  payload.activityId = activityId;
-
-  state.submitting = true;
-  renderCanvasPanelScheduleDialog({ skipNameInput: true });
-
-  const started = await submitPanelScheduleJob({
-    payload,
-    activityId,
-    expectedPanelCount: 1,
-    outputFolderPath,
-    revealOnComplete: true,
-  });
-
-  state.submitting = false;
-  if (started) {
-    closeCanvasPanelScheduleDialog();
-  } else {
-    renderCanvasPanelScheduleDialog({ skipNameInput: true });
-  }
-}
-
-const debouncedSaveLightingSchedule = debounce(
-  () => persistActiveLightingSchedule({ reason: "edit" }),
-  500
-);
-const debouncedSaveTitle24 = debounce(() => save(), 400);
-
-function autoResizeTextarea(textarea) {
-  if (!textarea) return;
-  textarea.style.height = "auto";
-  textarea.style.height = `${textarea.scrollHeight}px`;
-}
-
-function normalizeTitle24Text(value) {
-  return String(value ?? "").trim();
-}
-
-function normalizeTitle24Stories(value) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return null;
-  const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) return null;
-  return parsed;
-}
-
-function normalizeTitle24SquareFeet(value) {
-  if (value === "" || value == null) return 0;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Number(parsed.toFixed(4));
-}
-
-function createTitle24RoomAreaRow(seed = {}) {
-  return {
-    roomType: normalizeTitle24Text(seed.roomType ?? seed.RoomType),
-    squareFeet: normalizeTitle24SquareFeet(seed.squareFeet ?? seed.SquareFeet),
-  };
-}
-
-function computeTitle24RoomAreaTotal(rows = []) {
-  const total = rows.reduce(
-    (sum, row) =>
-      String(row?.roomType || "").trim().toUpperCase() === "TOTAL"
-        ? sum
-        : sum + normalizeTitle24SquareFeet(row?.squareFeet),
-    0
-  );
-  return Number(total.toFixed(4));
-}
-
-function clampTitle24Page(page) {
-  const parsed = Number(page);
-  if (!Number.isInteger(parsed)) return 1;
-  return Math.min(Math.max(parsed, 1), TITLE24_PAGE_COUNT);
-}
-
-function createDefaultTitle24() {
-  return {
-    schemaVersion: TITLE24_SCHEMA_VERSION,
-    currentPage: 1,
-    projectScope: {
-      occupancyType: "",
-      projectScopeType: "",
-      lightingSystemType: "",
-      aboveGradeStories: null,
-    },
-    roomAreas: {
-      sourcePath: "",
-      importedAtUtc: "",
-      rows: [],
-      totalSquareFeet: 0,
-    },
-  };
-}
-
-function normalizeTitle24(title24) {
-  const normalized = title24 && typeof title24 === "object" ? title24 : {};
-  const projectScope =
-    normalized.projectScope && typeof normalized.projectScope === "object"
-      ? normalized.projectScope
-      : {};
-  const roomAreas =
-    normalized.roomAreas && typeof normalized.roomAreas === "object"
-      ? normalized.roomAreas
-      : {};
-  const rows = Array.isArray(roomAreas.rows)
-    ? roomAreas.rows.map((row) => createTitle24RoomAreaRow(row))
-    : [];
-
-  return {
-    schemaVersion: TITLE24_SCHEMA_VERSION,
-    currentPage: clampTitle24Page(normalized.currentPage),
-    projectScope: {
-      occupancyType: normalizeTitle24Text(projectScope.occupancyType),
-      projectScopeType: normalizeTitle24Text(projectScope.projectScopeType),
-      lightingSystemType: normalizeTitle24Text(projectScope.lightingSystemType),
-      aboveGradeStories: normalizeTitle24Stories(projectScope.aboveGradeStories),
-    },
-    roomAreas: {
-      sourcePath: normalizeTitle24Text(roomAreas.sourcePath),
-      importedAtUtc: normalizeTitle24Text(roomAreas.importedAtUtc),
-      rows,
-      totalSquareFeet: computeTitle24RoomAreaTotal(rows),
-    },
-  };
-}
-
-function needsTitle24Migration(title24) {
-  if (!title24 || typeof title24 !== "object") return true;
-  if (title24.schemaVersion == null) return true;
-  if (title24.currentPage == null) return true;
-  if (!title24.projectScope || typeof title24.projectScope !== "object")
-    return true;
-  if (!title24.roomAreas || typeof title24.roomAreas !== "object") return true;
-  if (!Array.isArray(title24.roomAreas.rows)) return true;
-  if (title24.roomAreas.totalSquareFeet == null) return true;
-  return TITLE24_SCOPE_OPTION_FIELDS.some(
-    (field) => title24.projectScope[field] == null
-  );
-}
-
-function ensureTitle24(project) {
-  if (!project) return { title24: null, created: false, migrated: false };
-  const existing = project.title24;
-  const created = !existing;
-  const migrated = needsTitle24Migration(existing);
-  const title24 = normalizeTitle24(existing || createDefaultTitle24());
-  project.title24 = title24;
-  return { title24, created, migrated };
-}
-
-function createDefaultTitle24ScopeOptionsDataset() {
-  return {
-    schemaVersion: TITLE24_SCHEMA_VERSION,
-    isPlaceholder: true,
-    source: "EnergyCodeAce Indoor Lighting Compliance Form",
-    capturedAtUtc: "",
-    fields: {
-      occupancyType: [],
-      projectScopeType: [],
-      lightingSystemType: [],
-    },
-  };
-}
-
-function normalizeTitle24ScopeOptionEntry(entry) {
-  if (entry == null) return null;
-  if (typeof entry === "string") {
-    const value = normalizeTitle24Text(entry);
-    if (!value) return null;
-    return { value, label: value };
-  }
-  if (typeof entry !== "object") return null;
-  const value = normalizeTitle24Text(entry.value);
-  const label = normalizeTitle24Text(entry.label ?? entry.value);
-  if (!value || !label) return null;
-  return { value, label };
-}
-
-function normalizeTitle24ScopeOptionsDataset(rawDataset) {
-  const defaults = createDefaultTitle24ScopeOptionsDataset();
-  const raw =
-    rawDataset && typeof rawDataset === "object" ? rawDataset : defaults;
-  const fields = raw.fields && typeof raw.fields === "object" ? raw.fields : {};
-
-  const normalizedFields = {};
-  TITLE24_SCOPE_OPTION_FIELDS.forEach((field) => {
-    const source = Array.isArray(fields[field]) ? fields[field] : [];
-    const seen = new Set();
-    normalizedFields[field] = source
-      .map((entry) => normalizeTitle24ScopeOptionEntry(entry))
-      .filter((entry) => {
-        if (!entry) return false;
-        const key = entry.value.toLowerCase();
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
-  });
-
-  return {
-    schemaVersion:
-      normalizeTitle24Text(raw.schemaVersion) || TITLE24_SCHEMA_VERSION,
-    isPlaceholder: raw.isPlaceholder !== false,
-    source: normalizeTitle24Text(raw.source) || defaults.source,
-    capturedAtUtc: normalizeTitle24Text(raw.capturedAtUtc),
-    fields: normalizedFields,
-  };
-}
-
-function getMissingTitle24ScopeFields(dataset) {
-  const fields =
-    dataset?.fields && typeof dataset.fields === "object"
-      ? dataset.fields
-      : {};
-  return TITLE24_SCOPE_OPTION_FIELDS.filter(
-    (field) => !Array.isArray(fields[field]) || !fields[field].length
-  );
-}
-
-function isTitle24ScopeOptionsBlocked(dataset) {
-  if (!dataset) return true;
-  if (dataset.isPlaceholder) return true;
-  return getMissingTitle24ScopeFields(dataset).length > 0;
-}
-
-async function loadTitle24ScopeOptionsDataset({ force = false } = {}) {
-  if (title24ScopeOptionsDataset && !force) {
-    return title24ScopeOptionsDataset;
-  }
-  if (!force && title24ScopeOptionsLoadingPromise) {
-    return title24ScopeOptionsLoadingPromise;
-  }
-
-  title24ScopeOptionsLoadingPromise = (async () => {
-    const fallback = createDefaultTitle24ScopeOptionsDataset();
-    try {
-      const response = await fetch(TITLE24_SCOPE_OPTIONS_FILE_PATH, {
-        cache: "no-store",
-      });
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status} while loading options file.`);
-      }
-      const payload = await response.json();
-      const normalized = normalizeTitle24ScopeOptionsDataset(payload);
-      title24ScopeOptionsDataset = normalized;
-      title24ScopeOptionsLoadError = "";
-      return normalized;
-    } catch (error) {
-      console.warn("Failed to load Title 24 scope options dataset:", error);
-      title24ScopeOptionsDataset = normalizeTitle24ScopeOptionsDataset(fallback);
-      title24ScopeOptionsLoadError =
-        error?.message ||
-        "Could not load options file from assets/title24 folder.";
-      return title24ScopeOptionsDataset;
-    } finally {
-      title24ScopeOptionsLoadingPromise = null;
-    }
-  })();
-
-  return title24ScopeOptionsLoadingPromise;
-}
-
-function normalizeLightingScheduleText(value) {
-  return String(value ?? "").replace(/\r\n?/g, "\n");
-}
-
-function createDefaultLightingScheduleSyncMeta() {
-  return {
-    targetDwgPath: "",
-    lastSyncFilePath: "",
-    lastPulledAtUtc: "",
-    lastPushedAtUtc: "",
-    lastPulledFingerprint: "",
-    lastPushedFingerprint: "",
-    lastSyncSource: "",
-  };
-}
-
-function createLightingScheduleRow(seed = {}) {
-  const row = {};
-  LIGHTING_SCHEDULE_FIELDS.forEach((field) => {
-    row[field] = normalizeLightingScheduleText(seed[field]);
-  });
-  LIGHTING_SCHEDULE_ROW_META_FIELDS.forEach((field) => {
-    row[field] = normalizeLightingScheduleText(seed[field]);
-  });
-  return row;
-}
-
-// Normalizes a row without replacing it: rendered cells and the symbol paste
-// target hold references to these row objects, so identity must survive the
-// repeated normalization triggered by the sync poll and debounced saves.
-function normalizeLightingScheduleRowInPlace(row) {
-  LIGHTING_SCHEDULE_FIELDS.forEach((field) => {
-    row[field] = normalizeLightingScheduleText(row[field]);
-  });
-  LIGHTING_SCHEDULE_ROW_META_FIELDS.forEach((field) => {
-    row[field] = normalizeLightingScheduleText(row[field]);
-  });
-  return row;
-}
-
-function createDefaultLightingSchedule() {
-  return {
-    rows: [createLightingScheduleRow()],
-    generalNotes: LIGHTING_SCHEDULE_DEFAULT_GENERAL_NOTES,
-    notes: LIGHTING_SCHEDULE_DEFAULT_NOTES,
-    includeSymbolColumn: false,
-    ...createDefaultLightingScheduleSyncMeta(),
-  };
-}
-
-function normalizeLightingSchedule(schedule) {
-  const normalized = schedule && typeof schedule === "object" ? schedule : {};
-  const syncDefaults = createDefaultLightingScheduleSyncMeta();
-  if (!Array.isArray(normalized.rows) || normalized.rows.length === 0) {
-    normalized.rows = [createLightingScheduleRow()];
-  } else {
-    normalized.rows = normalized.rows.map((row) =>
-      row && typeof row === "object"
-        ? normalizeLightingScheduleRowInPlace(row)
-        : createLightingScheduleRow(row)
-    );
-  }
-  if (normalized.generalNotes == null) {
-    normalized.generalNotes = LIGHTING_SCHEDULE_DEFAULT_GENERAL_NOTES;
-  } else {
-    normalized.generalNotes = normalizeLightingScheduleText(
-      normalized.generalNotes
-    );
-  }
-  if (normalized.notes == null) {
-    normalized.notes = LIGHTING_SCHEDULE_DEFAULT_NOTES;
-  } else {
-    normalized.notes = normalizeLightingScheduleText(normalized.notes);
-  }
-  normalized.includeSymbolColumn = normalized.includeSymbolColumn === true;
-  Object.keys(syncDefaults).forEach((key) => {
-    normalized[key] = normalizeLightingScheduleText(normalized[key] ?? "");
-  });
-  return normalized;
-}
-
-function buildCanonicalLightingSchedule(schedule) {
-  const normalized = normalizeLightingSchedule(schedule || {});
-  return {
-    rows: normalized.rows.map((row) => createLightingScheduleRow(row)),
-    generalNotes: normalizeLightingScheduleText(normalized.generalNotes),
-    notes: normalizeLightingScheduleText(normalized.notes),
-    includeSymbolColumn:
-      normalized.includeSymbolColumn === true ||
-      normalized.rows.some((row) => row.symbolAssetPath || row.starterFixtureKey),
-  };
-}
-
-function stableStringify(value) {
-  if (value === null || value === undefined) {
-    return "null";
-  }
-  if (typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(",")}]`;
-  }
-  const keys = Object.keys(value).sort();
-  const parts = keys.map(
-    (key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`
-  );
-  return `{${parts.join(",")}}`;
-}
-
-function hashFNV1a(text) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
-}
-
-function computeLightingScheduleFingerprint(schedule) {
-  const canonical = buildCanonicalLightingSchedule(schedule);
-  const serialized = stableStringify(canonical);
-  return `fnv1a:${hashFNV1a(serialized)}`;
-}
-
-function ensureLightingSchedule(project) {
-  if (!project) return { schedule: null, created: false };
-  let schedule = project.lightingSchedule;
-  let created = false;
-  if (!schedule) {
-    schedule = createDefaultLightingSchedule();
-    created = true;
-  }
-  schedule = normalizeLightingSchedule(schedule);
-  project.lightingSchedule = schedule;
-  return { schedule, created };
-}
-
-function needsLightingScheduleMigration(schedule) {
-  if (!schedule || typeof schedule !== "object") return true;
-  if (!Array.isArray(schedule.rows) || schedule.rows.length === 0) return true;
-  if (schedule.generalNotes == null || schedule.notes == null) return true;
-  const syncDefaults = createDefaultLightingScheduleSyncMeta();
-  return Object.keys(syncDefaults).some((key) => schedule[key] == null);
-}
-
-function getActiveLightingScheduleProject() {
-  if (lightingScheduleProjectIndex == null) return null;
-  return db[lightingScheduleProjectIndex] || null;
-}
-
-function getLightingScheduleProjectLabel(project, index) {
-  if (!project) return `Project ${index + 1}`;
-  const id = (project.id || "").trim();
-  const name = (project.name || "").trim();
-  if (id && name) return `${id} - ${name}`;
-  return id || name || `Project ${index + 1}`;
-}
-
-function renderLightingScheduleProjectOptions(filterText = "") {
-  const select = document.getElementById("lightingScheduleProjectSelect");
-  if (!select) return;
-  select.innerHTML = "";
-  const terms = parseProjectSearchQuery(filterText);
-  const matches = db
-    .map((project, index) => ({
-      project,
-      index,
-      score: terms.length ? scoreProjectForPicker(project, terms) : 0,
-    }))
-    .filter(({ score }) => Number.isFinite(score))
-    .sort((a, b) => a.score - b.score || a.index - b.index);
-
-  matches.forEach(({ project, index }) => {
-    const option = el("option", {
-      value: String(index),
-      textContent: getLightingScheduleProjectLabel(project, index),
-    });
-    select.appendChild(option);
-  });
-  select.disabled = matches.length === 0;
-
-  if (!matches.length) {
-    lightingScheduleProjectIndex = null;
-    lightingScheduleSyncStatusMessage = "";
-    renderLightingSchedule(
-      null,
-      db.length
-        ? "No projects match that search."
-        : "Create a project to start a lighting fixture schedule."
-    );
-    return;
-  }
-
-  const availableIndexes = matches.map(({ index }) => index);
-  if (availableIndexes.includes(lightingScheduleProjectIndex)) {
-    select.value = String(lightingScheduleProjectIndex);
-    return;
-  }
-
-  const nextIndex = availableIndexes[0];
-  setLightingScheduleProject(nextIndex);
-}
-
-function getActiveLightingSchedule() {
-  if (lightingScheduleProjectIndex == null) return null;
-  const project = db[lightingScheduleProjectIndex];
-  if (!project) return null;
-  return ensureLightingSchedule(project).schedule;
-}
-
-function normalizeLightingSchedulePath(rawPath) {
-  if (!rawPath) return "";
-  let path = String(rawPath).trim().replace(/^['"]+|['"]+$/g, "");
-  if (!path) return "";
-  path = path.replace(/\//g, "\\").replace(/\\+$/g, "");
-  return path;
-}
-
-
-
-function extractLightingScheduleProjectIdFromPath(rawPath) {
-  const path = normalizeLightingSchedulePath(rawPath);
-  if (!path) return "";
-  const segments = path.split("\\").filter(Boolean);
-  for (let i = segments.length - 1; i >= 0; i -= 1) {
-    const match = segments[i].trim().match(LIGHTING_PROJECT_SEGMENT_REGEX);
-    if (match) return String(match[1] || "").trim();
-  }
-  return "";
-}
-
-function getLightingScheduleProjectId(project, schedule = null) {
-  const explicitId = String(project?.id || "").trim();
-  if (explicitId) return explicitId;
-
-  const pathCandidates = [
-    project?.path,
-    project?.localProjectPath,
-    project?.workroomRootPath,
-    schedule?.targetDwgPath,
-  ];
-  for (const candidate of pathCandidates) {
-    const extracted = extractLightingScheduleProjectIdFromPath(candidate);
-    if (extracted) return extracted;
-  }
-
-  const displayName = String(project?.name || project?.nick || "").trim();
-  return displayName ? `name:${displayName.toLowerCase()}` : "";
-}
-
-function getLightingScheduleLoadedVersion(schedule) {
-  const value = Number(schedule?._storeVersion);
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function markLightingScheduleDirty() {
-  lightingScheduleEditRevision += 1;
-  lightingScheduleSyncDirty = true;
-}
-
-function applyLightingScheduleRecordMetadata(schedule, record) {
-  if (!schedule || !record) return;
-  schedule._storeVersion = Number(record.version || 0);
-  schedule._storeUpdatedAtUtc = String(record.updatedAtUtc || "").trim();
-  schedule._storeUpdatedBy = String(record.updatedBy || "").trim();
-  schedule._tableHandle = String(record.tableHandle || "").trim();
-}
-
-function applyLightingScheduleRecordToProject(project, record) {
-  if (!project || !record?.schedule) return null;
-  const schedule = ensureLightingSchedule(project).schedule;
-  const canonical = buildCanonicalLightingSchedule(record.schedule);
-  schedule.rows = canonical.rows.map((row) => createLightingScheduleRow(row));
-  schedule.generalNotes = canonical.generalNotes;
-  schedule.notes = canonical.notes;
-  schedule.includeSymbolColumn = canonical.includeSymbolColumn === true;
-  schedule.targetDwgPath = normalizeLightingSchedulePath(record.targetDwgPath);
-  applyLightingScheduleRecordMetadata(schedule, record);
-  return schedule;
-}
-
-async function loadLightingScheduleFromCentralStore(
-  project,
-  { quiet = false, preserveStatus = false } = {}
-) {
-  const schedule = project ? ensureLightingSchedule(project).schedule : null;
-  if (!project || !schedule) return null;
-  if (!window.pywebview?.api?.get_lighting_schedule_record) return schedule;
-  const requestedRevision = lightingScheduleEditRevision;
-
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) {
-    if (!quiet) {
-      setLightingScheduleSyncStatus(
-        "Lighting schedule sync needs a project ID or a project-number path before it can use the central store."
-      );
-    }
-    return schedule;
-  }
-
-  try {
-    const response = await window.pywebview.api.get_lighting_schedule_record(
-      projectId
-    );
-    if (response?.status !== "success") {
-      throw new Error(response?.message || "Could not load lighting schedule.");
-    }
-    if (
-      getActiveLightingScheduleProject() !== project ||
-      getActiveLightingSchedule() !== schedule ||
-      lightingScheduleSyncDirty ||
-      lightingScheduleEditRevision !== requestedRevision
-    ) {
-      return schedule;
-    }
-    if (!response.exists || !response.data) {
-      schedule._storeVersion = 0;
-      schedule._storeUpdatedAtUtc = "";
-      schedule._storeUpdatedBy = "";
-      if (!preserveStatus && !quiet) {
-        setLightingScheduleSyncStatus(
-          "Central store is ready. The first save from desktop or AutoCAD will create the linked schedule record."
-        );
-      }
-      renderLightingSchedule(schedule);
-      return schedule;
-    }
-
-    const applied = applyLightingScheduleRecordToProject(project, response.data);
-    if (applied) {
-      lightingScheduleSyncDirty = false;
-      renderLightingSchedule(applied);
-      if (!preserveStatus && !quiet) {
-        setLightingScheduleSyncStatus(
-          `Loaded central schedule version ${response.data.version} for ${projectId}.`
-        );
-      }
-    }
-    return applied;
-  } catch (error) {
-    reportClientError("Failed to load lighting schedule from central store", error);
-    if (!quiet) {
-      setLightingScheduleSyncStatus(
-        `Central store load failed: ${error?.message || "Unknown error"}.`
-      );
-    }
-    return schedule;
-  }
-}
-
-function getFileNameFromPath(rawPath) {
-  const path = normalizeLightingSchedulePath(rawPath);
-  if (!path) return "";
-  const idx = path.lastIndexOf("\\");
-  if (idx < 0) return path;
-  return path.slice(idx + 1);
-}
-
-function getFolderFromPath(rawPath) {
-  const path = normalizeLightingSchedulePath(rawPath);
-  if (!path) return "";
-  const idx = path.lastIndexOf("\\");
-  if (idx <= 0) return "";
-  return path.slice(0, idx);
-}
-
-function getLightingScheduleSyncFilePathFromDwg(dwgPath) {
-  const folder = getFolderFromPath(dwgPath);
-  if (!folder) return "";
-  return `${folder}\\${LIGHTING_SCHEDULE_SYNC_FILE_NAME}`;
-}
-
-function formatLightingScheduleSyncTimestamp(rawValue) {
-  const value = String(rawValue || "").trim();
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString();
-}
-
-function buildLightingScheduleSyncDefaultMessage(project, schedule) {
-  if (!project || !schedule) {
-    return "Select a project to load its centralized lighting fixture schedule.";
-  }
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) {
-    return "Add a project ID or use a project-number path so the lighting schedule can use the shared central store.";
-  }
-  const targetDwgPath = normalizeLightingSchedulePath(schedule.targetDwgPath);
-  const segments = [];
-  segments.push(`Central key: ${projectId}`);
-  if (getLightingScheduleLoadedVersion(schedule) > 0) {
-    segments.push(`Version: ${getLightingScheduleLoadedVersion(schedule)}`);
-  }
-  if (schedule._storeUpdatedAtUtc) {
-    segments.push(
-      `Last update: ${formatLightingScheduleSyncTimestamp(
-        schedule._storeUpdatedAtUtc
-      )}`
-    );
-  }
-  if (schedule._storeUpdatedBy) {
-    segments.push(`Updated by: ${schedule._storeUpdatedBy}`);
-  }
-  if (targetDwgPath) {
-    segments.push(`Target DWG: ${targetDwgPath}`);
-  } else {
-    segments.push("Choose Target DWG to bind a drawing for AutoCAD table updates.");
-  }
-  segments.push("Run LFS in AutoCAD to place, link, or edit the same schedule.");
-  return segments.join(" ");
-}
-
-function setLightingScheduleSyncStatus(message) {
-  lightingScheduleSyncStatusMessage = String(message || "").trim();
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  renderLightingScheduleSyncControls(project, schedule);
-}
-
-function renderLightingScheduleSyncControls(project, schedule) {
-  const targetInput = document.getElementById("lightingScheduleTargetDwg");
-  const browseBtn = document.getElementById("lightingScheduleBrowseDwg");
-  const clearBtn = document.getElementById("lightingScheduleClearDwg");
-  const pullBtn = document.getElementById("lightingSchedulePullBtn");
-  const pushBtn = document.getElementById("lightingSchedulePushBtn");
-  const statusEl = document.getElementById("lightingScheduleSyncStatus");
-  if (!targetInput && !statusEl) return;
-
-  const hasProject = !!project && !!schedule;
-  const targetPath = hasProject
-    ? normalizeLightingSchedulePath(schedule.targetDwgPath)
-    : "";
-
-  if (targetInput) {
-    targetInput.value = targetPath;
-    targetInput.title = targetPath || "";
-    targetInput.disabled = !hasProject;
-  }
-  if (browseBtn) browseBtn.disabled = !hasProject;
-  if (clearBtn) clearBtn.disabled = !hasProject || !targetPath;
-  if (pullBtn) {
-    pullBtn.disabled = !hasProject || lightingScheduleSyncSaving;
-    pullBtn.textContent = "Reload";
-    pullBtn.title = "Reload the schedule from the central store";
-  }
-  if (pushBtn) {
-    pushBtn.disabled = !hasProject || lightingScheduleSyncSaving;
-    pushBtn.textContent = "Save Now";
-    pushBtn.title = "Write the current schedule to the central store immediately";
-  }
-
-  if (statusEl) {
-    statusEl.textContent =
-      lightingScheduleSyncStatusMessage ||
-      buildLightingScheduleSyncDefaultMessage(project, schedule);
-  }
-}
-
-function updateLightingScheduleTargetDwgPath(project, schedule, dwgPath) {
-  if (!project || !schedule) return;
-  const normalizedPath = normalizeLightingSchedulePath(dwgPath);
-  schedule.targetDwgPath = normalizedPath;
-  schedule.lastSyncFilePath = normalizedPath
-    ? getLightingScheduleSyncFilePathFromDwg(normalizedPath)
-    : "";
-}
-
-function stopLightingScheduleSyncWatcher() {
-  if (lightingScheduleSyncPollTimer) {
-    clearInterval(lightingScheduleSyncPollTimer);
-    lightingScheduleSyncPollTimer = null;
-  }
-}
-
-function startLightingScheduleSyncWatcher() {
-  stopLightingScheduleSyncWatcher();
-  if (!window.pywebview?.api?.get_lighting_schedule_version) return;
-  lightingScheduleSyncPollTimer = setInterval(() => {
-    pollLightingScheduleCentralStore();
-  }, 2500);
-}
-
-async function pollLightingScheduleCentralStore() {
-  const dlg = document.getElementById("lightingScheduleDlg");
-  if (!dlg?.open || lightingScheduleSyncDirty || lightingScheduleSyncSaving) {
-    return;
-  }
-
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) return;
-
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) return;
-
-  try {
-    const response = await window.pywebview.api.get_lighting_schedule_version(
-      projectId
-    );
-    if (response?.status !== "success") return;
-    const versionInfo = response.data || {};
-    const remoteVersion = Number(versionInfo.version || 0);
-    if (
-      !versionInfo.exists ||
-      remoteVersion <= getLightingScheduleLoadedVersion(schedule)
-    ) {
-      return;
-    }
-
-    await loadLightingScheduleFromCentralStore(project, {
-      quiet: true,
-      preserveStatus: true,
-    });
-    setLightingScheduleSyncStatus(
-      `Detected external lighting schedule update. Reloaded central version ${remoteVersion}.`
-    );
-  } catch (error) {
-    console.warn("Lighting schedule central-store poll failed:", error);
-  }
-}
-
-async function persistActiveLightingSchedule({
-  reason = "save",
-  showStatus = false,
-  showToast = false,
-} = {}) {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) return null;
-  if (!window.pywebview?.api?.save_lighting_schedule_record) return schedule;
-  if (lightingScheduleSyncSaving) {
-    lightingScheduleSavePending = true;
-    return null;
-  }
-
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) {
-    const message =
-      "Lighting schedule sync needs a project ID or a project-number path before it can save to the central store.";
-    setLightingScheduleSyncStatus(message);
-    if (showToast) toast(message);
-    return null;
-  }
-
-  const savedRevision = lightingScheduleEditRevision;
-  const canonicalSchedule = buildCanonicalLightingSchedule(schedule);
-  try {
-    lightingScheduleSyncSaving = true;
-    renderLightingScheduleSyncControls(project, schedule);
-    const response = await window.pywebview.api.save_lighting_schedule_record(
-      projectId,
-      {
-        schedule: canonicalSchedule,
-        targetDwgPath: normalizeLightingSchedulePath(schedule.targetDwgPath),
-        tableHandle: String(schedule._tableHandle || "").trim(),
-        expectedVersion: getLightingScheduleLoadedVersion(schedule),
-        updatedBy: "desktop",
-      }
-    );
-    if (response?.status !== "success" || !response.data) {
-      throw new Error(response?.message || "Could not save lighting schedule.");
-    }
-
-    applyLightingScheduleRecordMetadata(schedule, response.data);
-    if (
-      getActiveLightingScheduleProject() === project &&
-      getActiveLightingSchedule() === schedule
-    ) {
-      if (lightingScheduleEditRevision === savedRevision) {
-        lightingScheduleSyncDirty = false;
-      } else {
-        lightingScheduleSavePending = true;
-      }
-      renderLightingScheduleSyncControls(project, schedule);
-    }
-
-    if (showStatus) {
-      const conflictMessage = response.data.conflict
-        ? ` Central version ${response.data.previousVersion} was overwritten by this ${reason}.`
-        : "";
-      setLightingScheduleSyncStatus(
-        `Saved lighting schedule to the central store as version ${response.data.version}.${conflictMessage}`
-      );
-    }
-    if (showToast) {
-      toast("Lighting schedule saved.");
-    }
-    return response.data;
-  } catch (error) {
-    reportClientError("Failed to save lighting schedule to central store", error);
-    if (showStatus || showToast) {
-      setLightingScheduleSyncStatus(
-        `Lighting schedule save failed: ${error?.message || "Unknown error"}.`
-      );
-    }
-    if (showToast) {
-      toast("Lighting schedule save failed.");
-    }
-    return null;
-  } finally {
-    lightingScheduleSyncSaving = false;
-    renderLightingScheduleSyncControls(project, schedule);
-    if (lightingScheduleSavePending) {
-      lightingScheduleSavePending = false;
-      setTimeout(() => {
-        persistActiveLightingSchedule({ reason: "pending edit" });
-      }, 0);
-    }
-  }
-}
-
-
-
-
-
-
-
-async function browseLightingScheduleTargetDwg() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) {
-    toast("Select a project first.");
-    return;
-  }
-  if (!window.pywebview?.api?.select_files) {
-    toast("File picker is unavailable.");
-    return;
-  }
-
-  try {
-    const result = await window.pywebview.api.select_files({
-      allow_multiple: false,
-      file_types: ["Drawing Files (*.dwg)"],
-    });
-    if (result?.status !== "success" || !Array.isArray(result.paths) || !result.paths.length) {
-      return;
-    }
-    updateLightingScheduleTargetDwgPath(project, schedule, result.paths[0]);
-    lightingScheduleSyncStatusMessage = "";
-    renderLightingScheduleSyncControls(project, schedule);
-    await persistActiveLightingSchedule({
-      reason: "target DWG update",
-      showStatus: true,
-    });
-  } catch (error) {
-    reportClientError("Failed to browse target DWG", error);
-    toast("Unable to select DWG path.");
-  }
-}
-
-async function clearLightingScheduleTargetDwg() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) return;
-  updateLightingScheduleTargetDwgPath(project, schedule, "");
-  lightingScheduleSyncStatusMessage = "";
-  renderLightingScheduleSyncControls(project, schedule);
-  await persistActiveLightingSchedule({
-    reason: "target DWG cleared",
-    showStatus: true,
-  });
-}
-
-async function pullLightingScheduleFromAutoCAD() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) {
-    toast("Select a project first.");
-    return;
-  }
-  if (lightingScheduleSyncDirty) {
-    const overwrite = await confirmAction("Your unsaved edits here are lost, and the central schedule loads.", {
-      title: "Reload the central schedule?",
-      confirmLabel: "Discard and reload",
-      danger: true,
-    });
-    if (!overwrite) return;
-    debouncedSaveLightingSchedule.cancel();
-    lightingScheduleSyncDirty = false;
-  }
-  await loadLightingScheduleFromCentralStore(project, { quiet: false });
-  toast("Lighting schedule reloaded from the central store.");
-}
-
-async function pushLightingScheduleToAutoCAD() {
-  await persistActiveLightingSchedule({
-    reason: "manual save",
-    showStatus: true,
-    showToast: true,
-  });
-}
-
-function appendLightingPlanTableCell(row, value) {
-  const cell = document.createElement("td");
-  cell.textContent = String(value ?? "");
-  row.appendChild(cell);
-}
-
-function formatLightingPlanWatts(value) {
-  const watts = Number(value);
-  if (!Number.isFinite(watts)) return "—";
-  return `${watts.toLocaleString(undefined, { maximumFractionDigits: 2 })} W`;
-}
-
-function renderLightingPlanReview(record = lightingPlanRecord, message = "") {
-  const project = getActiveLightingScheduleProject();
-  const status = document.getElementById("lightingPlanStatus");
-  const review = document.getElementById("lightingPlanReview");
-  const metrics = document.getElementById("lightingPlanMetrics");
-  const fixtureBody = document.getElementById("lightingPlanFixtureCounts");
-  const circuitBody = document.getElementById("lightingPlanCircuits");
-  const warningsWrap = document.getElementById("lightingPlanWarnings");
-  const importBtn = document.getElementById("lightingPlanImportBtn");
-  const exportBtn = document.getElementById("lightingPlanExportBtn");
-
-  if (importBtn) importBtn.disabled = !project || lightingPlanLoading;
-  const analysis = record?.analysis;
-  const hasAnalysis = !!analysis && typeof analysis === "object";
-  if (exportBtn) {
-    exportBtn.disabled =
-      !project || lightingPlanLoading || !hasAnalysis || !analysis.canGenerate;
-  }
-
-  if (status) {
-    if (message) {
-      status.textContent = message;
-    } else if (!project) {
-      status.textContent = "Select a project to review a lighting plan scan.";
-    } else if (lightingPlanLoading) {
-      status.textContent = "Loading lighting plan analysis…";
-    } else if (!hasAnalysis) {
-      status.textContent =
-        "Run LIGHTPLANSCAN in AutoCAD, then import ACIESLightingPlan.snapshot.json.";
-    } else {
-      const segments = [];
-      if (record.snapshotPath) segments.push(`Scan: ${record.snapshotPath}`);
-      if (record.instructionPath)
-        segments.push(`CAD tags: ${record.instructionPath}`);
-      if (record.updatedAtUtc) {
-        const parsed = new Date(record.updatedAtUtc);
-        segments.push(
-          `Updated: ${Number.isNaN(parsed.getTime()) ? record.updatedAtUtc : parsed.toLocaleString()}`
-        );
-      }
-      status.textContent = segments.join(" • ") || "Lighting plan analysis loaded.";
-    }
-  }
-
-  if (review) review.hidden = !hasAnalysis;
-  if (!hasAnalysis) {
-    if (metrics) metrics.innerHTML = "";
-    if (fixtureBody) fixtureBody.innerHTML = "";
-    if (circuitBody) circuitBody.innerHTML = "";
-    if (warningsWrap) warningsWrap.innerHTML = "";
-    return;
-  }
-
-  const summary = analysis.summary || {};
-  if (metrics) {
-    metrics.innerHTML = "";
-    [
-      [summary.roomCount || 0, "Rooms"],
-      [summary.fixtureCount || 0, "Fixtures"],
-      [summary.fixtureTypeCount || 0, "Types"],
-      [summary.circuitCount || 0, "Circuits"],
-      [formatLightingPlanWatts(summary.totalWatts || 0), "Connected Load"],
-      [
-        `${summary.errorCount || 0} / ${summary.warningCount || 0}`,
-        "Errors / Warnings",
-      ],
-    ].forEach(([value, label]) => {
-      const card = el("div", { className: "lighting-plan-metric" });
-      card.append(
-        el("span", {
-          className: "lighting-plan-metric-value",
-          textContent: value,
-        }),
-        el("span", {
-          className: "lighting-plan-metric-label",
-          textContent: label,
-        })
-      );
-      metrics.appendChild(card);
-    });
-  }
-
-  if (fixtureBody) {
-    fixtureBody.innerHTML = "";
-    (analysis.fixtureCounts || []).forEach((item) => {
-      const row = document.createElement("tr");
-      appendLightingPlanTableCell(row, item.mark);
-      appendLightingPlanTableCell(row, item.description || "—");
-      appendLightingPlanTableCell(row, item.quantity);
-      appendLightingPlanTableCell(row, formatLightingPlanWatts(item.totalWatts));
-      fixtureBody.appendChild(row);
-    });
-  }
-
-  if (circuitBody) {
-    circuitBody.innerHTML = "";
-    (analysis.circuits || []).forEach((item) => {
-      const row = document.createElement("tr");
-      appendLightingPlanTableCell(row, item.panel || "—");
-      appendLightingPlanTableCell(row, item.circuit || "—");
-      appendLightingPlanTableCell(row, item.fixtureCount);
-      appendLightingPlanTableCell(row, formatLightingPlanWatts(item.totalWatts));
-      appendLightingPlanTableCell(row, item.description || "LIGHTING");
-      circuitBody.appendChild(row);
-    });
-  }
-
-  if (warningsWrap) {
-    warningsWrap.innerHTML = "";
-    const warnings = Array.isArray(analysis.warnings) ? analysis.warnings : [];
-    if (!warnings.length) {
-      warningsWrap.appendChild(
-        el("div", {
-          className: "tiny muted",
-          textContent: "No validation issues found. CAD tag preparation is ready.",
-        })
-      );
-    } else {
-      warnings.forEach((warning) => {
-        const item = el("div", {
-          className: `lighting-plan-warning${warning.severity === "error" ? " is-error" : ""}`,
-        });
-        item.append(
-          el("span", {
-            className: "lighting-plan-warning-code",
-            textContent: warning.code || warning.severity || "warning",
-          }),
-          document.createTextNode(warning.message || "Validation issue")
-        );
-        warningsWrap.appendChild(item);
-      });
-    }
-  }
-}
-
-async function loadLightingPlanRecord(project = getActiveLightingScheduleProject()) {
-  lightingPlanRecord = null;
-  if (!project) {
-    renderLightingPlanReview(null);
-    return;
-  }
-  if (!window.pywebview?.api?.get_lighting_plan_record) {
-    renderLightingPlanReview(
-      null,
-      "Desktop backend is missing the lighting plan analysis API."
-    );
-    return;
-  }
-  const schedule = ensureLightingSchedule(project).schedule;
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) {
-    renderLightingPlanReview(null, "This project has no resolvable project ID.");
-    return;
-  }
-  lightingPlanLoading = true;
-  renderLightingPlanReview(null);
-  try {
-    const response = await window.pywebview.api.get_lighting_plan_record(projectId);
-    if (getActiveLightingScheduleProject() !== project) return;
-    if (response?.status !== "success") {
-      throw new Error(response?.message || "Failed to load lighting plan analysis.");
-    }
-    lightingPlanRecord = response.exists ? response.data : null;
-  } catch (error) {
-    reportClientError("Failed to load lighting plan analysis", error);
-    renderLightingPlanReview(null, error?.message || "Failed to load lighting plan analysis.");
-    return;
-  } finally {
-    lightingPlanLoading = false;
-  }
-  renderLightingPlanReview(lightingPlanRecord);
-}
-
-async function importLightingPlanSnapshot() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) {
-    toast("Select a project first.");
-    return;
-  }
-  if (!window.pywebview?.api?.select_files || !window.pywebview?.api?.import_lighting_plan_snapshot) {
-    toast("Desktop backend is missing the lighting plan import API.");
-    return;
-  }
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId) {
-    toast("The selected project has no project ID.");
-    return;
-  }
-  try {
-    await persistActiveLightingSchedule({ reason: "lighting plan import" });
-    const targetPath = normalizeLightingSchedulePath(schedule.targetDwgPath);
-    const defaultDirectory = targetPath
-      ? targetPath.replace(/[\\/][^\\/]+$/, "")
-      : undefined;
-    const selection = await window.pywebview.api.select_files({
-      allow_multiple: false,
-      file_types: ["Lighting Plan Snapshot (*.snapshot.json;*.json)"],
-      default_directory: defaultDirectory,
-    });
-    if (selection?.status !== "success" || !selection.paths?.length) return;
-    lightingPlanLoading = true;
-    renderLightingPlanReview(
-      lightingPlanRecord,
-      "Importing scan and calculating room, fixture, and circuit results…"
-    );
-    const response = await window.pywebview.api.import_lighting_plan_snapshot(
-      projectId,
-      selection.paths[0]
-    );
-    if (response?.status !== "success") {
-      throw new Error(response?.message || "Lighting plan import failed.");
-    }
-    lightingPlanRecord = response.data;
-    toast(
-      `Imported ${response.data?.analysis?.summary?.fixtureCount || 0} lighting fixtures.`
-    );
-  } catch (error) {
-    reportClientError("Failed to import lighting plan snapshot", error);
-    toast(`Lighting plan import failed: ${error?.message || "Unknown error."}`);
-  } finally {
-    lightingPlanLoading = false;
-    renderLightingPlanReview(lightingPlanRecord);
-  }
-}
-
-async function exportLightingPlanInstructions() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  if (!project || !schedule) {
-    toast("Select a project first.");
-    return;
-  }
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  if (!projectId || !window.pywebview?.api?.export_lighting_plan_instructions) {
-    toast("Desktop backend is missing the lighting plan export API.");
-    return;
-  }
-  lightingPlanLoading = true;
-  renderLightingPlanReview(lightingPlanRecord, "Preparing idempotent CAD tag instructions…");
-  try {
-    const response = await window.pywebview.api.export_lighting_plan_instructions(
-      projectId
-    );
-    if (response?.status !== "success") {
-      throw new Error(response?.message || "Could not prepare CAD tags.");
-    }
-    lightingPlanRecord = response.data;
-    toast(`Prepared ${response.tagCount || 0} fixture tags for LIGHTPLANAPPLY.`);
-  } catch (error) {
-    reportClientError("Failed to prepare lighting plan CAD tags", error);
-    toast(`CAD tag preparation failed: ${error?.message || "Unknown error."}`);
-  } finally {
-    lightingPlanLoading = false;
-    renderLightingPlanReview(lightingPlanRecord);
-  }
-}
-
-function getLightingTemplates() {
-  return Array.isArray(userSettings.lightingTemplates)
-    ? userSettings.lightingTemplates
-    : [];
-}
-
-function setLightingTemplates(templates) {
-  userSettings.lightingTemplates = templates;
-  debouncedSaveUserSettings();
-}
-
-function saveLightingTemplateFromRow(row) {
-  const mark = String(row?.mark || "").trim();
-  if (!mark) {
-    toast("Enter a Mark before saving a template.");
-    return;
-  }
-  const template = createLightingScheduleRow({
-    ...row,
-    mark,
-  });
-  const templates = [...getLightingTemplates()];
-  const key = mark.toLowerCase();
-  const existingIndex = templates.findIndex(
-    (item) => String(item?.mark || "").trim().toLowerCase() === key
-  );
-  if (existingIndex >= 0) templates[existingIndex] = template;
-  else templates.push(template);
-  setLightingTemplates(templates);
-  renderLightingTemplateList(lightingTemplateQuery);
-  toast(`Saved template for mark ${mark}.`);
-}
-
-function addLightingTemplateToSchedule(template) {
-  const schedule = getActiveLightingSchedule();
-  if (!schedule) return;
-  schedule.rows.push(createLightingScheduleRow(template));
-  renderLightingScheduleRows(schedule);
-  markLightingScheduleDirty();
-  debouncedSaveLightingSchedule();
-}
-
-function renderLightingTemplateList(filterText = "") {
-  const list = document.getElementById("lightingTemplateList");
-  if (!list) return;
-  list.innerHTML = "";
-
-  const templates = getLightingTemplates();
-  const query = String(filterText || "").trim().toLowerCase();
-  const filtered = templates.filter((template) => {
-    if (!query) return true;
-    const haystack = [
-      template?.mark,
-      template?.description,
-      template?.manufacturer,
-      template?.modelNumber,
-      template?.mounting,
-    ]
-      .map((value) => String(value || "").toLowerCase())
-      .join(" ");
-    return haystack.includes(query);
-  });
-
-  if (!filtered.length) {
-    list.appendChild(
-      el("div", {
-        className: "tiny muted",
-        textContent: templates.length
-          ? "No templates match that search."
-          : "No templates saved yet.",
-      })
-    );
-    return;
-  }
-
-  filtered.forEach((template) => {
-    const item = el("div", { className: "lighting-template-item" });
-    const meta = el("div", { className: "lighting-template-meta" }, [
-      el("div", {
-        className: "lighting-template-mark",
-        textContent: template.mark || "Untitled",
-      }),
-      el("div", {
-        className: "lighting-template-desc",
-        textContent: template.description || template.manufacturer || "",
-      }),
-    ]);
-    const addBtn = el("button", {
-      className: "btn tiny",
-      textContent: "Add",
-      onclick: () => addLightingTemplateToSchedule(template),
-    });
-    item.append(meta, addBtn);
-    list.appendChild(item);
-  });
-}
-
-function getLightingScheduleSymbolOwnerKey() {
-  const project = getActiveLightingScheduleProject();
-  const schedule = getActiveLightingSchedule();
-  const projectId = getLightingScheduleProjectId(project, schedule);
-  return `lighting_${projectId || "shared"}`;
-}
-
-function getLightingScheduleClipboardImageFiles(clipboardData) {
-  if (!clipboardData) return [];
-  const files = Array.from(clipboardData.files || []).filter((file) =>
-    String(file?.type || "").toLowerCase().startsWith("image/")
-  );
-  if (files.length) return files;
-  return Array.from(clipboardData.items || [])
-    .map((item) => item.getAsFile?.())
-    .filter((file) => String(file?.type || "").toLowerCase().startsWith("image/"));
-}
-
-function clearLightingScheduleSymbolPasteTarget() {
-  lightingScheduleSymbolPasteTarget?.cell?.classList.remove("is-paste-target");
-  lightingScheduleSymbolPasteTarget = null;
-}
-
-// The user pasted an image while the dialog is open but no symbol cell is
-// armed; without feedback the paste looks like a silent failure.
-function notifyLightingScheduleSymbolPasteWithoutTarget(event) {
-  if (event.target?.closest?.("textarea, input")) return;
-  const files = getLightingScheduleClipboardImageFiles(event.clipboardData);
-  if (!files.length) return;
-  toast("Click a symbol cell first, then press Ctrl+V to paste the image.");
-}
-
-function activateLightingScheduleSymbolPasteTarget(row, cell) {
-  if (!row || !cell) return;
-  if (lightingScheduleSymbolPasteTarget?.cell !== cell) {
-    clearLightingScheduleSymbolPasteTarget();
-  }
-  lightingScheduleSymbolPasteTarget = { row, cell };
-  cell.classList.add("is-paste-target");
-  cell.focus({ preventScroll: true });
-}
-
-function handleLightingScheduleSymbolPaste(event) {
-  if (event.defaultPrevented) return;
-  const dialog = document.getElementById("lightingScheduleDlg");
-  if (!dialog?.open) return;
-  if (!lightingScheduleSymbolPasteTarget) {
-    notifyLightingScheduleSymbolPasteWithoutTarget(event);
-    return;
-  }
-  const { row, cell } = lightingScheduleSymbolPasteTarget;
-  const schedule = getActiveLightingSchedule();
-  if (!cell?.isConnected || !schedule?.rows?.includes(row)) {
-    clearLightingScheduleSymbolPasteTarget();
-    notifyLightingScheduleSymbolPasteWithoutTarget(event);
-    return;
-  }
-
-  const files = getLightingScheduleClipboardImageFiles(event.clipboardData);
-  if (!files.length) {
-    toast("The clipboard does not contain a supported image.");
-    return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  saveLightingScheduleSymbol(row, files[0]);
-}
-
-async function saveLightingScheduleSymbol(row, file) {
-  if (!row || !file) return;
-  const mime = String(file.type || "").toLowerCase();
-  const supported = ["image/png", "image/jpeg", "image/jpg", "image/bmp", "image/webp"];
-  if (!supported.includes(mime)) {
-    toast("Use a PNG, JPEG, BMP, or WebP symbol image.");
-    return;
-  }
-  if (Number(file.size || 0) > LIGHTING_SCHEDULE_SYMBOL_MAX_BYTES) {
-    toast("Symbol images must be 2 MB or smaller.");
-    return;
-  }
-  if (!window.pywebview?.api?.save_page_asset) {
-    toast("Image storage is unavailable.");
-    return;
-  }
-
-  try {
-    const dataUrl = await readFileAsDataUrl(file);
-    const result = await window.pywebview.api.save_page_asset(
-      getLightingScheduleSymbolOwnerKey(),
-      dataUrl,
-      file.name || "lighting-symbol.png"
-    );
-    if (result?.status !== "success" || !result.assetPath) {
-      throw new Error(result?.message || "Could not save symbol image.");
-    }
-    row.symbolAssetPath = result.assetPath;
-    row.symbolAlt = String(file.name || "Lighting symbol").trim();
-    markLightingScheduleDirty();
-    renderLightingScheduleRows(getActiveLightingSchedule());
-    debouncedSaveLightingSchedule();
-    toast("Symbol image added.");
-  } catch (error) {
-    reportClientError("Failed to save lighting symbol", error);
-    toast(error?.message || "Could not save symbol image.");
-  }
-}
-
-async function hydrateLightingScheduleSymbol(img, assetPath) {
-  if (!img || !assetPath) return;
-  if (assetPath.startsWith("assets/")) {
-    img.src = assetPath;
-    return;
-  }
-  if (!window.pywebview?.api?.get_page_asset) return;
-  try {
-    const result = await window.pywebview.api.get_page_asset(assetPath, 320);
-    if (result?.status === "success" && result.dataUrl) {
-      img.src = result.dataUrl;
-      return;
-    }
-    img.alt = "Symbol unavailable";
-    img.classList.add("lighting-symbol-missing");
-  } catch (error) {
-    console.warn("Lighting symbol hydration failed:", error);
-    img.alt = "Symbol unavailable";
-    img.classList.add("lighting-symbol-missing");
-  }
-}
-
-function renderLightingScheduleSymbolCell(row) {
-  const td = document.createElement("td");
-  td.className = "lighting-schedule-symbol-cell";
-  td.tabIndex = 0;
-  td.title = "Click this symbol, then press Ctrl+V to paste a screenshot.";
-
-  const preview = document.createElement("div");
-  preview.className = "lighting-schedule-symbol-preview";
-  if (row.symbolAssetPath) {
-    const img = document.createElement("img");
-    img.alt = row.symbolAlt || `${row.mark || "Fixture"} symbol`;
-    preview.appendChild(img);
-    hydrateLightingScheduleSymbol(img, row.symbolAssetPath);
-  } else {
-    preview.textContent = "Click + Ctrl+V";
-    preview.classList.add("is-empty");
-  }
-
-  const actions = document.createElement("div");
-  actions.className = "lighting-schedule-symbol-actions";
-  const fileInput = document.createElement("input");
-  fileInput.type = "file";
-  fileInput.accept = "image/png,image/jpeg,image/bmp,image/webp";
-  fileInput.hidden = true;
-  fileInput.addEventListener("change", () => {
-    const file = fileInput.files?.[0];
-    if (file) saveLightingScheduleSymbol(row, file);
-    fileInput.value = "";
-  });
-  const chooseBtn = document.createElement("button");
-  chooseBtn.type = "button";
-  chooseBtn.className = "lighting-schedule-symbol-button";
-  chooseBtn.textContent = row.symbolAssetPath ? "Replace" : "Choose";
-  chooseBtn.addEventListener("click", () => fileInput.click());
-  actions.appendChild(chooseBtn);
-  if (row.symbolAssetPath) {
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "lighting-schedule-symbol-button danger";
-    removeBtn.textContent = "Remove";
-    removeBtn.addEventListener("click", () => {
-      row.symbolAssetPath = "";
-      row.symbolAlt = "";
-      markLightingScheduleDirty();
-      renderLightingScheduleRows(getActiveLightingSchedule());
-      debouncedSaveLightingSchedule();
-    });
-    actions.appendChild(removeBtn);
-  }
-
-  td.addEventListener("click", (event) => {
-    if (event.target.closest("button, input")) return;
-    activateLightingScheduleSymbolPasteTarget(row, td);
-  });
-  td.addEventListener("focus", () => activateLightingScheduleSymbolPasteTarget(row, td));
-  td.append(preview, actions, fileInput);
-  return td;
-}
-
-function renderLightingScheduleRows(schedule) {
-  const body = document.getElementById("lightingScheduleRows");
-  if (!body) return;
-  clearLightingScheduleSymbolPasteTarget();
-  body.innerHTML = "";
-  const fragment = document.createDocumentFragment();
-  const textareasToResize = [];
-  schedule.rows.forEach((row, rowIndex) => {
-    const tr = document.createElement("tr");
-    LIGHTING_SCHEDULE_FIELDS.forEach((field) => {
-      if (field === "description") {
-        tr.appendChild(renderLightingScheduleSymbolCell(row));
-      }
-      const td = document.createElement("td");
-      const input = document.createElement("textarea");
-      input.rows = 1;
-      input.value = row[field] ?? "";
-      input.addEventListener("input", (e) => {
-        row[field] = e.target.value;
-        autoResizeTextarea(input);
-        markLightingScheduleDirty();
-        debouncedSaveLightingSchedule();
-      });
-      textareasToResize.push(input);
-      if (field === "notes") {
-        const wrap = document.createElement("div");
-        wrap.className = "lighting-schedule-row-notes";
-        wrap.appendChild(input);
-        const actions = document.createElement("div");
-        actions.className = "lighting-schedule-row-actions";
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "lighting-schedule-template-save";
-        saveBtn.textContent = "S";
-        saveBtn.title = "Save template";
-        saveBtn.setAttribute("aria-label", "Save template");
-        saveBtn.addEventListener("click", () =>
-          saveLightingTemplateFromRow(row)
-        );
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "lighting-schedule-remove";
-        removeBtn.textContent = "X";
-        removeBtn.title = "Remove row";
-        removeBtn.setAttribute("aria-label", "Remove row");
-        removeBtn.addEventListener("click", () =>
-          removeLightingScheduleRow(rowIndex)
-        );
-        actions.append(saveBtn, removeBtn);
-        wrap.appendChild(actions);
-        td.appendChild(wrap);
-      } else {
-        td.appendChild(input);
-      }
-      tr.appendChild(td);
-    });
-    fragment.appendChild(tr);
-  });
-  body.appendChild(fragment);
-  if (textareasToResize.length) {
-    // Batch all resets -> reads -> writes in one rAF to avoid O(rows * cols) forced reflows.
-    requestAnimationFrame(() => {
-      for (let i = 0; i < textareasToResize.length; i += 1) {
-        textareasToResize[i].style.height = "auto";
-      }
-      const heights = textareasToResize.map((ta) => Math.max(ta.scrollHeight, 26));
-      for (let i = 0; i < textareasToResize.length; i += 1) {
-        textareasToResize[i].style.height = `${heights[i]}px`;
-      }
-    });
-  }
-}
-
-function renderLightingSchedule(
-  schedule,
-  emptyMessage = "Create a project to start a lighting fixture schedule."
-) {
-  const emptyState = document.getElementById("lightingScheduleEmptyState");
-  const tableWrap = document.getElementById("lightingScheduleTableWrap");
-  const addRowBtn = document.getElementById("lightingScheduleAddRow");
-  const starterBtn = document.getElementById(
-    "lightingScheduleInsertResidentialStarter"
-  );
-  const generalNotes = document.getElementById("lightingScheduleGeneralNotes");
-  const notes = document.getElementById("lightingScheduleNotes");
-
-  if (!schedule) {
-    if (emptyState) {
-      emptyState.textContent = emptyMessage;
-      emptyState.hidden = false;
-    }
-    if (tableWrap) tableWrap.hidden = true;
-    if (addRowBtn) addRowBtn.disabled = true;
-    if (starterBtn) starterBtn.disabled = true;
-    if (generalNotes) {
-      generalNotes.value = "";
-      autoResizeTextarea(generalNotes);
-    }
-    if (notes) {
-      notes.value = "";
-      autoResizeTextarea(notes);
-    }
-    renderLightingScheduleSyncControls(null, null);
-    lightingPlanRecord = null;
-    renderLightingPlanReview(null);
-    return;
-  }
-
-  if (emptyState) emptyState.hidden = true;
-  if (tableWrap) tableWrap.hidden = false;
-  if (addRowBtn) addRowBtn.disabled = false;
-  if (starterBtn) starterBtn.disabled = false;
-  if (generalNotes) {
-    generalNotes.value = schedule.generalNotes ?? "";
-    autoResizeTextarea(generalNotes);
-  }
-  if (notes) {
-    notes.value = schedule.notes ?? "";
-    autoResizeTextarea(notes);
-  }
-  renderLightingScheduleRows(schedule);
-  renderLightingScheduleSyncControls(getActiveLightingScheduleProject(), schedule);
-}
-
-async function setLightingScheduleProject(index) {
-  if (!Number.isInteger(index) || !db[index]) {
-    lightingScheduleProjectIndex = null;
-    lightingScheduleSyncStatusMessage = "";
-    lightingScheduleSyncDirty = false;
-    lightingPlanRecord = null;
-    renderLightingSchedule(null);
-    return;
-  }
-  lightingScheduleProjectIndex = index;
-  lightingScheduleSyncStatusMessage = "";
-  lightingScheduleSyncDirty = false;
-  const select = document.getElementById("lightingScheduleProjectSelect");
-  if (select) select.value = String(index);
-  const { schedule, created } = ensureLightingSchedule(db[index]);
-  if (created) save();
-  renderLightingSchedule(schedule);
-  await loadLightingScheduleFromCentralStore(db[index], { quiet: false });
-  await loadLightingPlanRecord(db[index]);
-}
-
-function isLightingScheduleRowBlank(row) {
-  if (!row || row.symbolAssetPath) return false;
-  return LIGHTING_SCHEDULE_FIELDS.every(
-    (field) => !String(row[field] || "").trim()
-  );
-}
-
-async function insertCaliforniaResidentialLightingStarter() {
-  const schedule = getActiveLightingSchedule();
-  if (!schedule) {
-    toast("Select a project first.");
-    return;
-  }
-
-  const existingKeys = new Set(
-    schedule.rows
-      .map((row) => String(row?.starterFixtureKey || "").trim())
-      .filter(Boolean)
-  );
-  const rowsToInsert = LIGHTING_SCHEDULE_CA_RESIDENTIAL_STARTER.filter(
-    (row) => !existingKeys.has(row.starterFixtureKey)
-  );
-  if (!rowsToInsert.length) {
-    toast("The CA residential starter is already in this schedule.");
-    return;
-  }
-
-  const hasOnlyBlankRow =
-    schedule.rows.length === 1 && isLightingScheduleRowBlank(schedule.rows[0]);
-  if (!hasOnlyBlankRow) {
-    const approved = await confirmAction("Existing rows are not changed.", {
-      title: `Add ${rowsToInsert.length} CA residential fixture rows?`,
-      confirmLabel: "Add rows",
-    });
-    if (!approved) return;
-  }
-
-  const starterRows = rowsToInsert.map((row) => createLightingScheduleRow(row));
-  if (hasOnlyBlankRow) schedule.rows = starterRows;
-  else schedule.rows.push(...starterRows);
-
-  if (schedule.generalNotes === LIGHTING_SCHEDULE_DEFAULT_GENERAL_NOTES) {
-    schedule.generalNotes = LIGHTING_SCHEDULE_CA_RESIDENTIAL_GENERAL_NOTES;
-  }
-  if (schedule.notes === LIGHTING_SCHEDULE_DEFAULT_NOTES) {
-    schedule.notes = LIGHTING_SCHEDULE_CA_RESIDENTIAL_NOTES;
-  }
-
-  markLightingScheduleDirty();
-  renderLightingSchedule(schedule);
-  debouncedSaveLightingSchedule();
-  toast(`Added ${starterRows.length} CA residential fixtures.`);
-}
-
-function addLightingScheduleRow() {
-  const schedule = getActiveLightingSchedule();
-  if (!schedule) return;
-  schedule.rows.push(createLightingScheduleRow());
-  renderLightingScheduleRows(schedule);
-  markLightingScheduleDirty();
-  debouncedSaveLightingSchedule();
-}
-
-function removeLightingScheduleRow(rowIndex) {
-  const schedule = getActiveLightingSchedule();
-  if (!schedule) return;
-  if (schedule.rows.length <= 1) {
-    schedule.rows[0] = createLightingScheduleRow();
-  } else {
-    schedule.rows.splice(rowIndex, 1);
-  }
-  renderLightingScheduleRows(schedule);
-  markLightingScheduleDirty();
-  debouncedSaveLightingSchedule();
-}
-
-async function openLightingSchedule() {
-  const dlg = document.getElementById("lightingScheduleDlg");
-  if (!dlg) return;
-  const projectSearch = document.getElementById(
-    "lightingScheduleProjectSearch"
-  );
-  if (projectSearch) projectSearch.value = lightingScheduleProjectQuery;
-  renderLightingScheduleProjectOptions(lightingScheduleProjectQuery);
-  const activeProject = getActiveLightingScheduleProject();
-  if (activeProject) {
-    renderLightingSchedule(ensureLightingSchedule(activeProject).schedule);
-    await loadLightingScheduleFromCentralStore(activeProject, { quiet: true });
-    await loadLightingPlanRecord(activeProject);
-  }
-
-  const templateSearch = document.getElementById("lightingTemplateSearch");
-  if (templateSearch) templateSearch.value = lightingTemplateQuery;
-  renderLightingTemplateList(lightingTemplateQuery);
-  if (!dlg.open) dlg.showModal();
-  startLightingScheduleSyncWatcher();
-}
-
-function closeLightingSchedule() {
-  const dlg = document.getElementById("lightingScheduleDlg");
-  persistActiveLightingSchedule({ reason: "dialog close" });
-  stopLightingScheduleSyncWatcher();
-  if (dlg?.open) dlg.close();
-  save();
-}
-
-function getActiveTitle24Project() {
-  if (title24ProjectIndex == null) return null;
-  return db[title24ProjectIndex] || null;
-}
-
-function getActiveTitle24() {
-  if (title24ProjectIndex == null) return null;
-  const project = db[title24ProjectIndex];
-  if (!project) return null;
-  return ensureTitle24(project).title24;
-}
-
-function getTitle24PageTitle(page) {
-  const titles = {
-    1: "Project Scope",
-    2: "Lighting Systems",
-    3: "Controls",
-    4: "Review",
-  };
-  return titles[page] || `Page ${page}`;
-}
-
-function getTitle24ScopeFieldLabel(field) {
-  const labels = {
-    occupancyType: "Occupancy Type",
-    projectScopeType: "Project Scope",
-    lightingSystemType: "Lighting System Type",
-  };
-  return labels[field] || field;
-}
-
-function getTitle24ScopeBlockingMessage(dataset) {
-  if (title24ScopeOptionsLoadError) {
-    return `Strict dropdowns are locked because options could not be loaded (${title24ScopeOptionsLoadError}). Populate ${TITLE24_SCOPE_OPTIONS_FILE_PATH} with exact EnergyCodeAce options.`;
-  }
-  if (!dataset || dataset.isPlaceholder) {
-    return `Strict dropdowns are locked until ${TITLE24_SCOPE_OPTIONS_FILE_PATH} is populated with exact EnergyCodeAce options.`;
-  }
-  const missing = getMissingTitle24ScopeFields(dataset);
-  if (missing.length) {
-    const labels = missing.map((field) => getTitle24ScopeFieldLabel(field));
-    return `Strict dropdowns are locked because option lists are missing for: ${labels.join(", ")}.`;
-  }
-  return "";
-}
-
-function renderTitle24ScopeBlockingNotice(dataset) {
-  const notice = document.getElementById("title24ScopeBlockedNotice");
-  if (!notice) return;
-  const blocked = isTitle24ScopeOptionsBlocked(dataset);
-  if (!blocked) {
-    notice.hidden = true;
-    notice.textContent = "";
-    return;
-  }
-  notice.hidden = false;
-  notice.textContent = getTitle24ScopeBlockingMessage(dataset);
-}
-
-function populateTitle24ScopeSelect(
-  select,
-  options = [],
-  selectedValue = "",
-  disabled = false
-) {
-  if (!select) return;
-  const selected = normalizeTitle24Text(selectedValue);
-  const normalizedOptions = Array.isArray(options)
-    ? options.map((option) => normalizeTitle24ScopeOptionEntry(option)).filter(Boolean)
-    : [];
-
-  select.innerHTML = "";
-  const placeholder = document.createElement("option");
-  placeholder.value = "";
-  placeholder.textContent = disabled
-    ? "Options locked until dataset is populated"
-    : "Select an option";
-  select.appendChild(placeholder);
-
-  let hasSelected = false;
-  normalizedOptions.forEach((option) => {
-    const optEl = document.createElement("option");
-    optEl.value = option.value;
-    optEl.textContent = option.label;
-    if (option.value === selected) hasSelected = true;
-    select.appendChild(optEl);
-  });
-
-  if (selected && !hasSelected) {
-    const savedOpt = document.createElement("option");
-    savedOpt.value = selected;
-    savedOpt.textContent = `${selected} (Saved)`;
-    select.appendChild(savedOpt);
-    hasSelected = true;
-  }
-
-  select.value = hasSelected ? selected : "";
-  select.disabled = !!disabled;
-}
-
-function formatTitle24Timestamp(rawValue) {
-  const value = normalizeTitle24Text(rawValue);
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleString();
-}
-
-function formatTitle24TotalSquareFeet(value) {
-  const n = normalizeTitle24SquareFeet(value);
-  return `${n.toLocaleString(undefined, { maximumFractionDigits: 2 })} sq ft`;
-}
-
-function updateTitle24RoomAreasTotal(title24) {
-  if (!title24) return;
-  title24.roomAreas.totalSquareFeet = computeTitle24RoomAreaTotal(
-    title24.roomAreas.rows
-  );
-}
-
-function renderTitle24RoomAreaSummary(roomAreas) {
-  const sourcePathEl = document.getElementById("title24RoomAreasSourcePath");
-  const importedAtEl = document.getElementById("title24RoomAreasImportedAt");
-  const totalEl = document.getElementById("title24RoomAreasTotalSqFt");
-  if (sourcePathEl) {
-    const sourcePath = normalizeTitle24Text(roomAreas?.sourcePath);
-    sourcePathEl.textContent = sourcePath || "(not imported)";
-    sourcePathEl.title = sourcePath;
-  }
-  if (importedAtEl) {
-    const importedAt = formatTitle24Timestamp(roomAreas?.importedAtUtc);
-    importedAtEl.textContent = importedAt || "(not imported)";
-  }
-  if (totalEl) {
-    totalEl.textContent = formatTitle24TotalSquareFeet(
-      roomAreas?.totalSquareFeet || 0
-    );
-  }
-}
-
-function renderTitle24RoomAreaRows(title24) {
-  const body = document.getElementById("title24RoomAreasRows");
-  if (!body) return;
-  body.innerHTML = "";
-
-  const rows = Array.isArray(title24?.roomAreas?.rows)
-    ? title24.roomAreas.rows
-    : [];
-
-  if (!rows.length) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 3;
-    td.className = "title24-room-empty-row tiny muted";
-    td.textContent =
-      "No room areas imported yet. Click Import AreaLabel.json to load room types.";
-    tr.appendChild(td);
-    body.appendChild(tr);
-    return;
-  }
-
-  rows.forEach((row, rowIndex) => {
-    const tr = document.createElement("tr");
-
-    const roomTypeTd = document.createElement("td");
-    const roomTypeInput = document.createElement("input");
-    roomTypeInput.type = "text";
-    roomTypeInput.value = row.roomType || "";
-    roomTypeInput.placeholder = "Room type";
-    roomTypeInput.addEventListener("input", (e) => {
-      row.roomType = String(e.target.value || "");
-      debouncedSaveTitle24();
-    });
-    roomTypeTd.appendChild(roomTypeInput);
-
-    const squareFeetTd = document.createElement("td");
-    const squareFeetInput = document.createElement("input");
-    squareFeetInput.type = "number";
-    squareFeetInput.min = "0";
-    squareFeetInput.step = "0.01";
-    squareFeetInput.value =
-      row.squareFeet > 0 ? String(normalizeTitle24SquareFeet(row.squareFeet)) : "";
-    squareFeetInput.placeholder = "0";
-    squareFeetInput.addEventListener("input", (e) => {
-      const raw = String(e.target.value || "").trim();
-      if (!raw) {
-        row.squareFeet = 0;
-        squareFeetInput.classList.remove("input-error");
-      } else {
-        const parsed = Number(raw);
-        if (!Number.isFinite(parsed) || parsed < 0) {
-          squareFeetInput.classList.add("input-error");
-          return;
-        }
-        row.squareFeet = Number(parsed);
-        squareFeetInput.classList.remove("input-error");
-      }
-      updateTitle24RoomAreasTotal(title24);
-      renderTitle24RoomAreaSummary(title24.roomAreas);
-      debouncedSaveTitle24();
-    });
-    squareFeetTd.appendChild(squareFeetInput);
-
-    const actionsTd = document.createElement("td");
-    actionsTd.className = "title24-room-actions-cell";
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.className = "title24-room-remove";
-    removeBtn.textContent = "X";
-    removeBtn.title = "Remove row";
-    removeBtn.setAttribute("aria-label", "Remove row");
-    removeBtn.addEventListener("click", () => {
-      removeTitle24RoomAreaRow(rowIndex);
-    });
-    actionsTd.appendChild(removeBtn);
-
-    tr.append(roomTypeTd, squareFeetTd, actionsTd);
-    body.appendChild(tr);
-  });
-}
-
-function renderTitle24PageShell(title24) {
-  const titleEl = document.getElementById("title24PageTitle");
-  const indicatorEl = document.getElementById("title24PageIndicator");
-  const prevBtn = document.getElementById("title24PrevPageBtn");
-  const nextBtn = document.getElementById("title24NextPageBtn");
-
-  const hasData = !!title24;
-  const currentPage = hasData ? clampTitle24Page(title24.currentPage) : 1;
-  if (hasData) title24.currentPage = currentPage;
-
-  if (titleEl) titleEl.textContent = getTitle24PageTitle(currentPage);
-  if (indicatorEl) {
-    indicatorEl.textContent = `Page ${currentPage} of ${TITLE24_PAGE_COUNT}`;
-  }
-  if (prevBtn) prevBtn.disabled = !hasData || currentPage <= 1;
-  if (nextBtn) nextBtn.disabled = !hasData || currentPage >= TITLE24_PAGE_COUNT;
-
-  for (let page = 1; page <= TITLE24_PAGE_COUNT; page += 1) {
-    const section = document.getElementById(`title24Page${page}`);
-    if (!section) continue;
-    section.hidden = !hasData || page !== currentPage;
-  }
-}
-
-function renderTitle24ProjectScopePage(title24) {
-  const dataset =
-    title24ScopeOptionsDataset || createDefaultTitle24ScopeOptionsDataset();
-  const blocked = isTitle24ScopeOptionsBlocked(dataset);
-
-  renderTitle24ScopeBlockingNotice(dataset);
-
-  populateTitle24ScopeSelect(
-    document.getElementById("title24OccupancyTypeSelect"),
-    dataset.fields?.occupancyType,
-    title24?.projectScope?.occupancyType || "",
-    blocked
-  );
-  populateTitle24ScopeSelect(
-    document.getElementById("title24ProjectScopeTypeSelect"),
-    dataset.fields?.projectScopeType,
-    title24?.projectScope?.projectScopeType || "",
-    blocked
-  );
-  populateTitle24ScopeSelect(
-    document.getElementById("title24LightingSystemTypeSelect"),
-    dataset.fields?.lightingSystemType,
-    title24?.projectScope?.lightingSystemType || "",
-    blocked
-  );
-
-  const storiesInput = document.getElementById("title24AboveGradeStoriesInput");
-  if (storiesInput) {
-    storiesInput.disabled = !title24;
-    storiesInput.value =
-      title24?.projectScope?.aboveGradeStories == null
-        ? ""
-        : String(title24.projectScope.aboveGradeStories);
-    storiesInput.classList.remove("input-error");
-  }
-}
-
-function renderTitle24Compliance(
-  title24,
-  emptyMessage = "Create a project to start Title 24 compliance data entry."
-) {
-  const emptyState = document.getElementById("title24ComplianceEmptyState");
-  const content = document.getElementById("title24ComplianceContent");
-  const importBtn = document.getElementById("title24ImportRoomAreasBtn");
-  const addRowBtn = document.getElementById("title24RoomAreasAddRow");
-
-  if (!title24) {
-    if (emptyState) {
-      emptyState.textContent = emptyMessage;
-      emptyState.hidden = false;
-    }
-    if (content) content.hidden = true;
-    if (importBtn) importBtn.disabled = true;
-    if (addRowBtn) addRowBtn.disabled = true;
-    renderTitle24PageShell(null);
-    renderTitle24ScopeBlockingNotice(
-      title24ScopeOptionsDataset || createDefaultTitle24ScopeOptionsDataset()
-    );
-    renderTitle24RoomAreaSummary({
-      sourcePath: "",
-      importedAtUtc: "",
-      totalSquareFeet: 0,
-    });
-    const rowsBody = document.getElementById("title24RoomAreasRows");
-    if (rowsBody) rowsBody.innerHTML = "";
-    return;
-  }
-
-  if (emptyState) emptyState.hidden = true;
-  if (content) content.hidden = false;
-  if (importBtn) importBtn.disabled = false;
-  if (addRowBtn) addRowBtn.disabled = false;
-
-  renderTitle24PageShell(title24);
-  renderTitle24ProjectScopePage(title24);
-  renderTitle24RoomAreaRows(title24);
-  renderTitle24RoomAreaSummary(title24.roomAreas);
-}
-
-function renderTitle24ProjectOptions(filterText = "") {
-  const select = document.getElementById("title24ProjectSelect");
-  if (!select) return;
-  select.innerHTML = "";
-  const terms = parseProjectSearchQuery(filterText);
-  const matches = db
-    .map((project, index) => ({
-      project,
-      index,
-      score: terms.length ? scoreProjectForPicker(project, terms) : 0,
-    }))
-    .filter(({ score }) => Number.isFinite(score))
-    .sort((a, b) => a.score - b.score || a.index - b.index);
-
-  matches.forEach(({ project, index }) => {
-    const option = el("option", {
-      value: String(index),
-      textContent: getLightingScheduleProjectLabel(project, index),
-    });
-    select.appendChild(option);
-  });
-  select.disabled = matches.length === 0;
-
-  if (!matches.length) {
-    title24ProjectIndex = null;
-    renderTitle24Compliance(
-      null,
-      db.length
-        ? "No projects match that search."
-        : "Create a project to start Title 24 compliance data entry."
-    );
-    return;
-  }
-
-  const availableIndexes = matches.map(({ index }) => index);
-  if (availableIndexes.includes(title24ProjectIndex)) {
-    select.value = String(title24ProjectIndex);
-    return;
-  }
-
-  const nextIndex = availableIndexes[0];
-  setTitle24Project(nextIndex);
-}
-
-function setTitle24Project(index) {
-  if (!Number.isInteger(index) || !db[index]) {
-    title24ProjectIndex = null;
-    renderTitle24Compliance(null);
-    return;
-  }
-  title24ProjectIndex = index;
-  const select = document.getElementById("title24ProjectSelect");
-  if (select) select.value = String(index);
-  const { title24, created, migrated } = ensureTitle24(db[index]);
-  if (created || migrated) save();
-  renderTitle24Compliance(title24);
-}
-
-function handleTitle24ScopeSelectChange(field, value) {
-  const title24 = getActiveTitle24();
-  if (!title24 || !title24.projectScope) return;
-  if (!TITLE24_SCOPE_OPTION_FIELDS.includes(field)) return;
-  title24.projectScope[field] = normalizeTitle24Text(value);
-  save();
-}
-
-function updateTitle24AboveGradeStories(rawValue, { showInvalidToast = false } = {}) {
-  const title24 = getActiveTitle24();
-  if (!title24) return false;
-  const input = document.getElementById("title24AboveGradeStoriesInput");
-  const raw = String(rawValue ?? "").trim();
-
-  if (!raw) {
-    title24.projectScope.aboveGradeStories = null;
-    if (input) input.classList.remove("input-error");
-    save();
-    return true;
-  }
-
-  const parsed = normalizeTitle24Stories(raw);
-  if (parsed == null) {
-    if (input) input.classList.add("input-error");
-    if (showInvalidToast) {
-      toast("Above grade stories must be a positive whole number.");
-    }
-    return false;
-  }
-
-  title24.projectScope.aboveGradeStories = parsed;
-  if (input) input.classList.remove("input-error");
-  save();
-  return true;
-}
-
-function addTitle24RoomAreaRow() {
-  const title24 = getActiveTitle24();
-  if (!title24) return;
-  title24.roomAreas.rows.push(createTitle24RoomAreaRow());
-  updateTitle24RoomAreasTotal(title24);
-  renderTitle24RoomAreaRows(title24);
-  renderTitle24RoomAreaSummary(title24.roomAreas);
-  save();
-}
-
-function removeTitle24RoomAreaRow(rowIndex) {
-  const title24 = getActiveTitle24();
-  if (!title24) return;
-  if (rowIndex < 0 || rowIndex >= title24.roomAreas.rows.length) return;
-  title24.roomAreas.rows.splice(rowIndex, 1);
-  updateTitle24RoomAreasTotal(title24);
-  renderTitle24RoomAreaRows(title24);
-  renderTitle24RoomAreaSummary(title24.roomAreas);
-  save();
-}
-
-function changeTitle24Page(delta) {
-  const title24 = getActiveTitle24();
-  if (!title24) return;
-  const nextPage = clampTitle24Page((title24.currentPage || 1) + Number(delta || 0));
-  if (nextPage === title24.currentPage) return;
-  title24.currentPage = nextPage;
-  renderTitle24PageShell(title24);
-  save();
-}
-
-async function importTitle24OutputJson() {
-  const title24 = getActiveTitle24();
-  if (!title24) {
-    toast("Select a project first.");
-    return;
-  }
-  if (!window.pywebview?.api?.select_files) {
-    toast("File picker is unavailable.");
-    return;
-  }
-  if (!window.pywebview?.api?.read_t24_output_json) {
-    toast("Desktop backend is missing read_t24_output_json API.");
-    return;
-  }
-
-  try {
-    const selection = await window.pywebview.api.select_files({
-      allow_multiple: false,
-      file_types: ["JSON Files (*.json)"],
-    });
-    if (
-      selection?.status !== "success" ||
-      !Array.isArray(selection.paths) ||
-      !selection.paths.length
-    ) {
-      return;
-    }
-
-    const response = await window.pywebview.api.read_t24_output_json(
-      selection.paths[0]
-    );
-    if (response?.status !== "success") {
-      throw new Error(response?.message || "Failed to read room area JSON.");
-    }
-
-    const incomingRows = Array.isArray(response?.data?.rows)
-      ? response.data.rows.map((row) => createTitle24RoomAreaRow(row))
-      : [];
-
-    title24.roomAreas.rows = incomingRows;
-    title24.roomAreas.sourcePath = normalizeTitle24Text(
-      response.path || selection.paths[0]
-    );
-    title24.roomAreas.importedAtUtc = new Date().toISOString();
-    updateTitle24RoomAreasTotal(title24);
-
-    renderTitle24Compliance(title24);
-    save();
-    const sourceFileName =
-      String(title24.roomAreas.sourcePath || "")
-        .split(/[\\/]/)
-        .pop() || "AreaLabel.json";
-    toast(
-      `Imported ${incomingRows.length} room type entr${incomingRows.length === 1 ? "y" : "ies"} from ${sourceFileName}.`
-    );
-  } catch (error) {
-    reportClientError("Failed to import room area JSON", error);
-    toast(`Import failed: ${error?.message || "Unknown error."}`);
-  }
-}
-
-async function openTitle24Compliance() {
-  const dlg = document.getElementById("title24ComplianceDlg");
-  if (!dlg) return;
-  await loadTitle24ScopeOptionsDataset({ force: true });
-  const projectSearch = document.getElementById("title24ProjectSearch");
-  if (projectSearch) projectSearch.value = title24ProjectQuery;
-  renderTitle24ProjectOptions(title24ProjectQuery);
-  const activeProject = getActiveTitle24Project();
-  if (activeProject) {
-    renderTitle24Compliance(ensureTitle24(activeProject).title24);
-  }
-  if (!dlg.open) dlg.showModal();
-}
-
-function closeTitle24Compliance() {
-  const dlg = document.getElementById("title24ComplianceDlg");
-  if (dlg?.open) dlg.close();
-  save();
-}
-
 // ===================== ONBOARDING SYSTEM =====================
 
 let currentOnboardingStep = 1;
@@ -43457,6 +39082,160 @@ const totalOnboardingSteps = 5;
 let onboardingBusy = false;
 let onboardingPluginsInstalled = false;
 let validatedOnboardingApiKey = "";
+
+function createReadinessRow(item) {
+  const row = document.createElement("li");
+  row.className = "env-readiness-item is-" + item.status;
+  row.dataset.check = item.id;
+  const badge = document.createElement("span");
+  badge.className = "env-readiness-badge";
+  badge.setAttribute("aria-hidden", "true");
+  badge.textContent = ({ ok: "✓", warn: "!", missing: "!", info: "i" })[item.status] || "i";
+  const text = document.createElement("div");
+  text.className = "env-readiness-text";
+  const label = document.createElement("div");
+  label.className = "env-readiness-label";
+  label.textContent = item.label;
+  const detail = document.createElement("div");
+  detail.className = "env-readiness-detail";
+  detail.textContent = item.detail;
+  text.append(label, detail);
+  row.append(badge, text);
+  return row;
+}
+
+function setupActionButton(item, row) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn ghost tiny";
+  button.textContent = item.actionLabel;
+  button.setAttribute("aria-label", item.actionLabel + " · " + item.label);
+  button.onclick = async () => {
+    if (button.disabled) return;
+    const detail = row.querySelector(".env-readiness-detail");
+    detail.setAttribute("role", "status");
+    button.disabled = true;
+    try {
+      if (item.action === "choose") {
+        await window.aciesAiAssistant.selectSetupAgent(item.id);
+        row.parentElement?.querySelectorAll('[data-chosen]').forEach(other => {
+          delete other.dataset.chosen;
+          other.querySelector(".env-readiness-detail").textContent = "Signed in.";
+        });
+        row.dataset.chosen = "true";
+        detail.textContent = "Signed in. Selected for chat.";
+        return;
+      }
+      const result = await window.pywebview.api.ai_agent_run_integration_action(
+        item.action === "install" ? "install_agent" : "sign_in",
+        { agentKind: item.target || item.id }
+      );
+      if (result?.status !== "ok") {
+        detail.textContent = result?.message || "Could not open setup. Try again.";
+        return;
+      }
+      detail.textContent = item.target === "node"
+        ? "Finish installing Node.js, then refresh. Restart ACIES if Node.js is still missing."
+        : result.message || (item.action === "install"
+          ? "Complete installation in the terminal, then refresh."
+          : "Complete sign-in in the terminal or browser, then refresh.");
+    } catch {
+      detail.textContent = "Could not complete this step. Refresh and try again.";
+    } finally {
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
+let setupCadPath = "";
+
+function renderSetupCad(row, result) {
+  const versions = result.autocadVersions || [];
+  const detail = row.querySelector(".env-readiness-detail");
+  if (!versions.length) {
+    if (row.classList.contains("is-missing")) detail.textContent = "Ask IT for AutoCAD to use drawing tools.";
+    return;
+  }
+  const picker = document.createElement("select");
+  picker.setAttribute("aria-label", "AutoCAD version for drawing tools");
+  picker.append(new Option("Select version", ""));
+  for (const version of versions) {
+    const option = new Option(version.year ? "AutoCAD " + version.year : version.path, version.path);
+    option.title = version.path;
+    picker.append(option);
+  }
+  picker.value = setupCadPath || userSettings.autocadPath || "";
+  const sync = () => {
+    setupCadPath = picker.value;
+    detail.textContent = picker.value ? "Selected for drawing tools." : "Choose a version for drawing tools.";
+    row.classList.toggle("is-ok", !!picker.value);
+    row.classList.toggle("is-missing", !picker.value);
+    row.querySelector(".env-readiness-badge").textContent = picker.value ? "✓" : "!";
+  };
+  picker.onchange = sync;
+  if (picker.selectedIndex >= 0) sync();
+  else picker.value = "";
+  row.append(picker);
+}
+
+async function refreshSetupChecks(prefix) {
+  const desktop = prefix === "onboardingTools";
+  const refresh = document.getElementById(prefix + "Refresh");
+  const summary = document.getElementById(prefix + "Summary");
+  const list = document.getElementById(prefix + "List");
+  refresh.onclick = () => void refreshSetupChecks(prefix);
+  const request = String(Number(list.dataset.request || 0) + 1);
+  list.dataset.request = request;
+  summary.textContent = desktop ? "Checking desktop tools…" : "Checking installed assistants and sign-ins…";
+  list.replaceChildren();
+  refresh.disabled = true;
+  try {
+    const api = window.pywebview.api;
+    const result = desktop ? await api.get_environment_readiness(true) : await api.get_ai_setup_readiness();
+    if (list.dataset.request !== request) return;
+    if (result?.status !== "success" || !Array.isArray(result.items)) throw new Error();
+    const items = result.items;
+    const signedIn = items.some(item => item.status === "ok");
+    summary.textContent = desktop ? "" : signedIn
+      ? "Choose a signed-in assistant to use in chat."
+      : "No sign-in verified yet.";
+    for (const item of items) {
+      if (item.id === "plugins") {
+        if (!onboardingBusy && !onboardingPluginsInstalled) {
+          onboardingPluginsInstalled = item.status === "ok";
+          const button = document.getElementById("onboardingInstallPluginsBtn");
+          button.disabled = onboardingPluginsInstalled;
+          button.textContent = onboardingPluginsInstalled ? "Plugins installed" : "Install plugins";
+        }
+        continue;
+      }
+      const row = createReadinessRow(item);
+      if (item.id === "autocad") renderSetupCad(row, result);
+      else if (item.action) row.append(setupActionButton(item, row));
+      list.append(row);
+    }
+    if (!desktop) {
+      const assistant = window.aciesAiAssistant;
+      void assistant?.detectAgents?.();
+      const preferred = assistant?.preferredAgent?.();
+      for (const row of list.children) {
+        if (row.dataset.check === preferred && row.classList.contains("is-ok")) {
+          row.dataset.chosen = "true";
+          row.querySelector(".env-readiness-detail").textContent = "Signed in. Selected for chat.";
+        }
+      }
+    }
+  } catch {
+    if (list.dataset.request === request) {
+      summary.textContent = "Check unavailable. Try again or return later in Settings → Tools.";
+    }
+  } finally {
+    if (list.dataset.request === request) refresh.disabled = false;
+  }
+}
+
+
 
 function isNewUser() {
   if (userSettings.onboardingComplete === true) return false;
@@ -43494,6 +39273,12 @@ function hasExistingUserData() {
 function showOnboardingModal() {
   if (onboardingBusy) return;
   currentOnboardingStep = 1;
+  setupCadPath = "";
+  onboardingPluginsInstalled = false;
+  document.getElementById("onboardingPluginStatus").textContent = "";
+  const pluginButton = document.getElementById("onboardingInstallPluginsBtn");
+  pluginButton.disabled = false;
+  pluginButton.textContent = "Install plugins";
   validatedOnboardingApiKey = "";
   document.getElementById("onboarding_userName").value = userSettings.userName || "";
   document.getElementById("onboarding_apiKey").value = userSettings.apiKey || "";
@@ -43536,8 +39321,8 @@ function updateOnboardingUI() {
     "Welcome to ACIES!",
     "What's your full name?",
     "What's your engineering discipline?",
-    "Recommended AutoCAD plugins",
-    "Set up your AI assistant",
+    "Setup Health Check",
+    "AI accounts & API key",
   ];
   document.getElementById("onboardingTitle").textContent =
     titles[currentOnboardingStep - 1];
@@ -43554,16 +39339,18 @@ function updateOnboardingUI() {
     nextBtn.textContent = "Next";
   }
 
-  // Add Enter key navigation for quick advancement
+  if (currentOnboardingStep === 4) void refreshSetupChecks("onboardingTools");
+  if (currentOnboardingStep === 5) void refreshSetupChecks("onboardingAi");
+  document.querySelector("#onboardingDlg .modal-body").scrollTop = 0;
   setupOnboardingEnterKeyListeners();
   const focusTarget = currentOnboardingStep === 2
     ? document.getElementById("onboarding_userName")
     : currentOnboardingStep === 5
-      ? document.getElementById("onboarding_apiKey")
+      ? document.getElementById("onboardingStep5").querySelector("h2")
       : currentOnboardingStep === 3
         ? document.querySelector('input[name="onboarding_discipline_checkbox"]')
         : nextBtn;
-  focusTarget?.focus();
+  focusTarget?.focus({ preventScroll: true });
 }
 
 function setupOnboardingEnterKeyListeners() {
@@ -43659,7 +39446,7 @@ function validateCurrentStep() {
 
 function setOnboardingBusy(busy) {
   onboardingBusy = busy;
-  document.querySelectorAll("#onboardingDlg button, #onboardingDlg input").forEach((control) => {
+  document.querySelectorAll("#onboardingDlg button, #onboardingDlg input, #onboardingDlg select").forEach((control) => {
     control.disabled = busy;
   });
   document.getElementById("onboardingPrevBtn").disabled = busy || currentOnboardingStep === 1;
@@ -43689,7 +39476,7 @@ async function installOnboardingPlugins() {
     const bundles = await fetchBundleStatuses({ silent: true });
     if (!bundles) throw new Error("Could not load plugins.");
     const acies = bundles.filter((bundle) =>
-      String(bundle?.bundle_name || "").startsWith(ACIES_PLUGIN_BUNDLE_PREFIX)
+      isAciesPlugin(bundle)
     );
     const missing = acies.filter((bundle) => bundle.state === "not_installed");
     if (acies.length && !missing.length && acies.every((bundle) =>
@@ -43722,8 +39509,31 @@ async function installOnboardingPlugins() {
   }
 }
 
-async function validateOnboardingApiKey(apiKey) {
-  const status = document.getElementById("onboardingApiKeyStatus");
+function bindSettingsApiKey() {
+  const keyStatus = document.getElementById("settingsApiKeyStatus");
+  const testKey = document.getElementById("settings_testApiKey");
+  testKey.onclick = async () => {
+    const key = val("settings_apiKey").trim();
+    if (!key) {
+      keyStatus.textContent = "Enter a key to test.";
+      return;
+    }
+    testKey.disabled = true;
+    try {
+      await testGeminiKey(key, keyStatus);
+      if (val("settings_apiKey").trim() !== key) keyStatus.textContent = "";
+    } finally {
+      testKey.disabled = false;
+    }
+  };
+  document.getElementById("settings_apiKey").oninput = (e) => {
+    keyStatus.textContent = "";
+    userSettings.apiKey = e.target.value;
+    debouncedSaveUserSettings();
+  };
+}
+
+async function testGeminiKey(apiKey, status) {
   status.textContent = "Testing key with Google…";
   try {
     const response = await window.pywebview.api.validate_google_ai_api_key(apiKey);
@@ -43731,13 +39541,18 @@ async function validateOnboardingApiKey(apiKey) {
       status.textContent = response?.message || "Could not test this key. Try again or leave it blank to set up AI later.";
       return false;
     }
-    validatedOnboardingApiKey = apiKey;
     status.textContent = "Key accepted by Google.";
     return true;
   } catch (e) {
     status.textContent = "Could not reach Google. Try again or leave the key blank to set up AI later.";
     return false;
   }
+}
+
+async function validateOnboardingApiKey(apiKey) {
+  const valid = await testGeminiKey(apiKey, document.getElementById("onboardingApiKeyStatus"));
+  if (valid) validatedOnboardingApiKey = apiKey;
+  return valid;
 }
 
 async function testOnboardingApiKey() {
@@ -43763,6 +39578,7 @@ async function completeOnboarding({ skipped = false } = {}) {
     if (!skipped && apiKey && apiKey !== validatedOnboardingApiKey &&
         !(await validateOnboardingApiKey(apiKey))) return;
     const updates = { onboardingComplete: true, showSetupHelp: false };
+    if (setupCadPath) updates.autocadPath = setupCadPath;
     const name = val("onboarding_userName").trim();
     if (name || !skipped) updates.userName = name;
     const selected = Array.from(document.querySelectorAll(
@@ -43784,7 +39600,7 @@ async function completeOnboarding({ skipped = false } = {}) {
     hideSetupHelpBanner();
     showMainApp();
     if (!skipped && db.length === 0) startProjectTutorial();
-    toast(skipped ? "Your setup progress has been saved. You can continue in Settings." : "Welcome to ACIES! Your settings have been saved.");
+    toast(skipped ? "Progress saved. Continue with Setup Health Check in Settings → Tools." : "Welcome to ACIES! Your settings have been saved.");
     void maybeShowPluginSetupBanner();
   } catch (e) {
     toast("⚠️ Could not save settings. Please try again.");
@@ -44827,35 +40643,11 @@ let chartJsPromise = null;
 
 // Heavy feature bundles stay off the initial startup path and load on first open.
 const LAZY_FEATURE_BUNDLES = {
-  projectPagesEditor: {
-    js: "project-pages-editor/dist/project-pages-editor.js?v=20261207-in-app-confirm",
-    css: "project-pages-editor/dist/project-pages-editor-project-pages-editor.css?v=20261207-in-app-confirm",
-    ready: () => !!window.ProjectPagesEditor?.mount,
-    label: "the page editor",
-  },
-  symbolCounter: {
-    js: "symbol_counter_ui.js?v=20260818-delete-actions",
-    css: "symbol_counter.css?v=20260818-delete-actions",
-    ready: () => typeof window.openSymbolCounter === "function" && !window.openSymbolCounter.__lazyStub,
-    label: "Symbol Counter",
-  },
-  panelScheduleExport: {
-    js: "panel_schedule_export_ui.js?v=20261009-initial",
-    css: "panel_schedule_export.css?v=20261009-initial",
-    ready: () => typeof window.openPanelScheduleExport === "function" && !window.openPanelScheduleExport.__lazyStub,
-    label: "Panel Schedule Export",
-  },
   startProject: {
     js: "project_setup_ui.js?v=20261211-layout",
     css: "project_setup.css?v=20261211-layout",
     ready: () => typeof window.openStartProject === "function" && !window.openStartProject.__lazyStub,
     label: "Start Project",
-  },
-  panelScheduleAi: {
-    js: "panel_schedule_ai_ui.js?v=20261118-hydrogen-v10",
-    css: "panel_schedule_ai.css?v=20261118-hydrogen-v10",
-    ready: () => typeof window.openPanelScheduleStudio === "function" && !window.openPanelScheduleStudio.__lazyStub,
-    label: "Panel Schedule AI Studio",
   },
 };
 const lazyBundlePromises = new Map();
@@ -44916,34 +40708,12 @@ function loadLazyFeatureBundle(bundleKey) {
   return pending;
 }
 
-function ensureProjectPagesEditorLoaded() {
-  return loadLazyFeatureBundle("projectPagesEditor");
-}
-
 function installLazyToolBundleOpeners() {
   const specs = [
-    {
-      bundleKey: "symbolCounter",
-      globalName: "openSymbolCounter",
-      cardId: "toolSymbolCounter",
-      guardName: "Symbol Counter",
-    },
-    {
-      bundleKey: "panelScheduleExport",
-      globalName: "openPanelScheduleExport",
-      cardId: "toolPanelScheduleExport",
-      guardName: "Panel Schedule Export",
-    },
     {
       bundleKey: "startProject",
       globalName: "openStartProject",
       cardId: "toolStartProject",
-      guardName: "",
-    },
-    {
-      bundleKey: "panelScheduleAi",
-      globalName: "openPanelScheduleStudio",
-      cardId: "toolPanelScheduleStudio",
       guardName: "",
     },
   ];
@@ -45278,7 +41048,9 @@ async function dismissSetupHelp(type) {
 // after onboarding. It stays away from anyone who already has an ACIES plugin (they
 // chose their own set) and from anyone who asked not to be asked.
 
-const ACIES_PLUGIN_BUNDLE_PREFIX = "ElectricalCommands.";
+function isAciesPlugin(bundle) {
+  return bundle?.bundle_name === "AciesRibbon.bundle" || String(bundle?.bundle_name || "").startsWith("ElectricalCommands.");
+}
 let pluginSetupCheckInFlight = false;
 let pluginSetupPromptHandled = false;
 let pluginSetupInstalling = false;
@@ -45289,12 +41061,12 @@ function getPluginSetupPromptPlan({ bundles, autocadInstalled, settings } = {}) 
   if (settings?.showPluginSetupPrompt === false || !autocadInstalled) return none;
   // Other vendors' bundles share the plugins folder; only the ACIES ones count here.
   const acies = (Array.isArray(bundles) ? bundles : []).filter((bundle) =>
-    String(bundle?.bundle_name || "").startsWith(ACIES_PLUGIN_BUNDLE_PREFIX)
+    isAciesPlugin(bundle)
   );
   if (acies.some((b) => b.state === "installed" || b.state === "update_available")) {
     return none;
   }
-  // No download link means GitHub could not be reached, so there is nothing to offer.
+  // No asset means the office server could not be reached, so there is nothing to offer.
   const installable = acies.filter((b) => b.state === "not_installed" && b.asset);
   return { show: installable.length > 0, installable };
 }
@@ -45461,7 +41233,7 @@ async function installFirstRunPlugins({
     }
     // The combined plugin lets the user pick which commands are on, right after installing.
     if (
-      !onboarding && targets.some((bundle) => bundle.bundle_name === "ElectricalCommands.bundle") &&
+      !onboarding && targets.some((bundle) => bundle.bundle_name === "AciesRibbon.bundle") &&
       typeof openPluginCommandsDialog === "function"
     ) {
       await openPluginCommandsDialog();
@@ -45488,7 +41260,6 @@ function initTabbedInterfaces() {
     const button = e.target.closest(".main-tab-btn");
     if (!button) return;
     const tab = button.dataset.tab;
-    if (document.body.dataset.pageOpen === "1") await closePageView();
     document.body.dataset.activeTab = tab;
 
     document
@@ -45506,14 +41277,7 @@ function initTabbedInterfaces() {
 
     if (tab !== "checklists" && checklistResults) checklistResults.innerHTML = "";
 
-    if (tab === "guided") {
-      if (window.GuidedCopilotUI && typeof window.GuidedCopilotUI.onTabActivated === "function") {
-        void window.GuidedCopilotUI.onTabActivated();
-      }
-    } else if (tab === "notes") {
-      void ensureProjectPagesEditorLoaded();
-      renderGlobalPagesView();
-    } else if (tab === "checklists") {
+    if (tab === "checklists") {
       renderChecklistTabs();
       renderChecklistsView();
     } else if (tab === "tools") {
@@ -45744,47 +41508,7 @@ function openHelp(topic) {
   showDialog(dlg);
 }
 
-// ===========================================================================
-// Workflows (custom tool chains)
-// ===========================================================================
-
-let workflowToolDescriptors = null;
-let workflowBuilderState = null;
-
-function generateWorkflowId() {
-  const random = Math.random().toString(36).slice(2, 9);
-  return `wf_${Date.now().toString(36)}_${random}`;
-}
-
-async function ensureWorkflowToolDescriptors() {
-  if (Array.isArray(workflowToolDescriptors) && workflowToolDescriptors.length) return workflowToolDescriptors;
-  try {
-    const result = await window.pywebview.api.get_workflow_tools();
-    workflowToolDescriptors = Array.isArray(result?.tools) ? result.tools : [];
-  } catch (err) {
-    console.error("Failed to load workflow tool descriptors:", err);
-    workflowToolDescriptors = [];
-  }
-  return workflowToolDescriptors;
-}
-
-function getWorkflowToolDescriptor(toolId) {
-  if (!Array.isArray(workflowToolDescriptors)) return null;
-  return workflowToolDescriptors.find((tool) => tool.toolId === toolId) || null;
-}
-
-function getUserWorkflows() {
-  if (!Array.isArray(userSettings.workflows)) {
-    userSettings.workflows = [];
-  }
-  return userSettings.workflows;
-}
-
-function getWorkflowDisplayName(workflow) {
-  const name = String(workflow?.name || "").trim();
-  return name || "Unnamed workflow";
-}
-
+// ===================== COMMAND HOTKEYS =====================
 function getCommandHotkeyBindings() {
   const saved = userSettings.commandHotkeys;
   if (saved && typeof saved === "object" && !Array.isArray(saved)) return saved;
@@ -45798,11 +41522,6 @@ function getCommandHotkeyOptions() {
       label: entry.menuLabel || entry.label,
       scope: entry.scope,
       run: (target) => launchSharedToolCard(entry.id, buildProjectsTabToolLaunchContext(target.project, target.deliverable)),
-    })),
-    ...getUserWorkflows().map((workflow) => ({
-      value: `workflow:${workflow.id}`,
-      label: `Workflow: ${getWorkflowDisplayName(workflow)}`,
-      run: (target) => runWorkflow(workflow.id, buildProjectsTabToolLaunchContext(target.project, target.deliverable)),
     })),
     ...DELIVERABLE_QUICK_ACCESS_ACTIONS.map((action) => ({
       value: `quick:${action.id}`,
@@ -45842,871 +41561,19 @@ function renderHotkeySettings() {
       select.appendChild(el("option", { value, textContent: "Unavailable command — choose a replacement" }));
     }
     select.value = value;
-    const edit = el("button", { type: "button", className: "btn tiny", textContent: "Edit workflow" });
-    edit.hidden = !value.startsWith("workflow:");
-    edit.onclick = () => {
-      const workflow = getUserWorkflows().find((item) => `workflow:${item.id}` === select.value);
-      if (workflow) openWorkflowBuilder(workflow);
-    };
     select.onchange = () => {
       userSettings.commandHotkeys = { ...getCommandHotkeyBindings(), [number]: select.value };
-      edit.hidden = !select.value.startsWith("workflow:");
       debouncedSaveUserSettings();
       if (typeof industryCommandDock !== "undefined" && industryCommandDock) renderCommandDockItems();
     };
-    row.append(label, select, edit);
+    row.append(label, select);
     host.appendChild(row);
   }
 }
 
-function getWorkflowActivityLabel(workflow) {
-  return `Workflow: ${getWorkflowDisplayName(workflow)}`;
-}
-
-
-
-function renderWorkflowCards() {
-  renderHotkeySettings();
-  if (typeof industryCommandDock !== "undefined" && industryCommandDock) renderCommandDockItems();
-  const grid = document.getElementById("workflowsGrid");
-  if (!grid) return;
-  const workflows = getUserWorkflows();
-  grid.innerHTML = "";
-
-  workflows.forEach((workflow) => {
-    const card = document.createElement("div");
-    card.className = "tool-card tool-card--workflow";
-    card.dataset.workflowId = workflow.id;
-    card.setAttribute("role", "button");
-    card.tabIndex = 0;
-
-    const settingsBtn = document.createElement("button");
-    settingsBtn.type = "button";
-    settingsBtn.className = "tool-card-settings";
-    settingsBtn.title = "Edit workflow";
-    settingsBtn.setAttribute("aria-label", "Edit workflow");
-    settingsBtn.textContent = "⚙️";
-    settingsBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openWorkflowBuilder(workflow);
-    });
-    card.appendChild(settingsBtn);
-
-    const content = document.createElement("div");
-    content.className = "tool-card-content";
-
-    const icon = document.createElement("div");
-    icon.className = "tool-icon";
-    icon.innerHTML =
-      '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>';
-    content.appendChild(icon);
-
-    const header = document.createElement("div");
-    header.className = "tool-card-header";
-    header.textContent = getWorkflowDisplayName(workflow);
-    content.appendChild(header);
-
-    const body = document.createElement("div");
-    body.className = "tool-card-body";
-    const steps = Array.isArray(workflow.steps) ? workflow.steps : [];
-    body.textContent =
-      steps.length === 0
-        ? "No steps configured. Click the gear to add steps."
-        : `Runs ${steps.length} step${steps.length === 1 ? "" : "s"} in order. Stops on first failure.`;
-    content.appendChild(body);
-
-    if (steps.length > 0) {
-      const chips = document.createElement("div");
-      chips.className = "tool-card-workflow-steps";
-      steps.forEach((step, idx) => {
-        const chip = document.createElement("span");
-        chip.className = "tool-card-workflow-step-chip";
-        const descriptor = getWorkflowToolDescriptor(step?.toolId);
-        chip.textContent = `${idx + 1}. ${descriptor?.displayName || step?.toolId || "?"}`;
-        chips.appendChild(chip);
-      });
-      content.appendChild(chips);
-    }
-
-    card.appendChild(content);
-
-    const status = document.createElement("div");
-    status.className = "tool-card-status";
-    card.appendChild(status);
-
-    const runHandler = () => {
-      if (card.classList.contains("running")) return;
-      runWorkflow(workflow.id);
-    };
-    card.addEventListener("click", runHandler);
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        runHandler();
-      }
-    });
-
-    grid.appendChild(card);
-  });
-
-  // Trailing "+ New Workflow" card
-  const newCard = document.createElement("div");
-  newCard.className = "tool-card tool-card--workflow tool-card--workflow-new";
-  newCard.setAttribute("role", "button");
-  newCard.tabIndex = 0;
-  newCard.innerHTML =
-    '<div class="tool-card-content">' +
-    '<div class="tool-icon">' +
-    '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>' +
-    "</div>" +
-    '<div class="tool-card-header">New Workflow</div>' +
-    '<div class="tool-card-body">Build a custom sequence of tools to run as one action.</div>' +
-    "</div>";
-  newCard.addEventListener("click", () => openWorkflowBuilder(null));
-  newCard.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      openWorkflowBuilder(null);
-    }
-  });
-  grid.appendChild(newCard);
-}
-
-function openWorkflowBuilder(workflow) {
-  const dlg = document.getElementById("workflowBuilderDlg");
-  if (!dlg) return;
-  return ensureWorkflowToolDescriptors().then(() => {
-    const isEdit = !!workflow;
-    workflowBuilderState = {
-      id: isEdit ? workflow.id : generateWorkflowId(),
-      name: isEdit ? String(workflow.name || "") : "",
-      steps: isEdit
-        ? JSON.parse(JSON.stringify(Array.isArray(workflow.steps) ? workflow.steps : []))
-        : [],
-      isEdit,
-    };
-    document.getElementById("workflowBuilderTitle").textContent = isEdit
-      ? "Edit Workflow"
-      : "New Workflow";
-    document.getElementById("workflowBuilderName").value = workflowBuilderState.name;
-    const deleteBtn = document.getElementById("workflowBuilderDeleteBtn");
-    if (deleteBtn) deleteBtn.hidden = !isEdit;
-
-    populateWorkflowAddStepSelect();
-    renderWorkflowBuilderSteps();
-    hideWorkflowBuilderError();
-    if (!workflowToolDescriptors?.length) {
-      showWorkflowBuilderError("Workflow tools could not be loaded. Close this dialog and try again once the app is connected.");
-    }
-    dlg.showModal();
-  });
-}
-
-function populateWorkflowAddStepSelect() {
-  const select = document.getElementById("workflowAddStepSelect");
-  if (!select) return;
-  select.innerHTML = "";
-  (workflowToolDescriptors || []).forEach((tool) => {
-    const opt = document.createElement("option");
-    opt.value = tool.toolId;
-    opt.textContent = tool.displayName;
-    select.appendChild(opt);
-  });
-}
-
-function renderWorkflowBuilderSteps() {
-  const list = document.getElementById("workflowStepsList");
-  if (!list || !workflowBuilderState) return;
-  list.innerHTML = "";
-  const steps = workflowBuilderState.steps;
-  steps.forEach((step, index) => {
-    const descriptor = getWorkflowToolDescriptor(step.toolId);
-    const stepEl = document.createElement("div");
-    stepEl.className = "workflow-step";
-
-    const head = document.createElement("div");
-    head.className = "workflow-step-head";
-
-    const title = document.createElement("div");
-    title.className = "workflow-step-title";
-    const indexSpan = document.createElement("span");
-    indexSpan.className = "workflow-step-index";
-    indexSpan.textContent = `${index + 1}.`;
-    title.appendChild(indexSpan);
-    title.appendChild(
-      document.createTextNode(descriptor?.displayName || step.toolId || "Unknown tool")
-    );
-    head.appendChild(title);
-
-    const actions = document.createElement("div");
-    actions.className = "workflow-step-actions";
-
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.title = "Move up";
-    upBtn.textContent = "▲";
-    upBtn.disabled = index === 0;
-    upBtn.addEventListener("click", () => moveWorkflowStep(index, -1));
-    actions.appendChild(upBtn);
-
-    const downBtn = document.createElement("button");
-    downBtn.type = "button";
-    downBtn.title = "Move down";
-    downBtn.textContent = "▼";
-    downBtn.disabled = index === steps.length - 1;
-    downBtn.addEventListener("click", () => moveWorkflowStep(index, 1));
-    actions.appendChild(downBtn);
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.title = "Remove step";
-    removeBtn.textContent = "✕";
-    removeBtn.addEventListener("click", () => removeWorkflowStep(index));
-    actions.appendChild(removeBtn);
-
-    head.appendChild(actions);
-    stepEl.appendChild(head);
-
-    const params = document.createElement("div");
-    params.className = "workflow-step-params";
-    if (!descriptor || (descriptor.params || []).length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "workflow-step-empty-params";
-      empty.textContent = "No parameters for this step.";
-      params.appendChild(empty);
-    } else {
-      (descriptor.params || []).forEach((spec) => {
-        params.appendChild(buildStepParamControl(index, spec, step.params || {}));
-      });
-    }
-    stepEl.appendChild(params);
-
-    list.appendChild(stepEl);
-  });
-}
-
-function buildStepParamControl(stepIndex, spec, paramsObj) {
-  const wrap = document.createElement("div");
-  wrap.className = "workflow-step-param";
-  if (spec.type === "bool") wrap.classList.add("workflow-step-param-bool");
-
-  const label = document.createElement("label");
-  label.className = "workflow-step-param-label";
-  label.textContent = spec.label;
-
-  if (spec.type === "bool") {
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    const current = paramsObj[spec.key];
-    cb.checked = current === undefined ? !!spec.default : !!current;
-    cb.addEventListener("change", () => {
-      updateWorkflowStepParam(stepIndex, spec.key, cb.checked);
-    });
-    label.prepend(cb);
-    wrap.appendChild(label);
-  } else if (spec.type === "int") {
-    wrap.appendChild(label);
-    const input = document.createElement("input");
-    input.type = "number";
-    if (spec.min != null) input.min = String(spec.min);
-    if (spec.max != null) input.max = String(spec.max);
-    const current = paramsObj[spec.key];
-    input.value = String(current == null ? spec.default ?? "" : current);
-    input.addEventListener("input", () => {
-      const num = Number(input.value);
-      updateWorkflowStepParam(
-        stepIndex,
-        spec.key,
-        Number.isFinite(num) ? num : spec.default ?? null
-      );
-    });
-    wrap.appendChild(input);
-  } else if (spec.type === "select") {
-    wrap.appendChild(label);
-    const select = document.createElement("select");
-    const options = Array.isArray(spec.options) ? spec.options : [];
-    const current = paramsObj[spec.key] == null ? String(spec.default ?? "") : String(paramsObj[spec.key]);
-    let hasCurrent = false;
-    options.forEach((opt) => {
-      const optionEl = document.createElement("option");
-      const val = typeof opt === "object" && opt !== null ? String(opt.value ?? "") : String(opt ?? "");
-      const text = typeof opt === "object" && opt !== null ? String(opt.label ?? val) : val;
-      optionEl.value = val;
-      optionEl.textContent = text;
-      if (val === current) hasCurrent = true;
-      select.appendChild(optionEl);
-    });
-    if (current && !hasCurrent) {
-      const customOpt = document.createElement("option");
-      customOpt.value = current;
-      customOpt.textContent = current;
-      select.appendChild(customOpt);
-    }
-    select.value = current;
-    select.addEventListener("change", () => {
-      updateWorkflowStepParam(stepIndex, spec.key, select.value);
-    });
-    wrap.appendChild(select);
-  } else if (spec.type === "patternList") {
-    wrap.appendChild(label);
-    const input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "e.g. *cloud*, *rev*";
-    input.value = formatLayerPatternsForInput(paramsObj[spec.key]);
-    input.addEventListener("change", () => {
-      updateWorkflowStepParam(stepIndex, spec.key, parseLayerPatternInput(input.value));
-    });
-    input.addEventListener("blur", () => {
-      updateWorkflowStepParam(stepIndex, spec.key, parseLayerPatternInput(input.value));
-    });
-    wrap.appendChild(input);
-  } else {
-    wrap.appendChild(label);
-    const input = document.createElement("input");
-    input.type = "text";
-    input.value = paramsObj[spec.key] == null ? "" : String(paramsObj[spec.key]);
-    input.addEventListener("change", () => {
-      updateWorkflowStepParam(stepIndex, spec.key, input.value);
-    });
-    wrap.appendChild(input);
-  }
-
-  if (spec.help) {
-    const help = document.createElement("div");
-    help.className = "workflow-step-param-help";
-    help.textContent = spec.help;
-    wrap.appendChild(help);
-  }
-  return wrap;
-}
-
-function updateWorkflowStepParam(stepIndex, key, value) {
-  if (!workflowBuilderState) return;
-  const step = workflowBuilderState.steps[stepIndex];
-  if (!step) return;
-  if (!step.params || typeof step.params !== "object") step.params = {};
-  step.params[key] = value;
-}
-
-function addWorkflowStepFromSelect() {
-  if (!workflowBuilderState) return;
-  const select = document.getElementById("workflowAddStepSelect");
-  const toolId = select?.value;
-  if (!toolId) return;
-  workflowBuilderState.steps.push({ toolId, params: {} });
-  renderWorkflowBuilderSteps();
-}
-
-function moveWorkflowStep(index, delta) {
-  if (!workflowBuilderState) return;
-  const steps = workflowBuilderState.steps;
-  const target = index + delta;
-  if (target < 0 || target >= steps.length) return;
-  const [moved] = steps.splice(index, 1);
-  steps.splice(target, 0, moved);
-  renderWorkflowBuilderSteps();
-}
-
-function removeWorkflowStep(index) {
-  if (!workflowBuilderState) return;
-  workflowBuilderState.steps.splice(index, 1);
-  renderWorkflowBuilderSteps();
-}
-
-function showWorkflowBuilderError(message) {
-  const el = document.getElementById("workflowBuilderError");
-  if (!el) return;
-  el.textContent = message;
-  el.hidden = false;
-}
-
-function hideWorkflowBuilderError() {
-  const el = document.getElementById("workflowBuilderError");
-  if (el) el.hidden = true;
-}
-
-function saveWorkflowFromBuilder() {
-  if (!workflowBuilderState) return;
-  const nameInput = document.getElementById("workflowBuilderName");
-  const name = (nameInput?.value || "").trim();
-  if (!name) {
-    showWorkflowBuilderError("Workflow name is required.");
-    nameInput?.focus();
-    return;
-  }
-  if (!workflowBuilderState.steps.length) {
-    showWorkflowBuilderError("Add at least one step to the workflow.");
-    return;
-  }
-  const workflows = getUserWorkflows();
-  const existingIndex = workflows.findIndex((w) => w.id === workflowBuilderState.id);
-  const sanitizedSteps = workflowBuilderState.steps.map((step) => ({
-    toolId: step.toolId,
-    params: step.params && typeof step.params === "object" ? { ...step.params } : {},
-  }));
-  const record = { id: workflowBuilderState.id, name, steps: sanitizedSteps };
-  if (existingIndex >= 0) {
-    workflows[existingIndex] = record;
-  } else {
-    workflows.push(record);
-  }
-  debouncedSaveUserSettings();
-  hideWorkflowBuilderError();
-  closeDlg("workflowBuilderDlg");
-  renderWorkflowCards();
-}
-
-async function deleteWorkflowFromBuilder() {
-  if (!workflowBuilderState || !workflowBuilderState.isEdit) return;
-  if (!(await confirmAction("It cannot be undone.", {
-    title: "Delete this workflow?",
-    confirmLabel: "Delete workflow",
-    danger: true,
-  }))) return;
-  const workflows = getUserWorkflows();
-  const idx = workflows.findIndex((w) => w.id === workflowBuilderState.id);
-  if (idx >= 0) {
-    workflows.splice(idx, 1);
-    debouncedSaveUserSettings();
-  }
-  closeDlg("workflowBuilderDlg");
-  renderWorkflowCards();
-}
-
-// ---------------------------------------------------------------------------
-// Workflow pre-flight modal
-// ---------------------------------------------------------------------------
-
-let workflowPreFlightState = null;
-
-function workflowStepHasRequiredInputs(step) {
-  const descriptor = getWorkflowToolDescriptor(step?.toolId);
-  return !!(descriptor && (descriptor.requiredInputs || []).length);
-}
-
-function workflowHasAnyRequiredInputs(workflow) {
-  const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-  return steps.some(workflowStepHasRequiredInputs);
-}
-
-function getWorkflowMissingToolIds(workflow) {
-  const steps = Array.isArray(workflow?.steps) ? workflow.steps : [];
-  const missing = [];
-  steps.forEach((step) => {
-    const toolId = String(step?.toolId || "").trim();
-    if (toolId && !getWorkflowToolDescriptor(toolId) && !missing.includes(toolId)) {
-      missing.push(toolId);
-    }
-  });
-  return missing;
-}
-
-function summarizeDwgList(paths) {
-  if (!Array.isArray(paths) || paths.length === 0) return "";
-  const names = paths.map((p) => String(p || "").split(/[\\/]/).pop()).filter(Boolean);
-  if (names.length <= 2) return `${paths.length} selected — ${names.join(", ")}`;
-  return `${paths.length} selected — ${names[0]}, ${names[1]}, +${paths.length - 2} more`;
-}
-
-function normalizeWorkflowDwgSource(source) {
-  if (!source || typeof source !== "object") return null;
-  const kind = String(source.kind || "file").trim();
-  if (kind === "zipEntry") {
-    const zipPath = String(source.zipPath || "").trim();
-    const entryName = String(source.entryName || "").trim();
-    if (!zipPath || !entryName) return null;
-    return {
-      kind: "zipEntry",
-      zipPath,
-      entryName,
-      projectRoot: String(source.projectRoot || "").trim(),
-      displayPath:
-        String(source.displayPath || "").trim() || `${zipPath}::${entryName}`,
-    };
-  }
-  const path = String(source.path || "").trim();
-  if (!path) return null;
-  return {
-    kind: "file",
-    path,
-    displayPath: String(source.displayPath || "").trim() || path,
-  };
-}
-
-function buildFileWorkflowDwgSources(paths) {
-  return (Array.isArray(paths) ? paths : [])
-    .map((path) => String(path || "").trim())
-    .filter(Boolean)
-    .map((path) => ({ kind: "file", path, displayPath: path }));
-}
-
-async function pickDwgFiles() {
-  try {
-    const result = await window.pywebview.api.select_files({
-      allow_multiple: true,
-      file_types: ["Drawing Files (*.dwg)", "All Files (*.*)"],
-    });
-    if (!result || result.status !== "success") return null;
-    return Array.isArray(result.paths) ? result.paths.filter(Boolean) : null;
-  } catch (err) {
-    console.error("Workflow DWG picker failed:", err);
-    return null;
-  }
-}
-
-async function pickProjectFolder(defaultPath) {
-  try {
-    const result = await window.pywebview.api.select_folder(defaultPath || null);
-    if (!result || result.status !== "success") return null;
-    return String(result.path || "").trim() || null;
-  } catch (err) {
-    console.error("Workflow folder picker failed:", err);
-    return null;
-  }
-}
-
-function renderWorkflowPreFlightSections() {
-  const container = document.getElementById("workflowPreFlightSections");
-  if (!container || !workflowPreFlightState) return;
-  container.innerHTML = "";
-  const { workflow, sections } = workflowPreFlightState;
-  sections.forEach((section, sectionIdx) => {
-    const stepNumber = section.stepIndex + 1;
-    const descriptor = getWorkflowToolDescriptor(section.toolId);
-    const stepEl = document.createElement("div");
-    stepEl.className = "workflow-preflight-step";
-
-    const head = document.createElement("div");
-    head.className = "workflow-preflight-step-head";
-    const idx = document.createElement("span");
-    idx.className = "workflow-preflight-step-index";
-    idx.textContent = `Step ${stepNumber}`;
-    head.appendChild(idx);
-    const title = document.createElement("span");
-    title.className = "workflow-preflight-step-title";
-    title.textContent = descriptor?.displayName || section.toolId;
-    head.appendChild(title);
-    stepEl.appendChild(head);
-
-    (section.inputs || []).forEach((inputState) => {
-      const inputBlock = document.createElement("div");
-      inputBlock.className = "workflow-preflight-input";
-
-      const label = document.createElement("div");
-      label.className = "workflow-preflight-input-label";
-      label.textContent = inputState.spec.label || inputState.spec.key;
-      inputBlock.appendChild(label);
-
-      const row = document.createElement("div");
-      row.className = "workflow-preflight-input-row";
-
-      const value = document.createElement("div");
-      value.className = "workflow-preflight-input-value";
-      const displayValue = (() => {
-        if (inputState.spec.type === "dwgFiles") {
-          const paths = Array.isArray(inputState.value) ? inputState.value : [];
-          return paths.length ? summarizeDwgList(paths) : "No DWG files selected";
-        }
-        return inputState.value || "No folder selected";
-      })();
-      value.textContent = displayValue;
-      if (!inputState.value || (Array.isArray(inputState.value) && !inputState.value.length)) {
-        value.classList.add("placeholder");
-      }
-      if (inputState.invalid) value.classList.add("invalid");
-      row.appendChild(value);
-
-      const browseBtn = document.createElement("button");
-      browseBtn.type = "button";
-      browseBtn.className = "btn tiny";
-      browseBtn.textContent = inputState.spec.type === "folder" ? "Browse…" : "Browse DWGs…";
-      browseBtn.addEventListener("click", async () => {
-        if (inputState.spec.type === "folder") {
-          const chosen = await pickProjectFolder(inputState.value || null);
-          if (chosen) {
-            inputState.value = chosen;
-            inputState.invalid = false;
-            renderWorkflowPreFlightSections();
-          }
-        } else {
-          const chosen = await pickDwgFiles();
-          if (chosen && chosen.length) {
-            inputState.value = chosen;
-            inputState.sources = buildFileWorkflowDwgSources(chosen);
-            inputState.invalid = false;
-            renderWorkflowPreFlightSections();
-          }
-        }
-      });
-      row.appendChild(browseBtn);
-
-      if (inputState.spec.type === "dwgFiles") {
-        // "Copy from step ↑" — copy from the previous DWG section in this modal.
-        const prevDwgSection = sections
-          .slice(0, sectionIdx)
-          .reverse()
-          .find((s) => (s.inputs || []).some((i) => i.spec.type === "dwgFiles" && Array.isArray(i.value) && i.value.length));
-        if (prevDwgSection) {
-          const copyBtn = document.createElement("button");
-          copyBtn.type = "button";
-          copyBtn.className = "btn ghost tiny";
-          copyBtn.textContent = "Copy from step ↑";
-          copyBtn.addEventListener("click", () => {
-            const source = (prevDwgSection.inputs || []).find(
-              (i) => i.spec.type === "dwgFiles" && Array.isArray(i.value) && i.value.length
-            );
-            if (source) {
-              inputState.value = [...source.value];
-              inputState.sources = Array.isArray(source.sources)
-                ? source.sources.map((item) => ({ ...item }))
-                : buildFileWorkflowDwgSources(inputState.value);
-              inputState.invalid = false;
-              renderWorkflowPreFlightSections();
-            }
-          });
-          row.appendChild(copyBtn);
-        }
-      }
-
-      inputBlock.appendChild(row);
-
-      if (inputState.spec.help) {
-        const help = document.createElement("div");
-        help.className = "workflow-preflight-input-help";
-        help.textContent = inputState.spec.help;
-        inputBlock.appendChild(help);
-      }
-
-      stepEl.appendChild(inputBlock);
-    });
-
-    container.appendChild(stepEl);
-  });
-}
-
-function collectPreFlightInputs() {
-  if (!workflowPreFlightState) return null;
-  const stepInputs = {};
-  let anyInvalid = false;
-  workflowPreFlightState.sections.forEach((section) => {
-    const entry = {};
-    section.inputs.forEach((inputState) => {
-      if (inputState.spec.type === "folder") {
-        const v = String(inputState.value || "").trim();
-        if (!v) {
-          inputState.invalid = true;
-          anyInvalid = true;
-        } else {
-          entry.projectFolder = v;
-        }
-      } else if (inputState.spec.type === "dwgFiles") {
-        const list = Array.isArray(inputState.value) ? inputState.value.filter(Boolean) : [];
-        if (!list.length) {
-          inputState.invalid = true;
-          anyInvalid = true;
-        } else {
-          entry.dwgFiles = list;
-          const sources = Array.isArray(inputState.sources)
-            ? inputState.sources.map(normalizeWorkflowDwgSource).filter(Boolean)
-            : [];
-          if (sources.length) {
-            entry.dwgFileSources = sources;
-          }
-        }
-      }
-    });
-    if (Object.keys(entry).length) {
-      stepInputs[String(section.stepIndex)] = entry;
-    }
-  });
-  return { stepInputs, valid: !anyInvalid };
-}
-
-function openWorkflowPreFlight(workflow, launchContext, defaults) {
-  const dlg = document.getElementById("workflowPreFlightDlg");
-  if (!dlg) return Promise.resolve(null);
-
-  const sections = [];
-  (workflow.steps || []).forEach((step, stepIndex) => {
-    const descriptor = getWorkflowToolDescriptor(step.toolId);
-    const required = descriptor?.requiredInputs || [];
-    if (!required.length) return;
-    const stepDefaults = (defaults && defaults[String(stepIndex)]) || {};
-    sections.push({
-      stepIndex,
-      toolId: step.toolId,
-      inputs: required.map((spec) => {
-        let value;
-        if (spec.key === "dwgFiles") {
-          value = Array.isArray(stepDefaults.dwgFiles) ? [...stepDefaults.dwgFiles] : [];
-          const sources = Array.isArray(stepDefaults.dwgFileSources)
-            ? stepDefaults.dwgFileSources
-                .map(normalizeWorkflowDwgSource)
-                .filter(Boolean)
-            : buildFileWorkflowDwgSources(value);
-          return { spec, value, sources, invalid: false };
-        } else {
-          value = String(stepDefaults[spec.key] || "");
-        }
-        return { spec, value, invalid: false };
-      }),
-    });
-  });
-
-  return new Promise((resolve) => {
-    workflowPreFlightState = {
-      workflow,
-      launchContext,
-      sections,
-      resolve,
-    };
-    document.getElementById("workflowPreFlightTitle").textContent =
-      `Run "${getWorkflowDisplayName(workflow)}"`;
-    const errorEl = document.getElementById("workflowPreFlightError");
-    if (errorEl) errorEl.hidden = true;
-    renderWorkflowPreFlightSections();
-    dlg.showModal();
-  });
-}
-
-function closeWorkflowPreFlight(result) {
-  const state = workflowPreFlightState;
-  if (!state) return;
-  workflowPreFlightState = null;
-  closeDlg("workflowPreFlightDlg");
-  if (typeof state.resolve === "function") state.resolve(result);
-}
-
-async function runWorkflow(workflowId, explicitLaunchContext = null) {
-  const workflows = getUserWorkflows();
-  const workflow = workflows.find((w) => w.id === workflowId);
-  if (!workflow) return;
-  await ensureWorkflowToolDescriptors();
-  const missingToolIds = getWorkflowMissingToolIds(workflow);
-  if (missingToolIds.length) {
-    toast("Workflow tools are unavailable. Reopen Tools or restart the app before running this workflow.", 7000);
-    console.warn("Workflow has unavailable tool descriptors:", missingToolIds);
-    return;
-  }
-  const launchContext = explicitLaunchContext || resolveCadLaunchContextForTool();
-  const workflowTitle = getWorkflowDisplayName(workflow);
-
-  let stepInputs = null;
-  if (workflowHasAnyRequiredInputs(workflow)) {
-    let defaults = {};
-    try {
-      const defaultsResult = await window.pywebview.api.resolve_workflow_defaults(
-        workflowId,
-        launchContext || null
-      );
-      if (defaultsResult?.status === "success" && defaultsResult.defaults) {
-        defaults = defaultsResult.defaults;
-      }
-    } catch (err) {
-      console.warn("resolve_workflow_defaults failed; opening modal with empty values.", err);
-    }
-    const userResult = await openWorkflowPreFlight(workflow, launchContext, defaults);
-    if (!userResult) return; // cancelled
-    stepInputs = userResult.stepInputs;
-  }
-
-  const activityId = beginActivity({
-    toolId: "toolWorkflow",
-    kind: "workflow",
-    label: getWorkflowActivityLabel(workflow),
-    workflowTitle,
-    message: "Initializing workflow…",
-    progress: 3,
-    rerunLaunchContext: launchContext,
-    rerunDefaultPath: getLaunchContextProjectRoot(launchContext),
-    canRerun: false,
-  });
-  // Steps can be pointed at other folders, so the workflow waits for every project it touches.
-  const stepPaths = Object.values(stepInputs || {}).flatMap((entry) => [
-    entry?.projectFolder,
-    ...(Array.isArray(entry?.dwgFiles) ? entry.dwgFiles : []),
-  ]);
-  const lanes = getActivityLanes({
-    toolIds: (workflow.steps || []).map((step) => step?.toolId),
-    launchContext,
-    paths: stepPaths,
-  });
-  if (!(await waitForActivityLanes(activityId, lanes))) return;
-  try {
-    const result = await window.pywebview.api.run_workflow(
-      workflowId,
-      launchContext || null,
-      activityId,
-      stepInputs || null
-    );
-    if (result?.status === "error") {
-      failActivity(activityId, {
-        message: result.message || "Workflow failed.",
-      });
-    } else if (result?.status === "cancelled") {
-      completeActivity(activityId, {
-        status: ACTIVITY_STATUS.CANCELLED,
-        message: result.message || "Workflow cancelled by user.",
-      });
-    }
-  } catch (err) {
-    failActivity(activityId, {
-      message: err?.message || "Workflow failed.",
-    });
-  }
-}
-
-function initWorkflowsUi() {
-  ensureWorkflowToolDescriptors().then(() => {
-    renderWorkflowCards();
-  });
-  const addBtn = document.getElementById("workflowAddStepBtn");
-  if (addBtn) addBtn.addEventListener("click", addWorkflowStepFromSelect);
-  const saveBtn = document.getElementById("workflowBuilderSaveBtn");
-  if (saveBtn) saveBtn.addEventListener("click", saveWorkflowFromBuilder);
-  const deleteBtn = document.getElementById("workflowBuilderDeleteBtn");
-  if (deleteBtn) deleteBtn.addEventListener("click", deleteWorkflowFromBuilder);
-
-  const cancelBtn = document.getElementById("workflowPreFlightCancelBtn");
-  if (cancelBtn) {
-    cancelBtn.addEventListener("click", () => closeWorkflowPreFlight(null));
-  }
-  const preflightCloseBtn = document.getElementById("workflowPreFlightCloseBtn");
-  if (preflightCloseBtn) {
-    preflightCloseBtn.addEventListener("click", () => closeWorkflowPreFlight(null));
-  }
-  const runBtn = document.getElementById("workflowPreFlightRunBtn");
-  if (runBtn) {
-    runBtn.addEventListener("click", () => {
-      const collected = collectPreFlightInputs();
-      const errorEl = document.getElementById("workflowPreFlightError");
-      if (!collected) return;
-      if (!collected.valid) {
-        if (errorEl) {
-          errorEl.textContent =
-            "Please fill in every input for each step (folder or DWG files).";
-          errorEl.hidden = false;
-        }
-        renderWorkflowPreFlightSections();
-        return;
-      }
-      if (errorEl) errorEl.hidden = true;
-      closeWorkflowPreFlight({ stepInputs: collected.stepInputs });
-    });
-  }
-  const preFlightDlg = document.getElementById("workflowPreFlightDlg");
-  if (preFlightDlg) {
-    // Treat ESC (dialog 'cancel' event) as Cancel.
-    preFlightDlg.addEventListener("cancel", (e) => {
-      e.preventDefault();
-      closeWorkflowPreFlight(null);
-    });
-  }
-}
 
 function initEventListeners() {
   installLazyToolBundleOpeners();
-  initWorkflowsUi();
   document.getElementById("search").addEventListener(
     "input",
     debounce(handleProjectSearchInput, 250)
@@ -46734,13 +41601,16 @@ function initEventListeners() {
     );
     setProjectsListPage(pageCount);
   });
-  document.getElementById("notesSearch").addEventListener(
-    "input",
-    debounce((e) => {
-      notesSearchQuery = String(e?.target?.value || "");
-      renderGlobalPagesView();
-    }, 250)
-  );
+  const notesSearchEl = document.getElementById("notesSearch");
+  if (notesSearchEl) {
+    notesSearchEl.addEventListener(
+      "input",
+      debounce((e) => {
+        notesSearchQuery = String(e?.target?.value || "");
+        renderGlobalPagesView();
+      }, 250)
+    );
+  }
   const checklistsSearch = document.getElementById("checklistsSearch");
   if (checklistsSearch) {
     checklistsSearch.addEventListener(
@@ -46761,12 +41631,6 @@ function initEventListeners() {
   const checklistsHelpBtn = document.getElementById("checklistsHelpBtn");
   if (checklistsHelpBtn) checklistsHelpBtn.onclick = () => openHelp("checklists");
 
-  const notesEmptyCreate = document.getElementById("notesEmptyStateCreateBtn");
-  if (notesEmptyCreate) notesEmptyCreate.onclick = () => promptCreateGlobalPage();
-  const globalPagesNewBtn = document.getElementById("globalPagesNewBtn");
-  if (globalPagesNewBtn) {
-    globalPagesNewBtn.onclick = () => openGlobalPageCreateMenu(globalPagesNewBtn);
-  }
   const checklistsEmptyCreate = document.getElementById(
     "checklistsEmptyStateCreateBtn"
   );
@@ -47227,14 +42091,37 @@ function initEventListeners() {
     openAddTimesheetProjectDialog();
   document.getElementById("addManualTimesheetEntryBtn").onclick = () =>
     addTimesheetEntry();
+  installCustomTimesheetEntryMenu();
+  const newCustomEntryBtn = document.getElementById("newCustomTimesheetEntryBtn");
+  if (newCustomEntryBtn) newCustomEntryBtn.onclick = () => openNewCustomTimesheetEntryDialog();
+  const saveCustomEntryBtn = document.getElementById("btnSaveCustomTimesheetEntry");
+  if (saveCustomEntryBtn) saveCustomEntryBtn.onclick = () => saveNewCustomTimesheetEntry();
   document.getElementById("exportTimesheetBtn").onclick = () =>
     exportTimesheetToExcel();
 
-  // Workload Bank sub-tabs, filters, and dialog event listeners
+  // Workload Bank, focused-day, and the quiet toggles under the ledger
   const tsTabWeekly = document.getElementById("timesheetTabWeekly");
   const tsTabBank = document.getElementById("timesheetTabBank");
   if (tsTabWeekly) tsTabWeekly.onclick = () => setActiveTimesheetSubtab("weekly");
   if (tsTabBank) tsTabBank.onclick = () => setActiveTimesheetSubtab("bank");
+  const tsBankBackBtn = document.getElementById("tsBankBackBtn");
+  if (tsBankBackBtn) tsBankBackBtn.onclick = () => setActiveTimesheetSubtab("weekly");
+  const bindTimesheetDisclosure = (buttonId, panelId) => {
+    const button = document.getElementById(buttonId);
+    const panel = document.getElementById(panelId);
+    if (!button || !panel) return;
+    button.onclick = () => {
+      const open = panel.hidden;
+      panel.hidden = !open;
+      button.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      panel.focus?.({ preventScroll: true });
+      panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    };
+  };
+  bindTimesheetDisclosure("tsExpensesBtn", "tsExpenses");
+  bindTimesheetDisclosure("tsSuggestionsToggle", "tsSuggestionsPanel");
+  installTimesheetMoreMenu();
 
   document.querySelectorAll(".timesheet-bank-filter-btn").forEach((btn) => {
     btn.onclick = () => setWorkloadBankFilter(btn.dataset.bankFilter);
@@ -47379,9 +42266,6 @@ function initEventListeners() {
       document.getElementById("commands-container")?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 100);
   });
-  document.getElementById("tsToolbarAddBtn")?.addEventListener("click", () => {
-    document.getElementById("addTimesheetEntryBtn")?.click();
-  });
   const tsPanel = document.getElementById("timesheets-panel");
   const tsWeekendsBtn = document.getElementById("tsToggleWeekendsBtn");
   const applyWeekendsPreference = (showWeekends) => {
@@ -47394,9 +42278,10 @@ function initEventListeners() {
       tsWeekendsBtn.setAttribute("aria-pressed", String(!showWeekends));
     }
   };
-  let initialShowWeekends = true;
+  // Weekends stay out of the way unless chosen here or they hold hours.
+  let initialShowWeekends = false;
   try {
-    initialShowWeekends = localStorage.getItem("acies-timesheets-show-weekends") !== "0";
+    initialShowWeekends = localStorage.getItem("acies-timesheets-show-weekends") === "1";
   } catch (_) {}
   applyWeekendsPreference(initialShowWeekends);
   tsWeekendsBtn?.addEventListener("click", () => {
@@ -47406,6 +42291,29 @@ function initEventListeners() {
     try {
       localStorage.setItem("acies-timesheets-show-weekends", nextShow ? "1" : "0");
     } catch (_) {}
+  });
+  const tsDetailsBtn = document.getElementById("tsToggleDetailsBtn");
+  const applyDetailsPreference = (show) => {
+    timesheetShowDetailColumns = show;
+    if (tsDetailsBtn) {
+      tsDetailsBtn.textContent = show ? "Hide project columns" : "Show project columns";
+      tsDetailsBtn.setAttribute("aria-pressed", String(show));
+    }
+  };
+  try {
+    applyDetailsPreference(localStorage.getItem("acies-timesheets-show-details") === "1");
+  } catch (_) {
+    applyDetailsPreference(false);
+  }
+  tsDetailsBtn?.addEventListener("click", () => {
+    applyDetailsPreference(!timesheetShowDetailColumns);
+    try {
+      localStorage.setItem("acies-timesheets-show-details", timesheetShowDetailColumns ? "1" : "0");
+    } catch (_) {}
+    const entries = getWeekEntries(formatWeekKey(currentTimesheetWeek));
+    renderTimesheetEntries(entries);
+    syncTimesheetColumns();
+    updateTimesheetTotals(entries);
   });
   document.getElementById("settingsDlg").addEventListener("close", () => {
     if (typeof debouncedSaveUserSettings?.flush === "function") {
@@ -47756,13 +42664,18 @@ function initEventListeners() {
       let publishParams = null;
       const partialPrint = launchContext?.publishMode === "partial";
       const allowExcelRefresh =
-        partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;
+        userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;
       const excelChoice = await askPublishExcelRefresh(launchContext, {
         requireSelection: true,
         allowExcelRefresh,
       });
       if (!excelChoice) return;
       publishParams = { refreshExcelOleLinks: excelChoice.refresh };
+      publishParams.shrinkPercent = excelChoice.shrinkPercent;
+      publishParams.stripPdfLayers = excelChoice.stripPdfLayers;
+      if (excelChoice.plotModelExtents) {
+        publishParams.plotModelExtents = true;
+      }
       if (excelChoice.paperSize !== undefined) {
         publishParams.paperSize = excelChoice.paperSize;
       }
@@ -47931,12 +42844,20 @@ function initEventListeners() {
       let runContext = launchContext;
       let cleanOptionsOverride = null;
       let useManualPicker = false;
+      let releaseBusyAfterTurn = false;
       try {
         if (typeof window.pywebview?.api?.preview_new_backgrounds === "function") {
           const preview = await window.pywebview.api.preview_new_backgrounds(
             launchContext || null,
             activityId
           );
+          if (preview?.status === "cancelled") {
+            completeActivity(activityId, {
+              status: ACTIVITY_STATUS.CANCELLED,
+              message: preview.message || "Prepare New Backgrounds cancelled.",
+            });
+            return;
+          }
           if (preview?.status === "error") {
             failActivity(activityId, {
               message: preview.message || "Could not analyze drawings for Prepare New Backgrounds.",
@@ -47951,7 +42872,7 @@ function initEventListeners() {
             useManualPicker = true;
           } else if (preview?.status === "success") {
             updateActivity(activityId, {
-              message: "Waiting for background replacement verification...",
+              message: "Waiting for background selection...",
               progress: 20,
             });
             const verified = await confirmNewBackgroundsPlan(preview);
@@ -47998,22 +42919,23 @@ function initEventListeners() {
             runContext = { ...(launchContext || {}), dwgFileSources: selection.sources };
           }
         }
+        releaseBusyAfterTurn = true;
       } catch (error) {
         failActivity(activityId, {
           message: error?.message || "Could not prepare plan for Prepare New Backgrounds.",
         });
         return;
       } finally {
-        if (button?.dataset) {
+        if (!releaseBusyAfterTurn && button?.dataset) {
           delete button.dataset.newBgBusy;
           button.removeAttribute("aria-busy");
         }
       }
-      const sourcePaths = (runContext?.dwgFileSources || []).map(
-        (source) => source.projectRoot || source.path || source.zipPath
-      );
-      if (!(await waitForToolTurn(activityId, "toolCleanXrefs", runContext, sourcePaths))) return;
       try {
+        const sourcePaths = (runContext?.dwgFileSources || []).map(
+          (source) => source.projectRoot || source.path || source.zipPath
+        );
+        if (!(await waitForToolTurn(activityId, "toolCleanXrefs", runContext, sourcePaths))) return;
         const result = runContext
           ? await window.pywebview.api.run_clean_xrefs_script(
               runContext,
@@ -48036,6 +42958,11 @@ function initEventListeners() {
         failActivity(activityId, {
           message: error?.message || "Failed to start Prepare New Backgrounds.",
         });
+      } finally {
+        if (button?.dataset) {
+          delete button.dataset.newBgBusy;
+          button.removeAttribute("aria-busy");
+        }
       }
     });
 
@@ -48062,6 +42989,7 @@ function initEventListeners() {
         source: launchContext?.source || "manual",
         projectPath: pickedFolder.path,
         rootProjectPath: pickedFolder.path,
+        discipline: launchContext?.discipline || getActiveDiscipline(),
       };
     }
     let activityId;
@@ -48080,7 +43008,7 @@ function initEventListeners() {
       }
       if (preview.status !== "success") throw new Error(preview.message);
       if (!preview.titleblocks.length || !preview.drawings.length) {
-        throw new Error("No titleblock candidates in XREF/Xrefs or drawings in Electrical were found.");
+        throw new Error(`No titleblock candidates in XREF/Xrefs or drawings in ${preview.disciplineFolder || preview.discipline || "Electrical"} were found.`);
       }
       updateActivity(activityId, { message: "Waiting for titleblock and drawing confirmation…", progress: 20 });
       const selection = await confirmCleanDrawingSelection(preview);
@@ -48363,667 +43291,6 @@ function initEventListeners() {
     });
   }
 
-  // Project Panel Schedule Manager event listeners
-  const panelScheduleManagerBtn = document.getElementById("toolPanelScheduleManager");
-  if (panelScheduleManagerBtn) {
-    const openPanelScheduleManagerHandler = (e) => {
-      if (!guardUnderConstructionToolAccess(panelScheduleManagerBtn, "Panel Schedules", e)) return;
-      void openPanelScheduleManager();
-    };
-    panelScheduleManagerBtn.addEventListener("click", openPanelScheduleManagerHandler);
-    panelScheduleManagerBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openPanelScheduleManagerHandler(e);
-      }
-    });
-  }
-
-  const panelScheduleManagerDlg = document.getElementById("panelScheduleManagerDlg");
-  if (panelScheduleManagerDlg) {
-    panelScheduleManagerDlg.addEventListener("input", handlePanelScheduleManagerInput);
-    panelScheduleManagerDlg.addEventListener("change", handlePanelScheduleManagerInput);
-    panelScheduleManagerDlg.addEventListener("cancel", (e) => {
-      e.preventDefault();
-      void closePanelScheduleManager();
-    });
-    panelScheduleManagerDlg.addEventListener("close", () => {
-      clearPanelScheduleManagerPoll();
-      void closePanelScheduleManagerSession();
-    });
-  }
-
-  document.getElementById("psmCloseBtn")?.addEventListener("click", () => {
-    void closePanelScheduleManager();
-  });
-  document.getElementById("psmChooseWorkbookBtn")?.addEventListener("click", () => {
-    void choosePanelScheduleManagerWorkbook();
-  });
-  document.getElementById("psmEmptyChooseBtn")?.addEventListener("click", () => {
-    void choosePanelScheduleManagerWorkbook();
-  });
-  document.getElementById("psmOpenWorkbookBtn")?.addEventListener("click", () => {
-    void openPanelScheduleManagerPath(panelScheduleManagerState.workbookPath);
-  });
-  document.getElementById("psmWorkbookPath")?.addEventListener("click", () => {
-    void openPanelScheduleManagerPath(panelScheduleManagerState.workbookPath);
-  });
-  document.getElementById("psmOpenConflictBtn")?.addEventListener("click", () => {
-    void openPanelScheduleManagerPath(panelScheduleManagerState.conflictPath);
-  });
-  document.getElementById("psmReloadConflictBtn")?.addEventListener("click", () => {
-    void reloadPanelScheduleManagerFromExcel();
-  });
-  document.getElementById("psmReloadBtn")?.addEventListener("click", () => {
-    void reloadPanelScheduleManagerFromExcel();
-  });
-  document.getElementById("psmSaveBtn")?.addEventListener("click", () => {
-    void savePanelScheduleManager();
-  });
-  document.getElementById("psmCircuitPageDownBtn")?.addEventListener("click", () => {
-    scrollPanelScheduleManagerCircuits("page");
-  });
-  document.getElementById("psmCircuitBottomBtn")?.addEventListener("click", () => {
-    scrollPanelScheduleManagerCircuits("bottom");
-  });
-  document.getElementById("psmCircuitTableWrap")?.addEventListener(
-    "wheel",
-    handlePanelScheduleManagerCircuitWheel,
-    { passive: false }
-  );
-
-  const psmProjectSelect = document.getElementById("psmProjectSelect");
-  document.getElementById("psmProjectSearch")?.addEventListener("input", renderPanelScheduleManagerProjects);
-  const projectPicker = document.getElementById("psmProjectPicker");
-  projectPicker?.addEventListener("toggle", () => {
-    if (projectPicker.open) document.getElementById("psmProjectSearch")?.focus();
-  });
-  projectPicker?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && projectPicker.open) {
-      event.preventDefault();
-      event.stopPropagation();
-      projectPicker.open = false;
-      document.getElementById("psmProjectLabel")?.focus();
-    }
-    if (event.key === "ArrowDown" && event.target.id === "psmProjectSearch") {
-      event.preventDefault();
-      psmProjectSelect?.focus();
-    }
-  });
-  document.addEventListener("click", (event) => {
-    if (projectPicker?.open && !projectPicker.contains(event.target) &&
-        !event.target.closest("#psmEmptyChooseBtn")) projectPicker.open = false;
-  });
-  if (psmProjectSelect) {
-    psmProjectSelect.addEventListener("change", async (e) => {
-      if (!e.target.value) return;
-      const previousProjectId = panelScheduleManagerState.projectId;
-      if (
-        panelScheduleManagerState.dirty &&
-        !(await confirmAction("Your unsaved panel edits are lost.", {
-          title: "Switch projects?",
-          confirmLabel: "Discard and switch",
-          danger: true,
-        }))
-      ) {
-        e.target.value = previousProjectId;
-        return;
-      }
-      panelScheduleManagerState.projectId = String(e.target.value || "").trim();
-      const selected = getSelectedPanelScheduleManagerProject();
-      panelScheduleManagerState.projectPath = selected?.path || "";
-      if (projectPicker) projectPicker.open = false;
-      document.getElementById("psmProjectLabel")?.focus();
-      await connectPanelScheduleManager();
-    });
-  }
-
-  // Circuit Breaker AI event listeners
-  const circuitBreakerBtn = document.getElementById("toolCircuitBreaker");
-  if (circuitBreakerBtn) {
-    const openCircuitBreakerHandler = (e) => {
-      if (!guardUnderConstructionToolAccess(circuitBreakerBtn, "Panel Schedule AI", e)) return;
-      openCircuitBreaker();
-    };
-    circuitBreakerBtn.addEventListener("click", openCircuitBreakerHandler);
-    circuitBreakerBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openCircuitBreakerHandler(e);
-      }
-    });
-  }
-
-  const circuitBreakerCloseBtn = document.getElementById("circuitBreakerCloseBtn");
-  if (circuitBreakerCloseBtn) {
-    circuitBreakerCloseBtn.addEventListener("click", closeCircuitBreaker);
-  }
-
-  const circuitBreakerDlg = document.getElementById("circuitBreakerDlg");
-  if (circuitBreakerDlg) {
-    circuitBreakerDlg.addEventListener("paste", handleCircuitBreakerPaste);
-    circuitBreakerDlg.addEventListener("close", () => {
-      if (!circuitBreakerState.running) {
-        resetCircuitBreakerForm();
-      }
-    });
-  }
-
-  const cbBreakerDrop = document.getElementById("cbBreakerDrop");
-  if (cbBreakerDrop) {
-    cbBreakerDrop.addEventListener("focus", () =>
-      setCircuitBreakerPasteTarget("breaker")
-    );
-    cbBreakerDrop.addEventListener("pointerdown", () =>
-      setCircuitBreakerPasteTarget("breaker")
-    );
-    cbBreakerDrop.addEventListener("click", () => {
-      void selectCircuitBreakerImage("breaker");
-    });
-    cbBreakerDrop.addEventListener("dragover", (e) =>
-      handleCircuitBreakerDragOver(e, cbBreakerDrop)
-    );
-    cbBreakerDrop.addEventListener("dragleave", (e) =>
-      handleCircuitBreakerDragLeave(e, cbBreakerDrop)
-    );
-    cbBreakerDrop.addEventListener("drop", (e) =>
-      handleCircuitBreakerDrop("breaker", e, cbBreakerDrop)
-    );
-    cbBreakerDrop.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        void selectCircuitBreakerImage("breaker");
-      }
-    });
-  }
-
-  const cbDirectoryDrop = document.getElementById("cbDirectoryDrop");
-  if (cbDirectoryDrop) {
-    cbDirectoryDrop.addEventListener("focus", () =>
-      setCircuitBreakerPasteTarget("directory")
-    );
-    cbDirectoryDrop.addEventListener("pointerdown", () =>
-      setCircuitBreakerPasteTarget("directory")
-    );
-    cbDirectoryDrop.addEventListener("click", () => {
-      void selectCircuitBreakerImage("directory");
-    });
-    cbDirectoryDrop.addEventListener("dragover", (e) =>
-      handleCircuitBreakerDragOver(e, cbDirectoryDrop)
-    );
-    cbDirectoryDrop.addEventListener("dragleave", (e) =>
-      handleCircuitBreakerDragLeave(e, cbDirectoryDrop)
-    );
-    cbDirectoryDrop.addEventListener("drop", (e) =>
-      handleCircuitBreakerDrop("directory", e, cbDirectoryDrop)
-    );
-    cbDirectoryDrop.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        void selectCircuitBreakerImage("directory");
-      }
-    });
-  }
-
-  const cbPanelLabelDrop = document.getElementById("cbPanelLabelDrop");
-  if (cbPanelLabelDrop) {
-    cbPanelLabelDrop.addEventListener("focus", () =>
-      setCircuitBreakerPasteTarget("panelLabel")
-    );
-    cbPanelLabelDrop.addEventListener("pointerdown", () =>
-      setCircuitBreakerPasteTarget("panelLabel")
-    );
-    cbPanelLabelDrop.addEventListener("click", () => {
-      void selectCircuitBreakerImage("panelLabel");
-    });
-    cbPanelLabelDrop.addEventListener("dragover", (e) =>
-      handleCircuitBreakerDragOver(e, cbPanelLabelDrop)
-    );
-    cbPanelLabelDrop.addEventListener("dragleave", (e) =>
-      handleCircuitBreakerDragLeave(e, cbPanelLabelDrop)
-    );
-    cbPanelLabelDrop.addEventListener("drop", (e) =>
-      handleCircuitBreakerDrop("panelLabel", e, cbPanelLabelDrop)
-    );
-    cbPanelLabelDrop.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        void selectCircuitBreakerImage("panelLabel");
-      }
-    });
-  }
-
-  const cbMainBreakerDrop = document.getElementById("cbMainBreakerDrop");
-  if (cbMainBreakerDrop) {
-    cbMainBreakerDrop.addEventListener("focus", () =>
-      setCircuitBreakerPasteTarget("mainBreaker")
-    );
-    cbMainBreakerDrop.addEventListener("pointerdown", () =>
-      setCircuitBreakerPasteTarget("mainBreaker")
-    );
-    cbMainBreakerDrop.addEventListener("click", () => {
-      void selectCircuitBreakerImage("mainBreaker");
-    });
-    cbMainBreakerDrop.addEventListener("dragover", (e) =>
-      handleCircuitBreakerDragOver(e, cbMainBreakerDrop)
-    );
-    cbMainBreakerDrop.addEventListener("dragleave", (e) =>
-      handleCircuitBreakerDragLeave(e, cbMainBreakerDrop)
-    );
-    cbMainBreakerDrop.addEventListener("drop", (e) =>
-      handleCircuitBreakerDrop("mainBreaker", e, cbMainBreakerDrop)
-    );
-    cbMainBreakerDrop.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        void selectCircuitBreakerImage("mainBreaker");
-      }
-    });
-  }
-
-  const cbOutputModeNew = document.getElementById("cbOutputModeNew");
-  if (cbOutputModeNew) {
-    cbOutputModeNew.addEventListener("click", () => {
-      circuitBreakerState.outputMode = "new";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbOutputModeExisting = document.getElementById("cbOutputModeExisting");
-  if (cbOutputModeExisting) {
-    cbOutputModeExisting.addEventListener("click", () => {
-      circuitBreakerState.outputMode = "existing";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbInputModeField = document.getElementById("cbInputModeField");
-  if (cbInputModeField) {
-    cbInputModeField.addEventListener("click", () => {
-      const panel = getActiveCircuitBreakerPanel();
-      if (!panel) return;
-      panel.inputMode = "field_photos";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbInputModeExisting = document.getElementById("cbInputModeExisting");
-  if (cbInputModeExisting) {
-    cbInputModeExisting.addEventListener("click", () => {
-      const panel = getActiveCircuitBreakerPanel();
-      if (!panel) return;
-      panel.inputMode = "existing_directory";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbAddPanelTabBtn = document.getElementById("cbAddPanelTabBtn");
-  if (cbAddPanelTabBtn) {
-    cbAddPanelTabBtn.addEventListener("click", addCircuitBreakerPanel);
-  }
-
-  const cbNewScheduleFormat = document.getElementById("cbNewScheduleFormat");
-  if (cbNewScheduleFormat) {
-    cbNewScheduleFormat.addEventListener("change", (e) => {
-      if (circuitBreakerState.running) return;
-      const selected = normalizeCircuitBreakerOutputExtension(e.target.value);
-      circuitBreakerState.newOutputExtension = selected;
-      circuitBreakerState.newOutputPath = "";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbBrowseNewScheduleBtn = document.getElementById("cbBrowseNewScheduleBtn");
-  if (cbBrowseNewScheduleBtn) {
-    cbBrowseNewScheduleBtn.addEventListener("click", async () => {
-      await selectCircuitBreakerSchedulePath("new");
-    });
-  }
-
-  const cbClearNewScheduleBtn = document.getElementById("cbClearNewScheduleBtn");
-  if (cbClearNewScheduleBtn) {
-    cbClearNewScheduleBtn.addEventListener("click", () => {
-      if (circuitBreakerState.running) return;
-      circuitBreakerState.newOutputPath = "";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbBrowseExistingScheduleBtn = document.getElementById(
-    "cbBrowseExistingScheduleBtn"
-  );
-  if (cbBrowseExistingScheduleBtn) {
-    cbBrowseExistingScheduleBtn.addEventListener("click", async () => {
-      await selectCircuitBreakerSchedulePath("existing");
-    });
-  }
-
-  const cbClearExistingScheduleBtn = document.getElementById(
-    "cbClearExistingScheduleBtn"
-  );
-  if (cbClearExistingScheduleBtn) {
-    cbClearExistingScheduleBtn.addEventListener("click", () => {
-      if (circuitBreakerState.running) return;
-      circuitBreakerState.existingOutputPath = "";
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbPanelNameInput = document.getElementById("cbPanelName");
-  if (cbPanelNameInput) {
-    cbPanelNameInput.addEventListener("input", (e) => {
-      const panel = getActiveCircuitBreakerPanel();
-      if (!panel) return;
-      panel.panelName = e.target.value;
-      updateCircuitBreakerUi();
-    });
-  }
-
-  const cbRunPanelBtn = document.getElementById("cbRunPanelScheduleBtn");
-  if (cbRunPanelBtn) {
-    cbRunPanelBtn.addEventListener("click", runCircuitBreakerInBackground);
-  }
-
-  updateCircuitBreakerUi();
-
-  const lightingScheduleBtn = document.getElementById("toolLightingSchedule");
-  if (lightingScheduleBtn) {
-    const openLightingScheduleHandler = (e) => {
-      if (
-        !guardUnderConstructionToolAccess(
-          lightingScheduleBtn,
-          "Light Fixture Scheduler",
-          e
-        )
-      ) {
-        return;
-      }
-      openLightingSchedule();
-    };
-    lightingScheduleBtn.addEventListener("click", openLightingScheduleHandler);
-    lightingScheduleBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openLightingScheduleHandler(e);
-      }
-    });
-  }
-
-  const lightingScheduleCloseBtn = document.getElementById(
-    "lightingScheduleCloseBtn"
-  );
-  if (lightingScheduleCloseBtn) {
-    lightingScheduleCloseBtn.addEventListener("click", closeLightingSchedule);
-  }
-
-  const lightingScheduleDlg = document.getElementById("lightingScheduleDlg");
-  if (lightingScheduleDlg) {
-    lightingScheduleDlg.addEventListener("close", () => {
-      clearLightingScheduleSymbolPasteTarget();
-      stopLightingScheduleSyncWatcher();
-      save();
-    });
-    document.addEventListener("paste", handleLightingScheduleSymbolPaste);
-    document.addEventListener("pointerdown", (event) => {
-      if (
-        lightingScheduleSymbolPasteTarget &&
-        !event.target.closest?.(".lighting-schedule-symbol-cell")
-      ) {
-        clearLightingScheduleSymbolPasteTarget();
-      }
-    });
-  }
-
-  const lightingScheduleProjectSelect = document.getElementById(
-    "lightingScheduleProjectSelect"
-  );
-  if (lightingScheduleProjectSelect) {
-    lightingScheduleProjectSelect.addEventListener("change", (e) => {
-      const idx = Number(e.target.value);
-      if (!Number.isNaN(idx)) setLightingScheduleProject(idx);
-    });
-  }
-
-  const lightingScheduleProjectSearch = document.getElementById(
-    "lightingScheduleProjectSearch"
-  );
-  if (lightingScheduleProjectSearch) {
-    lightingScheduleProjectSearch.addEventListener("input", (e) => {
-      lightingScheduleProjectQuery = e.target.value;
-      renderLightingScheduleProjectOptions(lightingScheduleProjectQuery);
-    });
-  }
-
-  const lightingScheduleAddRowBtn = document.getElementById(
-    "lightingScheduleAddRow"
-  );
-  if (lightingScheduleAddRowBtn) {
-    lightingScheduleAddRowBtn.addEventListener("click", addLightingScheduleRow);
-  }
-
-  const lightingScheduleStarterBtn = document.getElementById(
-    "lightingScheduleInsertResidentialStarter"
-  );
-  if (lightingScheduleStarterBtn) {
-    lightingScheduleStarterBtn.addEventListener(
-      "click",
-      insertCaliforniaResidentialLightingStarter
-    );
-  }
-
-  const lightingScheduleBrowseDwgBtn = document.getElementById(
-    "lightingScheduleBrowseDwg"
-  );
-  if (lightingScheduleBrowseDwgBtn) {
-    lightingScheduleBrowseDwgBtn.addEventListener(
-      "click",
-      browseLightingScheduleTargetDwg
-    );
-  }
-
-  const lightingScheduleClearDwgBtn = document.getElementById(
-    "lightingScheduleClearDwg"
-  );
-  if (lightingScheduleClearDwgBtn) {
-    lightingScheduleClearDwgBtn.addEventListener(
-      "click",
-      clearLightingScheduleTargetDwg
-    );
-  }
-
-  const lightingSchedulePullBtn = document.getElementById(
-    "lightingSchedulePullBtn"
-  );
-  if (lightingSchedulePullBtn) {
-    lightingSchedulePullBtn.addEventListener(
-      "click",
-      pullLightingScheduleFromAutoCAD
-    );
-  }
-
-  const lightingSchedulePushBtn = document.getElementById(
-    "lightingSchedulePushBtn"
-  );
-  if (lightingSchedulePushBtn) {
-    lightingSchedulePushBtn.addEventListener(
-      "click",
-      pushLightingScheduleToAutoCAD
-    );
-  }
-
-  const lightingPlanImportBtn = document.getElementById(
-    "lightingPlanImportBtn"
-  );
-  if (lightingPlanImportBtn) {
-    lightingPlanImportBtn.addEventListener("click", importLightingPlanSnapshot);
-  }
-
-  const lightingPlanExportBtn = document.getElementById(
-    "lightingPlanExportBtn"
-  );
-  if (lightingPlanExportBtn) {
-    lightingPlanExportBtn.addEventListener(
-      "click",
-      exportLightingPlanInstructions
-    );
-  }
-
-  const lightingTemplateSearch = document.getElementById(
-    "lightingTemplateSearch"
-  );
-  if (lightingTemplateSearch) {
-    lightingTemplateSearch.addEventListener("input", (e) => {
-      lightingTemplateQuery = e.target.value;
-      renderLightingTemplateList(lightingTemplateQuery);
-    });
-  }
-
-  const lightingScheduleGeneralNotes = document.getElementById(
-    "lightingScheduleGeneralNotes"
-  );
-  if (lightingScheduleGeneralNotes) {
-    lightingScheduleGeneralNotes.addEventListener("input", (e) => {
-      const schedule = getActiveLightingSchedule();
-      if (!schedule) return;
-      schedule.generalNotes = e.target.value;
-      autoResizeTextarea(lightingScheduleGeneralNotes);
-      markLightingScheduleDirty();
-      debouncedSaveLightingSchedule();
-    });
-  }
-
-  const lightingScheduleNotes = document.getElementById(
-    "lightingScheduleNotes"
-  );
-  if (lightingScheduleNotes) {
-    lightingScheduleNotes.addEventListener("input", (e) => {
-      const schedule = getActiveLightingSchedule();
-      if (!schedule) return;
-      schedule.notes = e.target.value;
-      autoResizeTextarea(lightingScheduleNotes);
-      markLightingScheduleDirty();
-      debouncedSaveLightingSchedule();
-    });
-  }
-
-  const title24ComplianceBtn = document.getElementById("toolTitle24Compliance");
-  if (title24ComplianceBtn) {
-    const openTitle24ComplianceHandler = async (e) => {
-      if (
-        !guardUnderConstructionToolAccess(
-          title24ComplianceBtn,
-          "Title 24 Compliance",
-          e
-        )
-      ) {
-        return;
-      }
-      await openTitle24Compliance();
-    };
-    title24ComplianceBtn.addEventListener("click", (e) => {
-      openTitle24ComplianceHandler(e);
-    });
-    title24ComplianceBtn.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        openTitle24ComplianceHandler(e);
-      }
-    });
-  }
-
-  const title24ComplianceCloseBtn = document.getElementById(
-    "title24ComplianceCloseBtn"
-  );
-  if (title24ComplianceCloseBtn) {
-    title24ComplianceCloseBtn.addEventListener("click", closeTitle24Compliance);
-  }
-
-  const title24ComplianceDlg = document.getElementById("title24ComplianceDlg");
-  if (title24ComplianceDlg) {
-    title24ComplianceDlg.addEventListener("close", () => {
-      save();
-    });
-  }
-
-  const title24ProjectSelect = document.getElementById("title24ProjectSelect");
-  if (title24ProjectSelect) {
-    title24ProjectSelect.addEventListener("change", (e) => {
-      const idx = Number(e.target.value);
-      if (!Number.isNaN(idx)) setTitle24Project(idx);
-    });
-  }
-
-  const title24ProjectSearch = document.getElementById("title24ProjectSearch");
-  if (title24ProjectSearch) {
-    title24ProjectSearch.addEventListener("input", (e) => {
-      title24ProjectQuery = e.target.value;
-      renderTitle24ProjectOptions(title24ProjectQuery);
-    });
-  }
-
-  const title24PrevPageBtn = document.getElementById("title24PrevPageBtn");
-  if (title24PrevPageBtn) {
-    title24PrevPageBtn.addEventListener("click", () => changeTitle24Page(-1));
-  }
-
-  const title24NextPageBtn = document.getElementById("title24NextPageBtn");
-  if (title24NextPageBtn) {
-    title24NextPageBtn.addEventListener("click", () => changeTitle24Page(1));
-  }
-
-  const title24OccupancyTypeSelect = document.getElementById(
-    "title24OccupancyTypeSelect"
-  );
-  if (title24OccupancyTypeSelect) {
-    title24OccupancyTypeSelect.addEventListener("change", (e) => {
-      handleTitle24ScopeSelectChange("occupancyType", e.target.value);
-    });
-  }
-
-  const title24ProjectScopeTypeSelect = document.getElementById(
-    "title24ProjectScopeTypeSelect"
-  );
-  if (title24ProjectScopeTypeSelect) {
-    title24ProjectScopeTypeSelect.addEventListener("change", (e) => {
-      handleTitle24ScopeSelectChange("projectScopeType", e.target.value);
-    });
-  }
-
-  const title24LightingSystemTypeSelect = document.getElementById(
-    "title24LightingSystemTypeSelect"
-  );
-  if (title24LightingSystemTypeSelect) {
-    title24LightingSystemTypeSelect.addEventListener("change", (e) => {
-      handleTitle24ScopeSelectChange("lightingSystemType", e.target.value);
-    });
-  }
-
-  const title24AboveGradeStoriesInput = document.getElementById(
-    "title24AboveGradeStoriesInput"
-  );
-  if (title24AboveGradeStoriesInput) {
-    title24AboveGradeStoriesInput.addEventListener("input", (e) => {
-      updateTitle24AboveGradeStories(e.target.value, { showInvalidToast: false });
-    });
-    title24AboveGradeStoriesInput.addEventListener("blur", (e) => {
-      updateTitle24AboveGradeStories(e.target.value, { showInvalidToast: true });
-    });
-  }
-
-  const title24ImportRoomAreasBtn = document.getElementById(
-    "title24ImportRoomAreasBtn"
-  );
-  if (title24ImportRoomAreasBtn) {
-    title24ImportRoomAreasBtn.addEventListener("click", importTitle24OutputJson);
-  }
-
-  const title24RoomAreasAddRowBtn = document.getElementById(
-    "title24RoomAreasAddRow"
-  );
-  if (title24RoomAreasAddRowBtn) {
-    title24RoomAreasAddRowBtn.addEventListener("click", addTitle24RoomAreaRow);
-  }
-
 
 
 
@@ -49183,10 +43450,7 @@ function initEventListeners() {
     userSettings.userName = e.target.value;
     debouncedSaveUserSettings();
   };
-  document.getElementById("settings_apiKey").oninput = (e) => {
-    userSettings.apiKey = e.target.value;
-    debouncedSaveUserSettings();
-  };
+  bindSettingsApiKey();
   document.getElementById("settings_defaultPmInitials").oninput = (e) => {
     userSettings.defaultPmInitials = e.target.value.toUpperCase();
     debouncedSaveUserSettings();
@@ -49372,7 +43636,7 @@ function initEventListeners() {
     ],
     [
       "autoDetectPaperSize",
-      ["settings_publish_autoDetectPaperSize", "publish_modal_autoDetectPaperSize"],
+      ["settings_publish_autoDetectPaperSize"],
     ],
     [
       "stripPdfLayers",
@@ -49426,6 +43690,14 @@ function initEventListeners() {
     updateLabel();
   });
 
+  document.getElementById("publishFromSettings")?.addEventListener("click", async () => {
+    const dialog = document.getElementById("publishSettingsDlg");
+    if (!dialog.open) return;
+    dialog.close();
+    await saveUserSettings();
+    document.getElementById("toolPublishDwgs").click();
+  });
+
   [
     ["settings_publish_paperSize", "settings_publish_customPaperSize"],
     ["publish_modal_paperSize", "publish_modal_customPaperSize"],
@@ -49437,11 +43709,19 @@ function initEventListeners() {
       if (!userSettings.publishDwgOptions) {
         userSettings.publishDwgOptions = { ...DEFAULT_PUBLISH_DWG_OPTIONS };
       }
+      if (selectId === "publish_modal_paperSize" && ["", "__ask__"].includes(select.value)) {
+        userSettings.publishDwgOptions.autoDetectPaperSize = select.value === "";
+        userSettings.publishDwgOptions.paperSize = "";
+        syncPublishOptionsInputs();
+        debouncedSaveUserSettings();
+        return;
+      }
       if (select.value === PUBLISH_PAPER_SIZE_CUSTOM_VALUE) {
         if (customInput) {
           customInput.hidden = false;
           customInput.focus();
         }
+        updatePublishDefaultsPreview();
         const customValue = String(customInput?.value || "").trim();
         if (customValue) {
           userSettings.publishDwgOptions.paperSize = customValue;
@@ -49472,6 +43752,7 @@ function initEventListeners() {
             customValue
           );
         });
+        updatePublishDefaultsPreview();
         debouncedSaveUserSettings();
       };
     }
@@ -49539,17 +43820,6 @@ function initEventListeners() {
       };
     });
 
-  const underConstructionToolsCheckbox = document.getElementById(
-    "settings_enableUnderConstructionTools"
-  );
-  if (underConstructionToolsCheckbox) {
-    underConstructionToolsCheckbox.onchange = (e) => {
-      userSettings.enableUnderConstructionTools = e.target.checked;
-      syncUnderConstructionToolsInputs();
-      syncUnderConstructionToolsAvailability();
-      debouncedSaveUserSettings();
-    };
-  }
 
   const cleanOptionBindings = [
     ["settings_clean_stripXrefs", "stripXrefs"],
@@ -49557,11 +43827,13 @@ function initEventListeners() {
     ["settings_clean_purge", "purge"],
     ["settings_clean_audit", "audit"],
     ["settings_clean_hatchColor", "hatchColor"],
+    ["settings_clean_matchLayerState", "matchLayerState"],
     ["clean_modal_stripXrefs", "stripXrefs"],
     ["clean_modal_setByLayer", "setByLayer"],
     ["clean_modal_purge", "purge"],
     ["clean_modal_audit", "audit"],
     ["clean_modal_hatchColor", "hatchColor"],
+    ["clean_modal_matchLayerState", "matchLayerState"],
   ];
   cleanOptionBindings.forEach(([id, key]) => {
     const checkbox = document.getElementById(id);
@@ -49747,7 +44019,7 @@ function initEventListeners() {
         bundles.find((b) => b.bundle_name === COMBINED_PLUGIN_BUNDLE) ||
         bundles.find((b) => String(b.name || "").includes("CleanCADCommands"));
       if (!bundle || !bundle.asset) {
-        toast(all?.notice || "Plugin download is unavailable right now. Check your internet connection and try again.");
+        toast(all?.notice || "The ACIES Ribbon is unavailable right now. Connect to the office network or VPN and try again.");
       } else {
         const res = await window.pywebview.api.install_single_bundle(bundle.asset);
         if (res?.status !== "success") {
@@ -49877,4309 +44149,134 @@ async function init() {
   }
 }
 
-// ===================== NOTION-STYLE PROJECT NOTES PAGES =====================
-let pageViewInitialized = false;
-let pageNav = { project: null, subpage: null, globalPage: null };
-let pageEditorTarget = null; // reference to the {html, updatedAt} object being edited
-// One-shot: set by the deliverable card's important-line button so the next page
-// render scrolls to the first flagged line instead of focusing the document end.
-let pendingImportantPageScroll = false;
-let pageEditorOwnerKey = "";
-let pageSelectionRange = null;
-let pageSelectedImage = null;
-let pageFindRefreshTimer = null;
-let pageFindState = {
-  query: "",
-  matchCount: 0,
-  activeIndex: -1,
-  matches: [],
-};
-let pageSlashState = {
-  open: false,
-  query: "",
-  range: null,
-  selectedIndex: 0,
-  preservedSelection: null,
-};
-// Obsidian-style "[[" page-link picker. The "[[query" text in the editor is the
-// query region (range), removed when a page is chosen. Shared by both the "[["
-// trigger and the "/link to page" slash command.
-let pageLinkState = {
-  open: false,
-  query: "",
-  range: null,
-  selectedIndex: 0,
-};
-const PAGE_SLASH_COLORS = ["#2f6fed", "#16a34a", "#dc2626", "#9333ea", "#ca8a04", "#111827"];
-const PAGE_SLASH_COMMANDS = Object.freeze([
-  {
-    id: "text",
-    label: "Text",
-    hint: "Turn the current line into normal text",
-    icon: "T",
-    group: "block",
-    aliases: ["text", "normal", "paragraph", "p"],
-    action: { type: "block", tag: "p" },
-  },
-  {
-    id: "h1",
-    label: "Heading 1",
-    hint: "Large section heading",
-    icon: "H1",
-    group: "block",
-    aliases: ["h1", "heading1", "heading 1"],
-    action: { type: "block", tag: "h1" },
-  },
-  {
-    id: "h2",
-    label: "Heading 2",
-    hint: "Medium section heading",
-    icon: "H2",
-    group: "block",
-    aliases: ["h2", "heading2", "heading 2"],
-    action: { type: "block", tag: "h2" },
-  },
-  {
-    id: "h3",
-    label: "Heading 3",
-    hint: "Small section heading",
-    icon: "H3",
-    group: "block",
-    aliases: ["h3", "heading3", "heading 3"],
-    action: { type: "block", tag: "h3" },
-  },
-  {
-    id: "bullet",
-    label: "Bulleted list",
-    hint: "Start a bulleted list",
-    icon: "*",
-    group: "block",
-    aliases: ["bullet", "bullets", "ul", "list"],
-    action: { type: "command", command: "insertUnorderedList" },
-  },
-  {
-    id: "numbered",
-    label: "Numbered list",
-    hint: "Start a numbered list",
-    icon: "1.",
-    group: "block",
-    aliases: ["numbered", "number", "ol", "ordered"],
-    action: { type: "command", command: "insertOrderedList" },
-  },
-  {
-    id: "todo",
-    label: "Todo",
-    hint: "Create a completable checkbox item",
-    icon: "[]",
-    group: "block",
-    aliases: ["todo", "to-do", "checkbox", "checklist", "task"],
-    action: { type: "todo" },
-  },
-  {
-    id: "bold",
-    label: "Bold",
-    hint: "Bold selected text or future typed text",
-    icon: "B",
-    group: "inline",
-    aliases: ["bold", "b"],
-    action: { type: "command", command: "bold" },
-  },
-  {
-    id: "italic",
-    label: "Italic",
-    hint: "Italicize selected text or future typed text",
-    icon: "I",
-    group: "inline",
-    aliases: ["italic", "italics", "i"],
-    action: { type: "command", command: "italic" },
-  },
-  {
-    id: "underline",
-    label: "Underline",
-    hint: "Underline selected text or future typed text",
-    icon: "U",
-    group: "inline",
-    aliases: ["underline", "u"],
-    action: { type: "command", command: "underline" },
-  },
-  {
-    id: "link",
-    label: "Link",
-    hint: "Create a link from selected text or insert a URL",
-    icon: "->",
-    group: "inline",
-    aliases: ["link", "url", "href"],
-    action: { type: "link" },
-  },
-  {
-    id: "color",
-    label: "Text color",
-    hint: "Color selected text or future typed text",
-    icon: "A",
-    group: "inline",
-    aliases: ["color", "colour", "textcolor", "text color"],
-    action: { type: "color" },
-  },
-  {
-    id: "image",
-    label: "Image",
-    hint: "Insert an image into this page",
-    icon: "Img",
-    group: "media",
-    aliases: ["image", "img", "photo", "picture"],
-    action: { type: "image" },
-  },
-  {
-    id: "page",
-    label: "Page",
-    hint: "Create and open a child subpage",
-    icon: "+",
-    group: "page",
-    aliases: ["page", "subpage", "new page"],
-    action: { type: "page" },
-    projectOnly: true,
-  },
-  {
-    id: "pageref",
-    label: "Link to page",
-    hint: "Search and link to a page from the Pages tab",
-    icon: "[[",
-    group: "page",
-    aliases: ["page link", "link to page", "wiki", "wikilink", "mention"],
-    action: { type: "pageLink" },
-  },
-]);
-const PAGE_IMAGE_MIN_PERCENT = 10;
-const PAGE_IMAGE_MAX_PERCENT = 100;
-const PAGE_IMAGE_STEP_PERCENT = 5;
-const PAGE_IMAGE_DEFAULT_PERCENT = 80;
-
-function getPageEditorEl() {
-  return document.getElementById("pageEditor");
-}
-function getProjectPagesEditorRoot() {
-  return document.getElementById("projectPagesEditorRoot");
-}
-function isProjectPagesEditorAvailable() {
-  return !!window.ProjectPagesEditor?.mount;
-}
-function prepareProjectPagesEditorMount() {
-  const root = getProjectPagesEditorRoot();
-  if (!root) return null;
-  const parent = root.parentElement;
-  if (parent) {
-    Array.from(parent.children).forEach((child) => {
-      if (child !== root) child.remove();
-    });
-  }
-  return root;
-}
-function normalizeHtmlForProjectPagesEditor(html) {
-  // Parse in an inert document so stored HTML cannot load images or run event
-  // handlers before the editor's schema sanitizes it.
-  const holder = document.implementation.createHTMLDocument("").body;
-  holder.innerHTML = html || "";
-  // Remove legacy search wrappers before Tiptap drops their metadata and turns
-  // them into permanent highlight formatting.
-  unwrapPageFindHighlights(holder);
-  flattenLegacyPageItems(holder);
-  normalizePageChecklistItems(holder);
-  holder.querySelectorAll("img").forEach((img) => {
-    img.classList.add("page-inline-image");
-    if (!img.alt) img.alt = "Image";
-    if (img.dataset.asset) img.removeAttribute("src");
-  });
-  hydratePageWikiLinks(holder);
-  return holder.innerHTML;
-}
-function setPageSaveStatus(text) {
-  const el = document.getElementById("pageSaveStatus");
-  if (el) {
-    el.textContent = text || "";
-    if (text === "Save failed") {
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.className = "btn mini";
-      retry.textContent = "Retry";
-      retry.addEventListener("click", () => void flushPageSave());
-      el.append(" ", retry);
-    }
-    el.classList.toggle("is-saved", text === "Saved" || text === "Published");
-  }
-}
-
-const PAGE_FIND_MATCH_SELECTOR = 'mark.page-find-match, mark[data-page-find-match="true"]';
-const PAGE_FIND_HIGHLIGHT_NAME = "page-find-match";
-const PAGE_FIND_ACTIVE_HIGHLIGHT_NAME = "page-find-active";
-const PAGE_FIND_TEXT_BLOCK_SELECTOR = [
-  "p",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "li",
-  "pre",
-  "blockquote",
-  "td",
-  "th",
-  "summary",
-  "figcaption",
-  ".page-workbook",
-].join(",");
-
-function getPageFindRoots() {
-  return [document.getElementById("pageTitle"), getPageEditorEl()].filter(Boolean);
-}
-
-function pageFindCssHighlightsAvailable() {
-  return (
-    typeof Highlight === "function" &&
-    !!globalThis.CSS?.highlights &&
-    typeof globalThis.CSS.highlights.set === "function" &&
-    typeof globalThis.CSS.highlights.delete === "function"
-  );
-}
-
-function clearPageFindCssHighlights() {
-  if (!pageFindCssHighlightsAvailable()) return;
-  globalThis.CSS.highlights.delete(PAGE_FIND_HIGHLIGHT_NAME);
-  globalThis.CSS.highlights.delete(PAGE_FIND_ACTIVE_HIGHLIGHT_NAME);
-}
-
-function unwrapPageFindHighlights(root) {
-  if (!root?.querySelectorAll) return;
-  // Older editor imports already discarded the search class/data attributes.
-  // Recover only pages dominated by many tiny, unstyled fragments; ordinary
-  // highlights and explicitly colored marks retain their formatting.
-  const bareMarks = Array.from(root.querySelectorAll("mark")).filter(
-    (mark) => !mark.attributes.length && mark.textContent.trim()
-  );
-  const singleLetterCount = bareMarks.filter(
-    (mark) => mark.textContent.length === 1
-  ).length;
-  const shortFragmentCount = bareMarks.filter(
-    (mark) => mark.textContent.length <= 3
-  ).length;
-  if (
-    bareMarks.length >= 20 &&
-    singleLetterCount / bareMarks.length >= 0.5 &&
-    shortFragmentCount / bareMarks.length >= 0.75
-  ) {
-    bareMarks.forEach((mark) => mark.replaceWith(...mark.childNodes));
-  }
-  root.querySelectorAll(PAGE_FIND_MATCH_SELECTOR).forEach((mark) => {
-    mark.replaceWith(...mark.childNodes);
-  });
-  try {
-    root.normalize();
-  } catch (_) {}
-}
-
-function clearPageFindHighlights({ updateUi = true } = {}) {
-  clearPageFindCssHighlights();
-  getPageFindRoots().forEach(unwrapPageFindHighlights);
-  pageFindState.matches = [];
-  pageFindState.matchCount = 0;
-  pageFindState.activeIndex = -1;
-  if (updateUi) updatePageFindUi();
-}
-
-function getPageFindTextBlock(node, root) {
-  let element = node?.parentElement || null;
-  let topLevelElement = element;
-  while (element && element !== root) {
-    topLevelElement = element;
-    if (element.matches?.(PAGE_FIND_TEXT_BLOCK_SELECTOR)) return element;
-    element = element.parentElement;
-  }
-  return topLevelElement || root;
-}
-
-function collectPageFindTextParts(root) {
-  const parts = [];
-  let text = "";
-  let previousBlock = null;
-  if (!root) return { text, parts };
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const value = String(node.nodeValue || "");
-      if (!value) return NodeFilter.FILTER_REJECT;
-      if (node.parentElement?.closest?.(PAGE_FIND_MATCH_SELECTOR)) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
-  let node = walker.nextNode();
-  while (node) {
-    const value = String(node.nodeValue || "");
-    const block = getPageFindTextBlock(node, root);
-    // A separator prevents a query from becoming a false match across unrelated
-    // paragraphs, table cells, list items, or other block-level content.
-    if (text && previousBlock && block !== previousBlock) text += "\n";
-    parts.push({ node, start: text.length, end: text.length + value.length });
-    text += value;
-    previousBlock = block;
-    node = walker.nextNode();
-  }
-  return { text, parts };
-}
-
-function getPageFindRanges(text, query, startIndex = 0) {
-  const q = String(query || "").trim().toLowerCase();
-  if (!q) return [];
-  const lower = String(text || "").toLowerCase();
-  const ranges = [];
-  let idx = lower.indexOf(q);
-  while (idx !== -1) {
-    ranges.push({
-      start: idx,
-      end: idx + q.length,
-      index: startIndex + ranges.length,
-    });
-    idx = lower.indexOf(q, idx + q.length);
-  }
-  return ranges;
-}
-
-function createPageFindDomRange(parts, match) {
-  const startPart = parts.find(
-    (part) => match.start >= part.start && match.start < part.end
-  );
-  const endPart = parts.find(
-    (part) => match.end > part.start && match.end <= part.end
-  );
-  if (!startPart || !endPart) return null;
-  const doc = startPart.node.ownerDocument || document;
-  const range = doc.createRange();
-  try {
-    range.setStart(startPart.node, match.start - startPart.start);
-    range.setEnd(endPart.node, match.end - endPart.start);
-    return range;
-  } catch (_) {
-    range.detach?.();
-    return null;
-  }
-}
-
-function highlightPageFindMatchesInRoot(root, query, startIndex = 0) {
-  const { text, parts } = collectPageFindTextParts(root);
-  const ranges = getPageFindRanges(text, query, startIndex);
-  const matches = ranges
-    .map((match) => ({
-      index: match.index,
-      range: createPageFindDomRange(parts, match),
-    }))
-    .filter((match) => !!match.range);
-  return {
-    matches,
-    nextIndex: startIndex + matches.length,
-  };
-}
-
-function renderPageFindHighlights() {
-  if (!pageFindCssHighlightsAvailable()) return;
-  const ranges = pageFindState.matches.map((match) => match.range);
-  if (ranges.length) {
-    globalThis.CSS.highlights.set(
-      PAGE_FIND_HIGHLIGHT_NAME,
-      new Highlight(...ranges)
-    );
-  } else {
-    globalThis.CSS.highlights.delete(PAGE_FIND_HIGHLIGHT_NAME);
-  }
-}
-
-function getPageFindMatch(index = pageFindState.activeIndex) {
-  if (index < 0) return null;
-  return pageFindState.matches[index] || null;
-}
-
-function renderPageFindActiveHighlight(match) {
-  if (!pageFindCssHighlightsAvailable()) return;
-  globalThis.CSS.highlights.delete(PAGE_FIND_ACTIVE_HIGHLIGHT_NAME);
-  if (!match?.range) return;
-  const activeHighlight = new Highlight(match.range);
-  activeHighlight.priority = 1;
-  globalThis.CSS.highlights.set(
-    PAGE_FIND_ACTIVE_HIGHLIGHT_NAME,
-    activeHighlight
-  );
-}
-
-function scrollPageFindMatchIntoView(match) {
-  const range = match?.range;
-  if (!range) return;
-  const rects = Array.from(range.getClientRects?.() || []);
-  const rect =
-    rects.find((candidate) => candidate.width || candidate.height) ||
-    range.getBoundingClientRect?.();
-  const scrollContainer = document.querySelector("#pageView .page-view-scroll");
-  if (scrollContainer && rect && (rect.width || rect.height)) {
-    const containerRect = scrollContainer.getBoundingClientRect();
-    const targetTop =
-      scrollContainer.scrollTop +
-      (rect.top - containerRect.top) -
-      (scrollContainer.clientHeight - rect.height) / 2;
-    const maxTop = Math.max(
-      0,
-      scrollContainer.scrollHeight - scrollContainer.clientHeight
-    );
-    scrollContainer.scrollTo({
-      top: Math.max(0, Math.min(maxTop, targetTop)),
-      behavior: "smooth",
-    });
-    return;
-  }
-  const startElement =
-    range.startContainer?.nodeType === Node.ELEMENT_NODE
-      ? range.startContainer
-      : range.startContainer?.parentElement;
-  startElement?.scrollIntoView?.({
-    behavior: "smooth",
-    block: "center",
-    inline: "nearest",
-  });
-}
-
-function updatePageFindUi() {
-  const input = document.getElementById("pageFindInput");
-  const countEl = document.getElementById("pageFindCount");
-  const prevBtn = document.getElementById("pageFindPrevBtn");
-  const nextBtn = document.getElementById("pageFindNextBtn");
-  if (input && input.value !== pageFindState.query) {
-    input.value = pageFindState.query;
-  }
-  const hasQuery = String(pageFindState.query || "").trim().length > 0;
-  document.getElementById("pageFind")?.classList.toggle("has-query", hasQuery);
-  if (countEl) {
-    countEl.textContent = hasQuery
-      ? pageFindState.matchCount
-        ? `${pageFindState.activeIndex + 1} / ${pageFindState.matchCount}`
-        : "0 / 0"
-      : "";
-  }
-  const disabled = !pageFindState.matchCount;
-  if (prevBtn) prevBtn.disabled = disabled;
-  if (nextBtn) nextBtn.disabled = disabled;
-}
-
-function setPageFindActiveMatch(index, { scroll = true } = {}) {
-  if (!pageFindState.matchCount) {
-    pageFindState.activeIndex = -1;
-    renderPageFindActiveHighlight(null);
-    updatePageFindUi();
-    return;
-  }
-  const count = pageFindState.matchCount;
-  pageFindState.activeIndex = (index + count) % count;
-  const active = getPageFindMatch(pageFindState.activeIndex);
-  renderPageFindActiveHighlight(active);
-  if (scroll) scrollPageFindMatchIntoView(active);
-  updatePageFindUi();
-}
-
-function applyPageFindHighlights({ preserveIndex = true, scroll = false } = {}) {
-  const previousIndex = pageFindState.activeIndex;
-  clearPageFindHighlights({ updateUi: false });
-  const query = String(pageFindState.query || "").trim();
-  if (!query) {
-    updatePageFindUi();
-    return;
-  }
-  let nextIndex = 0;
-  const matches = [];
-  getPageFindRoots().forEach((root) => {
-    const result = highlightPageFindMatchesInRoot(root, query, nextIndex);
-    matches.push(...result.matches);
-    nextIndex = result.nextIndex;
-  });
-  pageFindState.matches = matches;
-  pageFindState.matchCount = matches.length;
-  renderPageFindHighlights();
-  const activeIndex =
-    preserveIndex && previousIndex >= 0
-      ? Math.min(previousIndex, pageFindState.matchCount - 1)
-      : 0;
-  setPageFindActiveMatch(activeIndex, { scroll: scroll && pageFindState.matchCount > 0 });
-}
-
-function stepPageFindMatch(delta) {
-  if (!pageFindState.matchCount) return;
-  setPageFindActiveMatch(pageFindState.activeIndex + delta, { scroll: true });
-}
-
-function queuePageFindRefresh() {
-  if (!String(pageFindState.query || "").trim()) return;
-  if (pageFindRefreshTimer) clearTimeout(pageFindRefreshTimer);
-  pageFindRefreshTimer = setTimeout(() => {
-    pageFindRefreshTimer = null;
-    applyPageFindHighlights({ preserveIndex: true, scroll: false });
-  }, 100);
-}
-
-function handlePageFindInput(event) {
-  pageFindState.query = String(event?.target?.value || "");
-  applyPageFindHighlights({ preserveIndex: false, scroll: true });
-}
-
-function handlePageFindKeydown(event) {
-  if (event.key === "Enter") {
-    event.preventDefault();
-    stepPageFindMatch(event.shiftKey ? -1 : 1);
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    if (String(pageFindState.query || "").trim()) {
-      pageFindState.query = "";
-      clearPageFindHighlights();
-    } else {
-      event.currentTarget?.blur?.();
-    }
-  }
-}
-
-function focusPageFindInput() {
-  const input = document.getElementById("pageFindInput");
-  if (!input) return;
-  input.focus();
-  input.select();
-}
-
-// --- Selection helpers (scoped to the page editor) ---
-function pageNodeInEditor(node, editor) {
-  if (!node || !editor) return false;
-  const target = node.nodeType === Node.TEXT_NODE ? node.parentNode : node;
-  return !!target && editor.contains(target);
-}
-function clonePageRange(range) {
-  try {
-    return range ? range.cloneRange() : null;
-  } catch (_) {
-    return null;
-  }
-}
-function getPageSelectionRange(editor) {
-  const sel = window.getSelection?.();
-  if (!sel || sel.rangeCount === 0) return null;
-  const range = sel.getRangeAt(0);
-  return pageNodeInEditor(range.commonAncestorContainer, editor) ? range : null;
-}
-function savePageSelection(editor) {
-  const range = getPageSelectionRange(editor);
-  if (range) pageSelectionRange = clonePageRange(range);
-}
-function restorePageSelection(editor) {
-  if (!editor) return null;
-  editor.focus();
-  let range = clonePageRange(pageSelectionRange);
-  if (!range || !pageNodeInEditor(range.commonAncestorContainer, editor)) {
-    range = document.createRange();
-    range.selectNodeContents(editor);
-    range.collapse(false);
-  }
-  const sel = window.getSelection?.();
-  if (sel) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  pageSelectionRange = clonePageRange(range);
-  return range;
-}
-function placePageCaretAfterNode(editor, node) {
-  if (!editor) return;
-  const range = document.createRange();
-  if (node?.parentNode) range.setStartAfter(node);
-  else range.selectNodeContents(editor);
-  range.collapse(true);
-  const sel = window.getSelection?.();
-  if (sel) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  pageSelectionRange = clonePageRange(range);
-}
-function movePageCaretToPoint(editor, x, y) {
-  if (!editor) return;
-  let range = null;
-  if (document.caretRangeFromPoint) {
-    range = document.caretRangeFromPoint(x, y);
-  } else if (document.caretPositionFromPoint) {
-    const pos = document.caretPositionFromPoint(x, y);
-    if (pos?.offsetNode) {
-      range = document.createRange();
-      range.setStart(pos.offsetNode, pos.offset);
-      range.collapse(true);
-    }
-  }
-  if (!range || !pageNodeInEditor(range.commonAncestorContainer, editor)) return;
-  const sel = window.getSelection?.();
-  if (sel) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  pageSelectionRange = clonePageRange(range);
-}
-
-// --- Serialization & save ---
-function getPageWorkbookRefs(pageTarget) {
-  const html = String(pageTarget?.page?.html || "");
-  if (!html || !html.includes("data-page-file")) return [];
-  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
-  return Array.from(doc.querySelectorAll(".page-workbook[data-page-file]"))
-    .map((card) => String(card.getAttribute("data-page-file") || "").trim())
-    .filter(Boolean);
-}
-
-async function deleteManagedPageWorkbooks(pageTargets) {
-  const refs = Array.from(
-    new Set((Array.isArray(pageTargets) ? pageTargets : []).flatMap(getPageWorkbookRefs))
-  );
-  if (!refs.length) return { status: "success", deleted: 0, missing: 0, failed: [] };
-  if (!window.pywebview?.api?.delete_page_files) {
-    return {
-      status: "partial",
-      deleted: 0,
-      missing: 0,
-      failed: refs.map((fileRef) => ({ fileRef, message: "Managed file deletion is unavailable." })),
-    };
-  }
-  try {
-    return await window.pywebview.api.delete_page_files(refs);
-  } catch (error) {
-    return {
-      status: "partial",
-      deleted: 0,
-      missing: 0,
-      failed: refs.map((fileRef) => ({ fileRef, message: String(error?.message || error) })),
-    };
-  }
-}
-
-function reportPageWorkbookCleanup(result) {
-  const failedCount = Array.isArray(result?.failed) ? result.failed.length : 0;
-  if (!failedCount) return;
-  toast(
-    `Deletion completed, but ${failedCount} workbook${failedCount === 1 ? "" : "s"} could not be removed from local storage.`
-  );
-}
-
-function serializePageHtml(editor) {
-  if (!editor) return "";
-  syncPageChecklistItems(editor);
-  const clone = editor.cloneNode(true);
-  unwrapPageFindHighlights(clone);
-  clone.querySelectorAll("img").forEach((img) => {
-    img.classList.add("page-inline-image");
-    img.classList.remove("is-selected");
-    if (img.dataset.asset) img.removeAttribute("src");
-  });
-  // Strip transient hydration state from wiki links; data-page-id is the source of
-  // truth and the title/broken state are recomputed on load.
-  clone.querySelectorAll("a.page-wiki-link").forEach((link) => {
-    link.classList.remove("is-broken");
-    link.removeAttribute("title");
-  });
-  return clone.innerHTML;
-}
-// Route page persistence to the correct store: global pages -> notes.json,
-// project notes and subpages -> tasks.json.
-async function persistActivePage() {
-  if (pageNav.globalPage) return saveGlobalPages({ silent: true });
-  return save({ silent: true });
-}
-// Local fallback matching project-pages-editor/src/saveQueue.js so the 794 KB
-// React/Tiptap bundle can load lazily on first page open.
-function createLocalPageSaveQueue({ persist, onStatus = () => {}, delay = 700 }) {
-  let revision = 0;
-  let savedRevision = 0;
-  let timer = null;
-  let running = null;
-  function cancelTimer() {
-    clearTimeout(timer);
-    timer = null;
-  }
-  async function drain() {
-    while (savedRevision < revision) {
-      const writing = revision;
-      onStatus("Saving...");
-      try {
-        if ((await persist()) === false) throw new Error("Save failed");
-      } catch (_) {
-        onStatus("Save failed");
-        return false;
-      }
-      savedRevision = writing;
-    }
-    onStatus("Saved");
-    return true;
-  }
-  function flush() {
-    cancelTimer();
-    if (!running) {
-      running = drain().finally(() => {
-        running = null;
-      });
-    }
-    return running;
-  }
-  function dirty() {
-    revision += 1;
-    onStatus("Unsaved changes");
-    cancelTimer();
-    timer = setTimeout(flush, delay);
-  }
-  return {
-    dirty,
-    flush,
-    get isDirty() {
-      return savedRevision < revision;
-    },
-  };
-}
-// All page edits share one serialized, revision-aware persistence queue.
-const pagePersistence = (
-  window.ProjectPagesEditor?.createSaveQueue || createLocalPageSaveQueue
-)({
-  persist: persistActivePage,
-  onStatus: setPageSaveStatus,
-});
-function queueProjectPagesEditorSave(html, { persist = true } = {}) {
-  if (!pageEditorTarget) return;
-  const next = String(html || "");
-  if (pageEditorTarget.html === next) return;
-  pageEditorTarget.html = next;
-  pageEditorTarget.updatedAt = new Date().toISOString();
-  pagePersistence.dirty();
-  queuePageFindRefresh();
-}
-function queuePageSave() {
-  const editor = getPageEditorEl();
-  if (!editor || !pageEditorTarget) return;
-  queueProjectPagesEditorSave(serializePageHtml(editor));
-}
-async function flushPageSave() {
-  try {
-    if (window.ProjectPagesEditor?.flushSave) {
-      await window.ProjectPagesEditor.flushSave();
-    }
-    const editor = getPageEditorEl();
-    const reactEditorActive = !!getProjectPagesEditorRoot()?.querySelector("#pageEditor");
-    if (!reactEditorActive && editor && pageEditorTarget && !isCanvasPage(pageEditorTarget)) {
-      queuePageSave();
-    }
-    if (await pagePersistence.flush()) return true;
-  } catch (error) {
-    console.warn("Page save failed:", error);
-    setPageSaveStatus("Save failed");
-  }
-  toast("Your changes have not been saved. Use Retry before leaving this page.");
-  return false;
-}
-
-function getActivePagePdfPayload() {
-  const { project, subpage, globalPage } = pageNav;
-  if (globalPage) {
-    return {
-      kind: "global",
-      title: globalPage.title || "Untitled",
-      projectName: "",
-      html: pageEditorTarget?.html || globalPage.page?.html || "",
-      defaultDirectory: "",
-    };
-  }
-  if (!project) return null;
-  return {
-    kind: subpage ? "subpage" : "project",
-    title: (subpage ? subpage.title : project.name) || "Untitled",
-    projectName: project.name || "",
-    html: pageEditorTarget?.html || (subpage ? subpage.page?.html : project.page?.html) || "",
-    defaultDirectory: project.path || "",
-  };
-}
-
-async function publishActivePagePdf() {
-  const button = document.getElementById("pagePublishPdfBtn");
-  if (!window.pywebview?.api?.publish_project_page_pdf) {
-    toast("PDF publishing is unavailable.");
-    return;
-  }
-
-  try {
-    if (button) {
-      button.disabled = true;
-      button.classList.add("is-busy");
-      button.setAttribute("aria-busy", "true");
-    }
-    setPageSaveStatus("Preparing PDF...");
-    if (!await flushPageSave()) return;
-    const payload = getActivePagePdfPayload();
-    if (!payload) {
-      setPageSaveStatus("Save failed");
-      toast("No page is open.");
-      return;
-    }
-
-    setPageSaveStatus("Publishing...");
-    const result = await window.pywebview.api.publish_project_page_pdf(payload);
-    if (result?.status === "success") {
-      setPageSaveStatus("Published");
-      toast(`Published ${result.fileName || "page PDF"}.`);
-    } else if (result?.status === "cancelled") {
-      setPageSaveStatus("Saved");
-    } else {
-      setPageSaveStatus("Publish failed");
-      toast(result?.message || "Could not publish this page as a PDF.");
-    }
-  } catch (error) {
-    console.error("Page PDF publishing failed:", error);
-    setPageSaveStatus("Publish failed");
-    toast(error?.message || "Could not publish this page as a PDF.");
-  } finally {
-    if (button) {
-      button.disabled = false;
-      button.classList.remove("is-busy");
-      button.removeAttribute("aria-busy");
-    }
-  }
-}
-
-// --- Inline image sizing/selection ---
-function normalizePageImagePercent(value, fallback = PAGE_IMAGE_DEFAULT_PERCENT) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return fallback;
-  const stepped =
-    Math.round(numeric / PAGE_IMAGE_STEP_PERCENT) * PAGE_IMAGE_STEP_PERCENT;
-  return Math.min(
-    PAGE_IMAGE_MAX_PERCENT,
-    Math.max(PAGE_IMAGE_MIN_PERCENT, stepped)
-  );
-}
-function getPageEditorContentWidth(editor) {
-  if (!editor) return 0;
-  const styles = window.getComputedStyle(editor);
-  const pad =
-    (parseFloat(styles.paddingLeft || "0") || 0) +
-    (parseFloat(styles.paddingRight || "0") || 0);
-  return Math.max(160, editor.clientWidth - pad);
-}
-function getPageImageWidthPercent(img, editor) {
-  if (!img || !editor) return PAGE_IMAGE_DEFAULT_PERCENT;
-  const dataPercent = normalizePageImagePercent(img.dataset.widthPercent, NaN);
-  if (Number.isFinite(dataPercent)) return dataPercent;
-  const raw = String(img.style.width || "").trim();
-  if (raw.endsWith("%")) return normalizePageImagePercent(parseFloat(raw));
-  const widthPx =
-    parseFloat(raw) || img.getBoundingClientRect().width || img.naturalWidth || 0;
-  if (!widthPx) return PAGE_IMAGE_DEFAULT_PERCENT;
-  const base = getPageEditorContentWidth(editor);
-  if (!base) return PAGE_IMAGE_DEFAULT_PERCENT;
-  return normalizePageImagePercent((widthPx / base) * 100);
-}
-function applyPageImageWidth(img, percent, { save: doSave = true } = {}) {
-  const editor = getPageEditorEl();
-  if (!editor || !img || !editor.contains(img)) return;
-  const pct = normalizePageImagePercent(percent);
-  const widthPx = Math.max(
-    32,
-    Math.round((getPageEditorContentWidth(editor) * pct) / 100)
-  );
-  img.dataset.widthPercent = String(pct);
-  img.classList.add("page-inline-image");
-  img.style.width = `${widthPx}px`;
-  img.style.maxWidth = "100%";
-  img.style.height = "auto";
-  img.removeAttribute("width");
-  img.removeAttribute("height");
-  updatePageImageControls();
-  if (doSave) queuePageSave();
-}
-function getActivePageImage(editor) {
-  if (!editor || !pageSelectedImage || !editor.contains(pageSelectedImage)) {
-    return null;
-  }
-  return pageSelectedImage;
-}
-function updatePageImageControls() {
-  const editor = getPageEditorEl();
-  const controls = document.getElementById("pageImageControls");
-  const sizeRange = document.getElementById("pageImageSizeRange");
-  const sizeLabel = document.getElementById("pageImageSizeLabel");
-  const btns = [
-    "pageImageSmallerBtn",
-    "pageImageLargerBtn",
-    "pageImageResetBtn",
-    "pageRemoveImageBtn",
-  ].map((id) => document.getElementById(id));
-  const activeImage = getActivePageImage(editor);
-  const hasImage = !!activeImage;
-  if (controls) controls.hidden = !hasImage;
-  if (sizeRange) sizeRange.disabled = !hasImage;
-  btns.forEach((b) => {
-    if (b) b.disabled = !hasImage;
-  });
-  if (!hasImage) {
-    if (sizeLabel) sizeLabel.textContent = "";
-    return;
-  }
-  const pct = getPageImageWidthPercent(activeImage, editor);
-  if (sizeRange) sizeRange.value = String(pct);
-  if (sizeLabel) sizeLabel.textContent = `${pct}%`;
-}
-function clearPageSelectedImage() {
-  if (pageSelectedImage) pageSelectedImage.classList.remove("is-selected");
-  pageSelectedImage = null;
-  updatePageImageControls();
-}
-function setPageSelectedImage(img) {
-  const editor = getPageEditorEl();
-  if (!editor || !img || !editor.contains(img)) {
-    clearPageSelectedImage();
-    return;
-  }
-  if (pageSelectedImage && pageSelectedImage !== img) {
-    pageSelectedImage.classList.remove("is-selected");
-  }
-  pageSelectedImage = img;
-  img.classList.add("is-selected");
-  updatePageImageControls();
-}
-function normalizePageInlineImage(img) {
-  const editor = getPageEditorEl();
-  if (!editor || !img || !editor.contains(img)) return;
-  img.classList.add("page-inline-image");
-  img.draggable = false;
-  if (!img.alt) img.alt = "Image";
-  applyPageImageWidth(img, getPageImageWidthPercent(img, editor), { save: false });
-}
-function normalizePageEditorImages(editor) {
-  if (!editor) return;
-  editor.querySelectorAll("img").forEach(normalizePageInlineImage);
-  if (pageSelectedImage && !editor.contains(pageSelectedImage)) {
-    clearPageSelectedImage();
-  } else {
-    updatePageImageControls();
-  }
-}
-function getPageImageFromSelection(editor) {
-  const range = getPageSelectionRange(editor);
-  if (!range) return null;
-  if (
-    range.startContainer === range.endContainer &&
-    range.startContainer?.nodeType === Node.ELEMENT_NODE &&
-    range.endOffset === range.startOffset + 1
-  ) {
-    const node = range.startContainer.childNodes[range.startOffset];
-    if (node instanceof HTMLImageElement && editor.contains(node)) return node;
-  }
-  const target =
-    range.startContainer?.nodeType === Node.ELEMENT_NODE
-      ? range.startContainer
-      : range.startContainer?.parentElement;
-  return target instanceof HTMLImageElement
-    ? target
-    : target?.closest?.("img.page-inline-image") || null;
-}
-function syncPageSelectionState(editor) {
-  savePageSelection(editor);
-  const img = getPageImageFromSelection(editor);
-  if (img) setPageSelectedImage(img);
-  else clearPageSelectedImage();
-}
-
-// --- Page checklist/todo blocks ---
-function createPageChecklistItem({ checked = false, text = "" } = {}) {
-  const item = document.createElement("div");
-  item.className = "page-checklist-item";
-  item.dataset.pageTodo = "true";
-  const checkbox = document.createElement("input");
-  checkbox.className = "page-checklist-checkbox";
-  checkbox.type = "checkbox";
-  checkbox.contentEditable = "false";
-  checkbox.checked = !!checked;
-  if (checkbox.checked) checkbox.setAttribute("checked", "checked");
-  const textEl = document.createElement("span");
-  textEl.className = "page-checklist-text";
-  textEl.contentEditable = "true";
-  textEl.spellcheck = true;
-  textEl.setAttribute("role", "textbox");
-  textEl.setAttribute("aria-label", "Todo text");
-  if (String(text || "").trim()) textEl.textContent = text;
-  else textEl.appendChild(document.createElement("br"));
-  item.append(checkbox, textEl);
-  syncPageChecklistItem(item);
-  return item;
-}
-
-function syncPageChecklistItem(item) {
-  if (!item) return;
-  const checkbox = item.querySelector?.("input.page-checklist-checkbox");
-  if (!checkbox) return;
-  checkbox.contentEditable = "false";
-  if (checkbox.checked) {
-    checkbox.setAttribute("checked", "checked");
-    item.dataset.checked = "true";
-    item.classList.add("is-complete");
-  } else {
-    checkbox.removeAttribute("checked");
-    item.dataset.checked = "false";
-    item.classList.remove("is-complete");
-  }
-}
-
-function syncPageChecklistItems(root) {
-  root?.querySelectorAll?.(".page-checklist-item").forEach(syncPageChecklistItem);
-}
-
-function normalizePageChecklistItems(editor) {
-  if (!editor) return;
-  editor.querySelectorAll(".page-checklist-item").forEach((item) => {
-    item.dataset.pageTodo = "true";
-    let checkbox = item.querySelector("input.page-checklist-checkbox");
-    if (!checkbox) {
-      checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.className = "page-checklist-checkbox";
-      item.prepend(checkbox);
-    }
-    checkbox.type = "checkbox";
-    checkbox.classList.add("page-checklist-checkbox");
-    checkbox.contentEditable = "false";
-    checkbox.checked = checkbox.checked || checkbox.hasAttribute("checked") || item.dataset.checked === "true";
-    let textEl = item.querySelector(".page-checklist-text");
-    if (!textEl) {
-      textEl = document.createElement("span");
-      textEl.className = "page-checklist-text";
-      textEl.innerHTML = item.textContent.trim() ? escapeHtml(item.textContent.trim()) : "<br>";
-      item.appendChild(textEl);
-    }
-    textEl.contentEditable = "true";
-    textEl.spellcheck = true;
-    textEl.setAttribute("role", "textbox");
-    textEl.setAttribute("aria-label", "Todo text");
-    syncPageChecklistItem(item);
-  });
-}
-
-function placePageCaretInChecklistText(textEl) {
-  const editor = getPageEditorEl();
-  if (!editor || !textEl) return;
-  const range = document.createRange();
-  range.selectNodeContents(textEl);
-  range.collapse(false);
-  const sel = window.getSelection?.();
-  if (sel) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-  editor.focus();
-  savePageSelection(editor);
-}
-
-function isPageChecklistTextEmpty(textEl) {
-  return !String(textEl?.textContent || "").trim();
-}
-
-function isPageSelectionAtChecklistTextEnd(textEl) {
-  const selection = window.getSelection?.();
-  if (!selection || selection.rangeCount === 0 || !textEl) return false;
-  const range = selection.getRangeAt(0);
-  if (!range.collapsed || !textEl.contains(range.commonAncestorContainer)) return false;
-  const after = range.cloneRange();
-  try {
-    after.selectNodeContents(textEl);
-    after.setStart(range.endContainer, range.endOffset);
-    return after.toString().length === 0;
-  } catch (_) {
-    return false;
-  }
-}
-
-function replacePageChecklistItemWithParagraph(item) {
-  const editor = getPageEditorEl();
-  if (!editor || !item || !editor.contains(item)) return;
-  const line = document.createElement("div");
-  line.appendChild(document.createElement("br"));
-  item.replaceWith(line);
-  const range = document.createRange();
-  range.setStart(line, 0);
-  range.collapse(true);
-  const selection = window.getSelection?.();
-  if (selection) {
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-
-function insertPageTodo() {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  const range = restorePageSelection(editor) || getPageSelectionRange(editor);
-  if (!range) return;
-  const block = getPageSlashBlockForRange(range, editor);
-  const item = createPageChecklistItem();
-  const canReplaceBlock =
-    block &&
-    block !== editor &&
-    editor.contains(block) &&
-    !String(block.textContent || "").trim() &&
-    !block.querySelector("img");
-  if (canReplaceBlock) {
-    block.replaceWith(item);
-  } else {
-    range.deleteContents();
-    range.insertNode(item);
-  }
-  placePageCaretInChecklistText(item.querySelector(".page-checklist-text"));
-  queuePageSave();
-}
-
-function handlePageChecklistKeydown(event) {
-  if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
-    return false;
-  }
-  const textEl = event.target?.closest?.(".page-checklist-text");
-  const item = textEl?.closest?.(".page-checklist-item");
-  const editor = getPageEditorEl();
-  if (!editor || !item || !editor.contains(item)) return false;
-  if (isPageChecklistTextEmpty(textEl)) {
-    event.preventDefault();
-    replacePageChecklistItemWithParagraph(item);
-    return true;
-  }
-  if (!isPageSelectionAtChecklistTextEnd(textEl)) return false;
-  event.preventDefault();
-  const next = createPageChecklistItem();
-  item.insertAdjacentElement("afterend", next);
-  placePageCaretInChecklistText(next.querySelector(".page-checklist-text"));
-  queuePageSave();
-  return true;
-}
-
-function handlePageListIndentKeydown(event) {
-  if (event.key !== "Tab" || event.ctrlKey || event.metaKey || event.altKey) {
-    return false;
-  }
-  const editor = getPageEditorEl();
-  if (!editor) return false;
-  const range = getPageSelectionRange(editor);
-  if (!range) return false;
-  const startNode = range.startContainer;
-  const element =
-    startNode?.nodeType === Node.ELEMENT_NODE ? startNode : startNode?.parentElement;
-  const item = element?.closest?.("li");
-  const list = item?.closest?.("ul,ol");
-  if (!item || !list || !editor.contains(item) || !editor.contains(list)) {
-    return false;
-  }
-  event.preventDefault();
-  try {
-    document.execCommand(event.shiftKey ? "outdent" : "indent", false, null);
-  } catch (_) {}
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-  return true;
-}
-
-// --- Slash commands ---
-function getPageSlashMenuEl() {
-  return document.getElementById("pageSlashMenu");
-}
-
-function getRangeTextBeforeCaret(range, editor) {
-  if (!range || !editor) return "";
-  const before = range.cloneRange();
-  before.selectNodeContents(editor);
-  before.setEnd(range.startContainer, range.startOffset);
-  return before.toString();
-}
-
-function getPageSlashBlockForRange(range, editor) {
-  if (!range || !editor) return editor;
-  let node = range.startContainer;
-  if (node?.nodeType === Node.TEXT_NODE) node = node.parentElement;
-  while (node && node !== editor) {
-    if (node.nodeType === Node.ELEMENT_NODE && node.matches?.("p,div,h1,h2,h3,li,blockquote,pre")) {
-      return node;
-    }
-    node = node.parentElement;
-  }
-  return editor;
-}
-
-function getRangeTextBeforeCaretInSlashBlock(range, editor) {
-  if (!range || !editor) return "";
-  const block = getPageSlashBlockForRange(range, editor);
-  const before = range.cloneRange();
-  try {
-    before.selectNodeContents(block || editor);
-    before.setEnd(range.startContainer, range.startOffset);
-    return before.toString();
-  } catch (_) {
-    return getRangeTextBeforeCaret(range, editor);
-  }
-}
-
-function getPageSlashRangeFromCaret(editor, { allowInlineTrigger = false } = {}) {
-  const selection = window.getSelection?.();
-  if (!editor || !selection || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
-  if (!range.collapsed || !pageNodeInEditor(range.commonAncestorContainer, editor)) return null;
-  const textBefore = getRangeTextBeforeCaretInSlashBlock(range, editor);
-  const slashIndex = textBefore.lastIndexOf("/");
-  if (slashIndex < 0) return null;
-  const prefix = textBefore.slice(0, slashIndex);
-  const query = textBefore.slice(slashIndex + 1);
-  if (/\s/.test(query)) return null;
-  if (prefix && !/[\s\n]$/.test(prefix) && !allowInlineTrigger) return null;
-  const slashRange = range.cloneRange();
-  try {
-    slashRange.setStart(range.startContainer, Math.max(0, range.startOffset - query.length - 1));
-  } catch (_) {
-    return null;
-  }
-  return { range: slashRange, query };
-}
-
-function getPageSlashCommands(query = "") {
-  const normalized = String(query || "").trim().toLowerCase();
-  return PAGE_SLASH_COMMANDS.filter((command) => {
-    if (command.projectOnly && !pageNav.project) return false;
-    if (!normalized) return true;
-    return command.aliases.some((alias) =>
-      String(alias || "").toLowerCase().replace(/\s+/g, "").includes(normalized)
-    );
-  });
-}
-
-function positionPageSlashMenu(menu, range) {
-  const fallback = getPageEditorEl()?.getBoundingClientRect();
-  let rect = null;
-  try {
-    rect = range?.getBoundingClientRect?.();
-  } catch (_) {}
-  const anchor = rect && (rect.width || rect.height) ? rect : fallback;
-  if (!menu || !anchor) return;
-  const margin = 12;
-  const gap = 6;
-  const menuWidth = menu.offsetWidth;
-  const menuHeight = menu.offsetHeight;
-  const left = Math.min(
-    window.innerWidth - menuWidth - margin,
-    Math.max(margin, anchor.left)
-  );
-  // Prefer opening below the caret, but flip above when there isn't room so the
-  // menu stays fully on screen near the bottom of the viewport.
-  const spaceBelow = window.innerHeight - anchor.bottom - gap;
-  const spaceAbove = anchor.top - gap;
-  let top;
-  if (spaceBelow >= menuHeight || spaceBelow >= spaceAbove) {
-    top = anchor.bottom + gap;
-  } else {
-    top = anchor.top - gap - menuHeight;
-  }
-  // Final clamp keeps the menu within the viewport vertically.
-  top = Math.max(margin, Math.min(top, window.innerHeight - menuHeight - margin));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
-}
-
-function closePageSlashMenu() {
-  const menu = getPageSlashMenuEl();
-  if (menu) {
-    menu.hidden = true;
-    menu.innerHTML = "";
-  }
-  pageSlashState = {
-    open: false,
-    query: "",
-    range: null,
-    selectedIndex: 0,
-    preservedSelection: null,
-  };
-}
-
-function openPageSlashMenu({ range, query = "", preservedSelection = null } = {}) {
-  const menu = getPageSlashMenuEl();
-  if (!menu || !range) return;
-  pageSlashState.open = true;
-  pageSlashState.query = query;
-  pageSlashState.range = clonePageRange(range);
-  pageSlashState.preservedSelection = clonePageRange(preservedSelection);
-  pageSlashState.selectedIndex = 0;
-  renderPageSlashMenu();
-}
-
-function updatePageSlashMenuFromCaret() {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  const slash = getPageSlashRangeFromCaret(editor, {
-    allowInlineTrigger: pageSlashState.open && !!pageSlashState.preservedSelection,
-  });
-  if (!slash) {
-    if (pageSlashState.open) closePageSlashMenu();
-    return;
-  }
-  if (!pageSlashState.open) pageSlashState.preservedSelection = null;
-  pageSlashState.open = true;
-  pageSlashState.query = slash.query;
-  pageSlashState.range = clonePageRange(slash.range);
-  const matches = getPageSlashCommands(slash.query);
-  pageSlashState.selectedIndex = Math.min(pageSlashState.selectedIndex, Math.max(0, matches.length - 1));
-  renderPageSlashMenu();
-}
-
-function getPageSlashCommandShortcut(command) {
-  const alias = String(command?.aliases?.[0] || command?.id || "").replace(/\s+/g, "");
-  return `/${alias}`;
-}
-
-function renderPageSlashMenu() {
-  const menu = getPageSlashMenuEl();
-  if (!menu || !pageSlashState.open) return;
-  const commands = getPageSlashCommands(pageSlashState.query);
-  menu.innerHTML = "";
-  menu.hidden = false;
-  menu.appendChild(
-    el("div", { className: "page-slash-menu-header" }, [
-      el("span", { className: "page-slash-menu-title", textContent: "Commands" }),
-      el("span", {
-        className: "page-slash-menu-query",
-        textContent: pageSlashState.query ? `/${pageSlashState.query}` : "Type a command",
-      }),
-    ])
-  );
-  commands.forEach((command, index) => {
-    const item = el("button", {
-      className: `page-slash-menu-item ${index === pageSlashState.selectedIndex ? "is-active" : ""}`.trim(),
-      type: "button",
-      role: "option",
-      "aria-selected": String(index === pageSlashState.selectedIndex),
-      onclick: (event) => {
-        event.preventDefault();
-        executePageSlashCommand(command);
-      },
-    });
-    item.append(
-      el("span", { className: "page-slash-menu-icon", textContent: command.icon }),
-      el("span", {}, [
-        el("span", { className: "page-slash-menu-line" }, [
-          el("span", { className: "page-slash-menu-label", textContent: command.label }),
-          el("span", {
-            className: "page-slash-menu-shortcut",
-            textContent: getPageSlashCommandShortcut(command),
-          }),
-        ]),
-        el("span", { className: "page-slash-menu-hint", textContent: command.hint }),
-      ])
-    );
-    menu.appendChild(item);
-  });
-  if (!commands.length) {
-    menu.appendChild(el("div", { className: "page-slash-menu-empty", textContent: "No commands found" }));
-  }
-  const colorCommand = commands.find((command) => command.id === "color");
-  if (colorCommand) renderPageSlashColorRow(menu);
-  requestAnimationFrame(() => positionPageSlashMenu(menu, pageSlashState.range));
-}
-
-function renderPageSlashColorRow(menu) {
-  const row = el("div", { className: "page-slash-color-row" });
-  PAGE_SLASH_COLORS.forEach((color) => {
-    row.appendChild(
-      el("button", {
-        className: "page-slash-color-swatch",
-        type: "button",
-        title: color,
-        "aria-label": `Text color ${color}`,
-        style: `background: ${color};`,
-        onclick: (event) => {
-          event.preventDefault();
-          executePageSlashCommand(PAGE_SLASH_COMMANDS.find((command) => command.id === "color"), { color });
-        },
-      })
-    );
-  });
-  const custom = el("input", {
-    className: "page-slash-color-custom",
-    type: "color",
-    value: "#2f6fed",
-    title: "Custom color",
-    "aria-label": "Custom text color",
-  });
-  custom.addEventListener("input", () => {
-    executePageSlashCommand(PAGE_SLASH_COMMANDS.find((command) => command.id === "color"), {
-      color: custom.value,
-    });
-  });
-  row.appendChild(custom);
-  menu.appendChild(row);
-}
-
-function deletePageSlashQuery() {
-  const editor = getPageEditorEl();
-  if (!editor || !pageSlashState.range) return;
-  const range = clonePageRange(pageSlashState.range);
-  if (!range) return;
-  const selection = window.getSelection?.();
-  const block = getPageSlashBlockForRange(range, editor);
-  range.deleteContents();
-  range.collapse(true);
-  // Deleting the whole "/query" can leave the block empty. A truly-empty block
-  // can't hold the caret, so a collapsed caret resolves into the PREVIOUS block —
-  // which made commands like /h2 reformat the previous line. Anchor the caret with
-  // a <br> placeholder so block/list commands apply to the current line.
-  if (block && block !== editor && !block.textContent && !block.querySelector("br, img")) {
-    block.appendChild(document.createElement("br"));
-    range.setStart(block, 0);
-    range.collapse(true);
-  }
-  if (selection) {
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-  savePageSelection(editor);
-}
-
-function executePageSlashCommand(command, options = {}) {
-  if (!command) return;
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  const preservedSelection = clonePageRange(pageSlashState.preservedSelection);
-  deletePageSlashQuery();
-  closePageSlashMenu();
-  if (preservedSelection) {
-    const selection = window.getSelection?.();
-    if (selection) {
-      selection.removeAllRanges();
-      selection.addRange(preservedSelection);
-    }
-    savePageSelection(editor);
-  }
-  if (command.action.type === "block") {
-    applyPageBlock(command.action.tag);
-  } else if (command.action.type === "command") {
-    applyPageCommand(command.action.command);
-  } else if (command.action.type === "todo") {
-    insertPageTodo();
-  } else if (command.action.type === "link") {
-    insertPageLink();
-  } else if (command.action.type === "color") {
-    applyPageTextColor(options.color || PAGE_SLASH_COLORS[0]);
-  } else if (command.action.type === "image") {
-    openPageImagePicker();
-  } else if (command.action.type === "page") {
-    createProjectSubpageFromSlash();
-  } else if (command.action.type === "pageLink") {
-    openPageLinkMenuFromSlash();
-  }
-}
-
-function createProjectSubpageFromSlash() {
-  const { project, subpage } = pageNav;
-  if (!project) return;
-  const editor = getPageEditorEl();
-  if (editor && pageEditorTarget) {
-    pageEditorTarget.html = serializePageHtml(editor);
-    pageEditorTarget.updatedAt = new Date().toISOString();
-  }
-  const subpages = getProjectSubpages(project);
-  const child = createProjectSubpage({
-    title: "Untitled",
-    parentId: subpage?.id || null,
-    order: subpages.length,
-  });
-  subpages.push(child);
-  void save({ silent: true });
-  openProjectPage(project, child);
-}
-
-async function deleteProjectSubpage(project, subpage) {
-  if (!project || !subpage) return;
-  const descendants = getProjectSubpageDescendantIds(project, subpage.id);
-  const title = subpage.title || "Untitled";
-  if (!await flushPageSave()) return;
-  const removeIds = new Set([subpage.id, ...descendants]);
-  const pages = getProjectSubpages(project);
-  const removed = pages.filter((page) => removeIds.has(page.id));
-  if (!removed.length) return;
-  const entry = { id: createId("trash"), title, deletedAt: new Date().toISOString(), pages: removed };
-  if (!Array.isArray(project.pageTrash)) project.pageTrash = [];
-  project.pageTrash.push(entry);
-  const original = [...pages];
-  pages.splice(0, pages.length, ...pages.filter((page) => !removeIds.has(page.id)));
-  if (!await save({ silent: true })) {
-    pages.splice(0, pages.length, ...original);
-    project.pageTrash = project.pageTrash.filter((item) => item !== entry);
-    toast("Could not move the page to trash. Please try again.");
-    return;
-  }
-  const nested = removed.length - 1;
-  toast(`Moved "${title}"${nested ? ` and ${nested} nested page${nested === 1 ? "" : "s"}` : ""} to trash.`, {
-    actionLabel: "Undo",
-    onAction: () => restoreNotesTrash(project, entry.id),
-  });
-  if (pageNav.subpage && removeIds.has(pageNav.subpage.id)) {
-    await openProjectPage(project, getProjectSubpageById(project, subpage.parentId));
-  } else { render(); if (pageNav.project === project) renderPageView(); }
-}
-
-function handlePageSlashBeforeInput(event) {
-  const editor = getPageEditorEl();
-  if (!editor || event.inputType !== "insertText" || event.data !== "/") return;
-  const selection = window.getSelection?.();
-  if (!selection || selection.rangeCount === 0) return;
-  const range = selection.getRangeAt(0);
-  if (!pageNodeInEditor(range.commonAncestorContainer, editor)) return;
-  if (!range.collapsed) {
-    event.preventDefault();
-    const preservedSelection = clonePageRange(range);
-    const slashRange = range.cloneRange();
-    slashRange.collapse(false);
-    const slashNode = document.createTextNode("/");
-    slashRange.insertNode(slashNode);
-    const queryRange = document.createRange();
-    queryRange.setStart(slashNode, 0);
-    queryRange.setEnd(slashNode, 1);
-    const caretRange = document.createRange();
-    caretRange.setStart(slashNode, 1);
-    caretRange.collapse(true);
-    selection.removeAllRanges();
-    selection.addRange(caretRange);
-    openPageSlashMenu({ range: queryRange, preservedSelection });
-    return;
-  }
-  const textBefore = getRangeTextBeforeCaretInSlashBlock(range, editor);
-  if (textBefore && !/[\s\n]$/.test(textBefore)) return;
-  setTimeout(() => updatePageSlashMenuFromCaret(), 0);
-}
-
-function handlePageSlashKeydown(event) {
-  if (!pageSlashState.open) return false;
-  const commands = getPageSlashCommands(pageSlashState.query);
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    closePageSlashMenu();
-    return true;
-  }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    if (commands.length) {
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      pageSlashState.selectedIndex =
-        (pageSlashState.selectedIndex + delta + commands.length) % commands.length;
-      renderPageSlashMenu();
-    }
-    return true;
-  }
-  if (event.key === "Enter" || event.key === "Tab") {
-    event.preventDefault();
-    executePageSlashCommand(commands[pageSlashState.selectedIndex]);
-    return true;
-  }
-  return false;
-}
-
-// --- Image insertion / hydration (files-on-disk via backend) ---
-function insertPageImage(dataUrl, assetPath, altText = "Image") {
-  const editor = getPageEditorEl();
-  if (!editor || !dataUrl) return null;
-  const range = restorePageSelection(editor) || getPageSelectionRange(editor);
-  if (!range) return null;
-  range.deleteContents();
-  const img = document.createElement("img");
-  img.src = dataUrl;
-  if (assetPath) img.dataset.asset = assetPath;
-  img.alt = String(altText || "Image").trim() || "Image";
-  img.dataset.widthPercent = String(PAGE_IMAGE_DEFAULT_PERCENT);
-  range.insertNode(img);
-  const spacer = document.createTextNode(" ");
-  img.parentNode?.insertBefore(spacer, img.nextSibling);
-  placePageCaretAfterNode(editor, spacer);
-  normalizePageInlineImage(img);
-  setPageSelectedImage(img);
-  queuePageSave();
-  return img;
-}
-async function handlePageImageFiles(files) {
-  const imageFiles = Array.from(files || []).filter((f) =>
-    String(f?.type || "").toLowerCase().startsWith("image/")
-  );
-  if (!imageFiles.length) return;
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  restorePageSelection(editor);
-  let inserted = 0;
-  for (const file of imageFiles) {
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const res = await window.pywebview.api.save_page_asset(
-        pageEditorOwnerKey,
-        dataUrl,
-        file.name || ""
-      );
-      if (!res || res.status !== "success" || !res.assetPath) {
-        toast(res?.message || "Could not save image.");
-        continue;
-      }
-      if (insertPageImage(dataUrl, res.assetPath, file.name || "Image")) {
-        inserted += 1;
-      }
-    } catch (e) {
-      console.warn("Page image insert failed:", e);
-    }
-  }
-  if (inserted) toast(inserted === 1 ? "Image added." : `Added ${inserted} images.`);
-}
-function openPageImagePicker() {
-  const editor = getPageEditorEl();
-  const input = document.getElementById("pageImageInput");
-  if (!editor || !input) return;
-  savePageSelection(editor);
-  input.value = "";
-  input.click();
-}
-function removePageSelectedImage() {
-  const editor = getPageEditorEl();
-  const img = getActivePageImage(editor);
-  if (!editor || !img) return;
-  const prev = img.previousSibling;
-  img.remove();
-  clearPageSelectedImage();
-  placePageCaretAfterNode(editor, prev || editor.lastChild);
-  queuePageSave();
-}
-async function hydratePageImages(editor) {
-  if (!editor) return;
-  const imgs = Array.from(editor.querySelectorAll("img[data-asset]"));
-  for (const img of imgs) {
-    if (img.getAttribute("src")) continue;
-    const assetPath = img.dataset.asset;
-    if (!assetPath) continue;
-    try {
-      const res = await window.pywebview.api.get_page_asset(assetPath);
-      if (res && res.status === "success" && res.dataUrl) {
-        img.src = res.dataUrl;
-      } else {
-        img.alt = "Image unavailable";
-        img.classList.add("page-image-missing");
-      }
-    } catch (e) {
-      console.warn("Page image hydrate failed:", e);
-    }
-  }
-}
-function getPageClipboardImageFiles(clipboardData) {
-  if (!clipboardData) return [];
-  const files = Array.from(clipboardData.files || []).filter((f) =>
-    String(f?.type || "").toLowerCase().startsWith("image/")
-  );
-  if (files.length) return files;
-  return Array.from(clipboardData.items || [])
-    .map((i) => i.getAsFile?.())
-    .filter((f) => String(f?.type || "").toLowerCase().startsWith("image/"));
-}
-
-// --- Legacy tagged item compatibility ---
-function flattenLegacyPageItems(editor) {
-  if (!editor) return;
-  const flatten = (node, textSelector) => {
-    const line = document.createElement("div");
-    const textEl = node.querySelector(textSelector);
-    line.innerHTML = textEl ? textEl.innerHTML : "<br>";
-    node.replaceWith(line);
-  };
-  editor.querySelectorAll(".page-todo").forEach((todo) => {
-    flatten(todo, ".page-todo-text");
-  });
-  editor.querySelectorAll(".page-item").forEach((item) => {
-    flatten(item, ".page-item-text");
-  });
-}
-
-// --- Rich-text commands ---
-function applyPageCommand(cmd) {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  restorePageSelection(editor);
-  try {
-    document.execCommand(cmd, false, null);
-  } catch (_) {}
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-function applyPageBlock(tag) {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  restorePageSelection(editor);
-  try {
-    document.execCommand("formatBlock", false, tag);
-  } catch (_) {}
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-function resetPageBlockAfterHeading(event) {
-  const editor = getPageEditorEl();
-  if (!editor || event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
-    return;
-  }
-  const selection = window.getSelection?.();
-  if (!selection || selection.rangeCount === 0) return;
-  const node = selection.getRangeAt(0).startContainer;
-  const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
-  const block = element?.closest?.("h1,h2,h3");
-  if (!block || !editor.contains(block)) return;
-  setTimeout(() => {
-    try {
-      document.execCommand("formatBlock", false, "p");
-    } catch (_) {}
-  }, 0);
-}
-function applyPageTextColor(color) {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  const value = String(color || "").trim() || "#2f6fed";
-  restorePageSelection(editor);
-  try {
-    document.execCommand("foreColor", false, value);
-  } catch (_) {}
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-function normalizePageLinkHref(url) {
-  const raw = String(url || "").trim();
-  if (!raw) return "";
-  if (/^(https?:|mailto:|tel:|file:|ftp:)/i.test(raw)) return raw;
-  if (/^[\w.+-]+@[\w.-]+\.\w+$/.test(raw)) return `mailto:${raw}`;
-  if (/^\/\//.test(raw)) return `https:${raw}`;
-  return `https://${raw}`;
-}
-async function insertPageLink() {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  // Capture the selection BEFORE opening the modal steals focus and collapses it.
-  savePageSelection(editor);
-  const url = await promptAction("Enter the link URL:", {
-    title: "Insert link",
-    defaultValue: "https://",
-    placeholder: "https://example.com",
-    confirmLabel: "Insert link",
-  });
-  if (!url || !url.trim() || url.trim() === "https://") return;
-  const href = normalizePageLinkHref(url);
-  const range = restorePageSelection(editor);
-  if (range && !range.collapsed) {
-    try {
-      document.execCommand("createLink", false, href);
-    } catch (_) {}
-  } else if (range) {
-    // No text selected: insert a new anchor showing the URL.
-    const anchor = document.createElement("a");
-    anchor.href = href;
-    anchor.textContent = url.trim();
-    range.deleteContents();
-    range.insertNode(anchor);
-    placePageCaretAfterNode(editor, anchor);
-  }
-  // Make links open in the system browser and survive serialization.
-  editor.querySelectorAll("a[href]").forEach((a) => {
-    a.setAttribute("target", "_blank");
-    a.setAttribute("rel", "noopener noreferrer");
-  });
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-
-// --- Page links ("[[" picker) ---
-function getPageLinkMenuEl() {
-  return document.getElementById("pageLinkMenu");
-}
-
-// Build the suggestion list for the picker: pages whose title contains the query
-// (or all pages when empty), capped for readability, plus a "create" row when the
-// typed title doesn't already exist.
-function getPageLinkMatches(query = "") {
-  const q = String(query || "").trim().toLowerCase();
-  const pages = Array.isArray(globalPages) ? globalPages : [];
-  const matched = q
-    ? pages.filter((page) => String(page.title || "").toLowerCase().includes(q))
-    : pages.slice();
-  const rows = matched.slice(0, 8).map((page) => ({ type: "page", page }));
-  const exists = pages.some(
-    (page) => String(page.title || "").trim().toLowerCase() === q
-  );
-  if (q && !exists) rows.push({ type: "create", title: query.trim() });
-  return rows;
-}
-
-// Find an open "[[" before the caret in the current block. The returned range spans
-// from the first "[" through the caret so deleting it removes the whole "[[query".
-function getPageLinkRangeFromCaret(editor) {
-  const selection = window.getSelection?.();
-  if (!editor || !selection || selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0);
-  if (!range.collapsed || !pageNodeInEditor(range.commonAncestorContainer, editor)) return null;
-  const textBefore = getRangeTextBeforeCaretInSlashBlock(range, editor);
-  const openIndex = textBefore.lastIndexOf("[[");
-  if (openIndex < 0) return null;
-  const query = textBefore.slice(openIndex + 2);
-  // A closing bracket or newline ends/cancels the link; titles may contain spaces.
-  if (/[[\]\n]/.test(query)) return null;
-  const linkRange = range.cloneRange();
-  try {
-    linkRange.setStart(
-      range.startContainer,
-      Math.max(0, range.startOffset - query.length - 2)
-    );
-  } catch (_) {
-    return null;
-  }
-  return { range: linkRange, query };
-}
-
-function closePageLinkMenu() {
-  const menu = getPageLinkMenuEl();
-  if (menu) {
-    menu.hidden = true;
-    menu.innerHTML = "";
-  }
-  pageLinkState = { open: false, query: "", range: null, selectedIndex: 0 };
-}
-
-function openPageLinkMenu({ range, query = "" } = {}) {
-  const menu = getPageLinkMenuEl();
-  if (!menu || !range) return;
-  pageLinkState.open = true;
-  pageLinkState.query = query;
-  pageLinkState.range = clonePageRange(range);
-  pageLinkState.selectedIndex = 0;
-  renderPageLinkMenu();
-}
-
-// The "/link to page" slash command funnels into the same bracket-anchored flow by
-// inserting "[[" at the caret; the editor input handler then opens the picker.
-function openPageLinkMenuFromSlash() {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  // Restore the caret the slash query occupied (the menu button stole focus), then
-  // insert "[[" so the input handler opens the picker via the shared bracket flow.
-  restorePageSelection(editor);
-  document.execCommand("insertText", false, "[[");
-  editor.focus();
-  updatePageLinkMenuFromCaret();
-}
-
-function updatePageLinkMenuFromCaret() {
-  const editor = getPageEditorEl();
-  if (!editor) return;
-  const link = getPageLinkRangeFromCaret(editor);
-  if (!link) {
-    if (pageLinkState.open) closePageLinkMenu();
-    return;
-  }
-  pageLinkState.open = true;
-  pageLinkState.query = link.query;
-  pageLinkState.range = clonePageRange(link.range);
-  const matches = getPageLinkMatches(link.query);
-  pageLinkState.selectedIndex = Math.min(
-    pageLinkState.selectedIndex,
-    Math.max(0, matches.length - 1)
-  );
-  renderPageLinkMenu();
-}
-
-function renderPageLinkMenu() {
-  const menu = getPageLinkMenuEl();
-  if (!menu || !pageLinkState.open) return;
-  const matches = getPageLinkMatches(pageLinkState.query);
-  const q = String(pageLinkState.query || "").trim().toLowerCase();
-  menu.innerHTML = "";
-  menu.hidden = false;
-  menu.appendChild(
-    el("div", { className: "page-slash-menu-header" }, [
-      el("span", { className: "page-slash-menu-title", textContent: "Link to page" }),
-      el("span", {
-        className: "page-slash-menu-query",
-        textContent: pageLinkState.query ? `[[${pageLinkState.query}` : "Type a page title",
-      }),
-    ])
-  );
-  matches.forEach((match, index) => {
-    const isActive = index === pageLinkState.selectedIndex;
-    const item = el("button", {
-      className: `page-slash-menu-item ${match.type === "create" ? "page-link-create" : ""} ${isActive ? "is-active" : ""}`
-        .replace(/\s+/g, " ")
-        .trim(),
-      type: "button",
-      role: "option",
-      "aria-selected": String(isActive),
-      onclick: (event) => {
-        event.preventDefault();
-        choosePageLinkMatch(match);
-      },
-    });
-    if (match.type === "create") {
-      item.append(
-        el("span", { className: "page-slash-menu-icon page-link-menu-icon", textContent: "+" }),
-        el("span", {}, [
-          el("span", { className: "page-slash-menu-line" }, [
-            el("span", { className: "page-slash-menu-label", textContent: `Create "${match.title}"` }),
-          ]),
-          el("span", {
-            className: "page-slash-menu-hint",
-            textContent: "Add a new page to the Pages tab and link it",
-          }),
-        ])
-      );
-    } else {
-      const page = match.page;
-      const labelEl = el("span", { className: "page-slash-menu-label" });
-      labelEl.appendChild(highlightText(page.title || "Untitled", q));
-      const previewText = pageHtmlToPlainText(page.page?.html || "");
-      item.append(
-        el("span", { className: "page-slash-menu-icon page-link-menu-icon", textContent: "[[" }),
-        el("span", {}, [
-          el("span", { className: "page-slash-menu-line" }, [labelEl]),
-          el("span", {
-            className: "page-slash-menu-hint",
-            textContent: previewText ? previewText.slice(0, 80) : "Empty page",
-          }),
-        ])
-      );
-    }
-    menu.appendChild(item);
-  });
-  if (!matches.length) {
-    menu.appendChild(
-      el("div", { className: "page-slash-menu-empty", textContent: "No pages found" })
-    );
-  }
-  requestAnimationFrame(() => positionPageSlashMenu(menu, pageLinkState.range));
-}
-
-function handlePageLinkKeydown(event) {
-  if (!pageLinkState.open) return false;
-  const matches = getPageLinkMatches(pageLinkState.query);
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    closePageLinkMenu();
-    return true;
-  }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    if (matches.length) {
-      const delta = event.key === "ArrowDown" ? 1 : -1;
-      pageLinkState.selectedIndex =
-        (pageLinkState.selectedIndex + delta + matches.length) % matches.length;
-      renderPageLinkMenu();
-    }
-    return true;
-  }
-  if (event.key === "Enter" || event.key === "Tab") {
-    event.preventDefault();
-    if (matches.length) {
-      choosePageLinkMatch(matches[pageLinkState.selectedIndex] || matches[0]);
-    } else {
-      closePageLinkMenu();
-    }
-    return true;
-  }
-  return false;
-}
-
-function choosePageLinkMatch(match) {
-  if (!match) return;
-  if (match.type === "create") {
-    createGlobalPageAndLink(match.title);
-  } else {
-    insertPageWikiLink(match.page);
-  }
-}
-
-// Remove the "[[query" text so the inserted anchor replaces it. Mirrors
-// deletePageSlashQuery, leaving the caret where the brackets started.
-function deletePageLinkQuery() {
-  const editor = getPageEditorEl();
-  if (!editor || !pageLinkState.range) return;
-  const range = clonePageRange(pageLinkState.range);
-  if (!range) return;
-  const selection = window.getSelection?.();
-  range.deleteContents();
-  range.collapse(true);
-  if (selection) {
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }
-  savePageSelection(editor);
-}
-
-function insertPageWikiLink(page) {
-  const editor = getPageEditorEl();
-  if (!editor || !page) return;
-  deletePageLinkQuery();
-  closePageLinkMenu();
-  const range = getPageSelectionRange(editor) || restorePageSelection(editor);
-  const anchor = document.createElement("a");
-  anchor.className = "page-wiki-link";
-  anchor.dataset.pageId = page.id;
-  anchor.setAttribute("contenteditable", "false");
-  anchor.textContent = page.title || "Untitled";
-  anchor.title = `Open page: ${page.title || "Untitled"}`;
-  // Trailing space gives the caret a stable home after the atomic link token.
-  const trailing = document.createTextNode(" ");
-  // Insert as one fragment so order is always [anchor][space], regardless of how a
-  // browser adjusts a collapsed range across multiple insertNode calls.
-  const fragment = document.createDocumentFragment();
-  fragment.appendChild(anchor);
-  fragment.appendChild(trailing);
-  if (range) {
-    range.deleteContents();
-    range.insertNode(fragment);
-  } else {
-    editor.appendChild(fragment);
-  }
-  placePageCaretAfterNode(editor, trailing);
-  editor.focus();
-  savePageSelection(editor);
-  queuePageSave();
-}
-
-// "Create" picker option: make a new Pages-tab page, persist it to notes.json, then
-// link it in one step.
-function createGlobalPageAndLink(title) {
-  const page = createGlobalPage({ title: String(title || "").trim() || "Untitled" });
-  globalPages.push(page);
-  saveGlobalPages({ silent: true });
-  try {
-    renderGlobalPagesView();
-  } catch (_) {}
-  insertPageWikiLink(page);
-}
-
-// Re-derive each wiki link's visible text from its target page so renames stay in
-// sync, and flag links whose target page was deleted. Mirrors hydratePageImages.
-function hydratePageWikiLinks(editor) {
-  if (!editor) return;
-  editor.querySelectorAll("a.page-wiki-link[data-page-id]").forEach((link) => {
-    link.setAttribute("contenteditable", "false");
-    const page = getGlobalPageById(link.dataset.pageId);
-    if (page) {
-      link.classList.remove("is-broken");
-      link.textContent = page.title || "Untitled";
-      link.title = `Open page: ${page.title || "Untitled"}`;
-    } else {
-      link.classList.add("is-broken");
-      link.title = "Page deleted";
-    }
-  });
-}
-
-// --- Navigation state & rendering ---
-let pageHeaderPlaceholder = null;
-function showPageView() {
-  const view = document.getElementById("pageView");
-  if (!view) return;
-  const header = document.querySelector(".app-header");
-  if (header && !view.contains(header)) {
-    pageHeaderPlaceholder = document.createComment("Application header home");
-    header.before(pageHeaderPlaceholder);
-    view.prepend(header);
-  }
-  const actions = document.getElementById("pageActionsMenu");
-  if (actions) actions.open = false;
-  view.hidden = false;
-  document.body.dataset.pageOpen = "1";
-  const editor = getPageEditorEl();
-  setTimeout(() => {
-    const activeEditor = getPageEditorEl();
-    (activeEditor || editor)?.focus?.();
-  }, 0);
-}
-function setPageViewMode(mode) {
-  const canvas = mode === "canvas";
-  const canvasRoot = document.getElementById("pageCanvasRoot");
-  const scroll = document.querySelector("#pageView .page-view-scroll");
-  const find = document.getElementById("pageFind");
-  const publishBtn = document.getElementById("pagePublishPdfBtn");
-  if (canvasRoot) canvasRoot.hidden = !canvas;
-  if (scroll) scroll.hidden = canvas;
-  if (find) find.hidden = canvas;
-  if (publishBtn) publishBtn.hidden = canvas;
-  if (canvas && window.ProjectPagesEditor?.unmount) {
-    try {
-      window.ProjectPagesEditor.unmount();
-    } catch (e) {
-      console.warn("React page editor unmount failed:", e);
-    }
-  }
-}
-let pageNavigationRequest = 0;
-async function closePageView() {
-  const request = ++pageNavigationRequest;
-  projectPagesEditorLoadSeq += 1;
-  pendingProjectPagesEditorContext = null;
-  if (!await flushPageSave()) return;
-  if (request !== pageNavigationRequest) return;
-  const header = document.querySelector("#pageView > .app-header");
-  if (header && pageHeaderPlaceholder) pageHeaderPlaceholder.replaceWith(header);
-  pageHeaderPlaceholder = null;
-  if (window.ProjectPagesEditor?.unmount) {
-    try {
-      window.ProjectPagesEditor.unmount();
-    } catch (e) {
-      console.warn("React page editor unmount failed:", e);
-    }
-  }
-  resetPageCanvasState();
-  setPageViewMode("doc");
-  if (pageFindRefreshTimer) {
-    clearTimeout(pageFindRefreshTimer);
-    pageFindRefreshTimer = null;
-  }
-  pageFindState.query = "";
-  clearPageFindHighlights();
-  const view = document.getElementById("pageView");
-  if (view) view.hidden = true;
-  delete document.body.dataset.pageOpen;
-  pageNav = { project: null, subpage: null, globalPage: null };
-  pageEditorTarget = null;
-  pendingImportantPageScroll = false;
-  clearPageSelectedImage();
-  try {
-    render();
-    renderGlobalPagesView();
-  } catch (_) {}
-}
-function pageGoBack() {
-  const { project, subpage } = pageNav;
-  if (subpage && project) {
-    const parent = getProjectSubpageById(project, subpage.parentId);
-    void openProjectPage(project, parent);
-  } else {
-    closePageView();
-  }
-}
-async function openProjectPage(project, subpage = null) {
-  if (!project) return;
-  const request = ++pageNavigationRequest;
-  if (pageEditorTarget && !await flushPageSave()) return;
-  if (request !== pageNavigationRequest) return;
-  ensurePageViewReady();
-  const activeSubpage = subpage
-    ? getProjectSubpageById(project, subpage.id || subpage)
-    : null;
-  pageNav = { project, subpage: activeSubpage, globalPage: null };
-  // Show the view first so the editor is laid out before renderPageView() sizes
-  // inline images against the editor's content width.
-  showPageView();
-  renderPageView();
-}
-async function openGlobalPage(globalPage) {
-  if (!globalPage) return;
-  const request = ++pageNavigationRequest;
-  if (pageEditorTarget && !await flushPageSave()) return;
-  if (request !== pageNavigationRequest) return;
-  ensurePageViewReady();
-  pageNav = { project: null, subpage: null, globalPage };
-  activeGlobalPageId = globalPage.id;
-  // Show the view first so the editor is laid out before renderPageView() sizes
-  // inline images against the editor's content width.
-  showPageView();
-  renderPageView();
-}
-function getProjectPagesEditorChildren(project, activeSubpage = null) {
-  if (!project) return [];
-  const groups = getProjectSubpagesByParent(project);
-  const parentKey = activeSubpage?.id || "";
-  return (groups.get(parentKey) || []).map((child) => ({
-    id: child.id,
-    title: child.title || "Untitled",
-    childCount: (groups.get(child.id) || []).length,
-  }));
-}
-function handleProjectPagesEditorTitleChange(value) {
-  const title = String(value || "").trim();
-  const { project, subpage, globalPage } = pageNav;
-  if (globalPage) globalPage.title = title || "Untitled";
-  else if (subpage) subpage.title = title || "Untitled";
-  else if (project) project.name = title;
-  queuePageMiscSave();
-  renderPageBreadcrumb(project, subpage);
-}
-async function persistProjectPagesEditorNow() {
-  return flushPageSave();
-}
-
-function createProjectSubpageFromEditor(kind = "") {
-  const { project, subpage } = pageNav;
-  if (!project) return;
-  flushPageSave().then((ok) => {
-    if (!ok) return;
-    const subpages = getProjectSubpages(project);
-    const child = createProjectSubpage({
-      title: "Untitled",
-      parentId: subpage?.id || null,
-      kind: kind === "canvas" ? "canvas" : "",
-      order: subpages.length,
-    });
-    subpages.push(child);
-    void save({ silent: true });
-    openProjectPage(project, child);
-  });
-}
-function createGlobalPageFromEditor(title) {
-  const page = createGlobalPage({ title: String(title || "").trim() || "Untitled" });
-  globalPages.push(page);
-  saveGlobalPages({ silent: true });
-  try {
-    renderGlobalPagesView();
-  } catch (_) {}
-  return { id: page.id, title: page.title };
-}
-let pendingProjectPagesEditorContext = null;
-let projectPagesEditorLoadSeq = 0;
-
-function setProjectPagesEditorDocument(context) {
-  const root = prepareProjectPagesEditorMount();
-  if (!root) return false;
-  if (!isProjectPagesEditorAvailable()) {
-    pendingProjectPagesEditorContext = context;
-    const seq = ++projectPagesEditorLoadSeq;
-    ensureProjectPagesEditorLoaded()
-      .then(() => {
-        if (seq !== projectPagesEditorLoadSeq || !pendingProjectPagesEditorContext) return;
-        const view = document.getElementById("pageView");
-        if (view && view.hidden) return;
-        const nextContext = pendingProjectPagesEditorContext;
-        pendingProjectPagesEditorContext = null;
-        if (setProjectPagesEditorDocument(nextContext)) {
-          applyPageFindHighlights({ preserveIndex: false, scroll: false });
-        }
-      })
-      .catch((error) => {
-        console.warn("Could not load the project pages editor:", error);
-        toast("Could not load the page editor. Reopen the page to try again.");
-      });
-    return true;
-  }
-  pendingProjectPagesEditorContext = null;
-  const ownerKey = pageEditorOwnerKey;
-  window.ProjectPagesEditor.mount(root, {});
-  window.ProjectPagesEditor.setDocument({
-    ...context,
-    trashEntries: (context.project ? context.project.pageTrash || [] : globalPageTrash).map((entry) => ({
-      id: entry.id, title: entry.title, count: entry.pages.length, deletedAt: entry.deletedAt,
-    })),
-    onRestoreTrash: (id) => restoreNotesTrash(context.project || null, id),
-    navigationPages: context.project ? (() => {
-      const groups = getProjectSubpagesByParent(context.project);
-      const pages = [];
-      const visited = new Set();
-      const visit = (parentId, depth) => {
-        (groups.get(parentId) || []).forEach((page) => {
-          if (visited.has(page.id)) return;
-          visited.add(page.id);
-          pages.push({ id: page.id, title: page.title || "Untitled", depth,
-            canvas: isCanvasPage(page.page) });
-          visit(page.id, depth + 1);
-        });
-      };
-      visit("", 0);
-      return pages;
-    })() : [],
-    onOpenOverview: () => openProjectPage(pageNav.project),
-    globalPages: (Array.isArray(globalPages) ? globalPages : []).map((page) => ({
-      id: page.id,
-      title: page.title || "Untitled",
-    })),
-    onHtmlChange: (html, options = {}) => {
-      queueProjectPagesEditorSave(html, { persist: options.immediate !== true });
-      if (options.immediate === true) return true;
-      return true;
-    },
-    onTitleChange: handleProjectPagesEditorTitleChange,
-    onRequestPersist: persistProjectPagesEditorNow,
-    onCreateSubpage: createProjectSubpageFromEditor,
-    onOpenSubpage: (subpageId) => {
-      const child = getProjectSubpageById(pageNav.project, subpageId);
-      if (child) openProjectPage(pageNav.project, child);
-    },
-    onDeleteSubpage: (subpageId) => {
-      const child = getProjectSubpageById(pageNav.project, subpageId);
-      if (child) deleteProjectSubpage(pageNav.project, child);
-    },
-    onOpenGlobalPage: (pageId) => {
-      const target = getGlobalPageById(pageId);
-      if (target) openGlobalPage(target);
-    },
-    onCreateGlobalPage: createGlobalPageFromEditor,
-    onSaveAsset: (dataUrl, filename) =>
-      window.pywebview.api.save_page_asset(ownerKey, dataUrl, filename || ""),
-    onGetAsset: (assetPath) => window.pywebview.api.get_page_asset(assetPath),
-    onCreateWorkbook: (name) =>
-      window.pywebview.api.create_page_workbook(ownerKey, name || ""),
-    onLinkWorkbook: (path) => window.pywebview.api.link_page_workbook(path || ""),
-    onChooseWorkbookFile: () =>
-      window.pywebview.api.select_files({
-        allow_multiple: false,
-        file_types: ["Excel Files (*.xlsx;*.xlsm;*.xls;*.xlsb;*.csv)"],
-      }),
-    onAttachEmailDrop: (event) => resolvePageEmailDropRef(event, buildPageEmailDropContext()),
-    onPickEmail: () => requestPageEmailRef(buildPageEmailDropContext()),
-    onOpenEmail: (attrs) => openPageEmailRef(attrs),
-    onOpenAttachment: (attrs) => openAttachmentEntry(attrs),
-    onPickAttachment: async () => {
-      const result = await window.pywebview.api.select_files({ allow_multiple: true, file_types: ["All files (*.*)"] });
-      return (result?.paths || []).map((target) => ({ type: "path", target, description: String(target).split(/[\\/]/).pop() || target }));
-    },
-    onDeleteEmail: (attrs) => deletePageEmailRef(attrs),
-    onGetPageFileInfo: (fileRef) => window.pywebview.api.get_page_file_info(fileRef),
-    onOpenPageFile: (fileRef) => window.pywebview.api.open_page_file(fileRef),
-    onDeletePageFile: (fileRef) => window.pywebview.api.delete_page_file(fileRef),
-    onToast: (message) => toast(message),
-  });
-  return true;
-}
-// ---- Project strip: the project's context above its pages ----
-function getPageStripDueLabel(deliverable) {
-  const due = parseDueStr(getEffectiveDueStr(deliverable));
-  if (!due) return "No date";
-  const days = industryDayDiff(due);
-  if (days !== null && days >= -7 && days <= 7) {
-    // The board stamp drops the "in"; next to a status here it reads better kept.
-    if (days > 1) return `In ${industryRelativeDays(days)}`;
-    const relative = industryRelativeDays(days);
-    return relative.charAt(0).toUpperCase() + relative.slice(1);
-  }
-  return humanDate(getEffectiveDueStr(deliverable)) || "No date";
-}
-
-function launchPageStripTool(toolId, project) {
-  const dock = typeof industryCommandDock !== "undefined" ? industryCommandDock : null;
-  const deliverable = dock?.project === project ? dock.deliverable : null;
-  const launched = launchSharedToolCard(toolId, buildProjectsTabToolLaunchContext(project, deliverable));
-  if (!launched) toast("That tool is not available yet. Check the Tools tab.");
-}
-
-let pageStripDeliverablesExpanded = false;
-
-function renderPageProjectStrip() {
-  const strip = document.getElementById("pageProjectStrip");
-  if (!strip) return;
-  const { project, globalPage } = pageNav;
-  if (!project || globalPage) {
-    strip.hidden = true;
-    strip.replaceChildren();
-    if (typeof closeDeliverableQuickPopover === "function") closeDeliverableQuickPopover({ restoreFocus: false });
-    return;
-  }
-  const deliverables = getProjectDeliverables(project);
-  const open = deliverables
-    .filter((deliverable) => !isFinished(deliverable))
-    .sort((a, b) => compareDueDateValues(
-      parseDueStr(getEffectiveDueStr(a)), parseDueStr(getEffectiveDueStr(b)), "asc"));
-  const finishedCount = deliverables.length - open.length;
-  const dock = typeof industryCommandDock !== "undefined" ? industryCommandDock : null;
-  const selectedDeliverable = dock?.project === project ? dock.deliverable : null;
-
-  const identity = el("div", { className: "pps-identity" }, [
-    el("span", {
-      className: "pps-name",
-      textContent: [String(project.id || "").trim(), String(project.name || "").trim()]
-        .filter(Boolean).join(" · ") || "Project",
-    }),
-    el("span", { className: "pps-meta", textContent: getActiveDiscipline() }),
-  ]);
-  const folderPath = getProjectActionFolderPath(project);
-  const chips = el("div", { className: "pps-chips" });
-  const folderChip = el("button", {
-    type: "button",
-    className: "pps-chip",
-    textContent: folderPath || "No folder saved",
-    title: folderPath ? `Open ${folderPath}` : "Edit the project to add its folder",
-    disabled: !folderPath,
-  });
-  folderChip.addEventListener("click", () => void openProjectPathFolder(project));
-  chips.appendChild(folderChip);
-  if (isProjectWorkLocally(project)) {
-    chips.appendChild(el("span", { className: "pps-chip is-local", textContent: "Working locally" }));
-  }
-
-  const actions = el("div", { className: "pps-actions" });
-  [["toolOpenCadFiles", "Open Sheets"], ["toolTitleblock", "Open titleblock"], ["toolPublishDwgs", "Publish"]].forEach(([toolId, label]) => {
-    const button = el("button", { type: "button", className: "btn btn-secondary pps-action", textContent: label });
-    button.addEventListener("click", () => launchPageStripTool(toolId, project));
-    actions.appendChild(button);
-  });
-
-  const top = el("div", { className: "pps-row" }, [identity, chips, el("span", { className: "pps-spacer" }), actions]);
-
-  const list = el("div", {
-    className: `pps-deliverables${pageStripDeliverablesExpanded ? " is-expanded" : ""}`,
-    id: "pageProjectStripDeliverables",
-  });
-  list.appendChild(el("span", {
-    className: "pps-label",
-    textContent: open.length ? `Open (${open.length})` : "No open deliverables",
-  }));
-  if (open.length) {
-    // Narrow windows show this toggle in place of the label and fold the chips.
-    const toggle = el("button", {
-      type: "button",
-      className: "btn btn-secondary pps-toggle",
-      textContent: `Open (${open.length})`,
-      "aria-expanded": String(pageStripDeliverablesExpanded),
-      "aria-controls": "pageProjectStripDeliverables",
-    });
-    toggle.addEventListener("click", () => {
-      pageStripDeliverablesExpanded = !pageStripDeliverablesExpanded;
-      list.classList.toggle("is-expanded", pageStripDeliverablesExpanded);
-      toggle.setAttribute("aria-expanded", String(pageStripDeliverablesExpanded));
-    });
-    list.appendChild(toggle);
-  }
-  open.slice(0, 8).forEach((deliverable) => {
-    const status = getDeliverablePrimaryStatus(deliverable);
-    const due = getPageStripDueLabel(deliverable);
-    const isLate = /late$/i.test(due);
-    const chip = el("button", {
-      type: "button",
-      className: `pps-deliverable${deliverable === selectedDeliverable ? " is-selected" : ""}${isLate ? " is-late" : ""}`,
-      title: `Change status or due date of ${deliverable.name || "this deliverable"}`,
-      "aria-haspopup": "dialog",
-      "aria-current": deliverable === selectedDeliverable ? "true" : null,
-      "data-deliverable-id": String(deliverable.id || ""),
-    }, [
-      el("span", { className: "pps-deliverable-name", textContent: deliverable.name || "Deliverable" }),
-      el("span", { className: "pps-deliverable-due", textContent: due }),
-      el("span", {
-        className: `pps-deliverable-status status-${String(status).toLowerCase().replace(/[^a-z]+/g, "-")}`,
-        textContent: status,
-      }),
-    ]);
-    chip.addEventListener("click", () => {
-      if (typeof openDeliverableQuickPopover === "function") {
-        openDeliverableQuickPopover(chip, deliverable, project);
-      } else {
-        selectDeliverableForCommands(deliverable, project);
-      }
-    });
-    list.appendChild(chip);
-  });
-  if (open.length > 8) {
-    list.appendChild(el("span", { className: "pps-more", textContent: `+${open.length - 8} more` }));
-  }
-  if (finishedCount) {
-    list.appendChild(el("span", { className: "pps-more", textContent: `${finishedCount} finished` }));
-  }
-  strip.replaceChildren(top, list);
-  strip.hidden = false;
-}
-
-// Called when the command line's selection changes, so the highlighted chip follows it.
-function refreshPageProjectStrip() {
-  const view = document.getElementById("pageView");
-  if (!view || view.hidden || !pageNav.project) return;
-  renderPageProjectStrip();
-}
-
-function renderPageView() {
-  const { project, subpage, globalPage } = pageNav;
-  renderPageProjectStrip();
-  if (project && !globalPage && typeof syncCommandDockToProject === "function") {
-    syncCommandDockToProject(project);
-  }
-  const editor = getPageEditorEl();
-  const titleEl = document.getElementById("pageTitle");
-  const childLinksEl = document.getElementById("pageChildLinks");
-  const deleteProjectBtn = document.getElementById("pageDeleteProjectBtn");
-  if (deleteProjectBtn) {
-    deleteProjectBtn.style.display =
-      project && !subpage && !globalPage ? "inline-flex" : "none";
-  }
-
-  if (globalPage) {
-    const focusImportant = pendingImportantPageScroll;
-    pendingImportantPageScroll = false;
-    if (!globalPage.page || typeof globalPage.page !== "object") {
-      globalPage.page = { html: "", updatedAt: "" };
-    }
-    pageEditorTarget = globalPage.page;
-    pageEditorOwnerKey = `page_global_${globalPage.id || "x"}`;
-    renderPageBreadcrumb(null, null);
-    if (isCanvasPage(pageEditorTarget)) {
-      setPageViewMode("canvas");
-      renderPageCanvasView();
-      setPageSaveStatus("");
-      return;
-    }
-    setPageViewMode("doc");
-    if (
-      setProjectPagesEditorDocument({
-        documentKey: `global:${globalPage.id || "x"}`,
-        kind: "global",
-        globalPage,
-        html: normalizeHtmlForProjectPagesEditor(globalPage.page.html || ""),
-        title: globalPage.title || "",
-        focusImportant,
-      })
-    ) {
-      setPageSaveStatus("");
-      applyPageFindHighlights({ preserveIndex: false, scroll: false });
-      return;
-    }
-    if (titleEl) titleEl.textContent = globalPage.title || "";
-    if (childLinksEl) {
-      childLinksEl.hidden = true;
-      childLinksEl.innerHTML = "";
-    }
-    clearPageSelectedImage();
-    if (editor) {
-      editor.innerHTML = sanitizeStoredPageHtml(globalPage.page.html);
-      flattenLegacyPageItems(editor);
-      normalizePageChecklistItems(editor);
-      normalizePageEditorImages(editor);
-      hydratePageImages(editor);
-      hydratePageWikiLinks(editor);
-    }
-    setPageSaveStatus("");
-    applyPageFindHighlights({ preserveIndex: false, scroll: false });
-    return;
-  }
-
-  if (!project) return;
-  // Consume the one-shot here so no exit path below can leave it set for an
-  // unrelated page open.
-  const focusImportant = pendingImportantPageScroll;
-  pendingImportantPageScroll = false;
-  getProjectSubpages(project);
-  const activeSubpage = subpage ? getProjectSubpageById(project, subpage.id) : null;
-  pageNav.subpage = activeSubpage;
-  const target = activeSubpage || project;
-  if (!target.page || typeof target.page !== "object") {
-    target.page = { html: "", updatedAt: "" };
-  }
-  pageEditorTarget = target.page;
-  pageEditorOwnerKey = activeSubpage
-    ? `proj_${project.id || "x"}_subpage_${activeSubpage.id || "x"}`
-    : `proj_${project.id || "x"}`;
-
-  renderPageBreadcrumb(project, activeSubpage);
-
-  if (isCanvasPage(pageEditorTarget)) {
-    setPageViewMode("canvas");
-    renderPageCanvasView();
-    setPageSaveStatus("");
-    return;
-  }
-  setPageViewMode("doc");
-
-  if (
-    setProjectPagesEditorDocument({
-      documentKey: activeSubpage
-        ? `project:${project.id || "x"}:subpage:${activeSubpage.id || "x"}`
-        : `project:${project.id || "x"}:root`,
-      kind: activeSubpage ? "subpage" : "project",
-      project,
-      subpage: activeSubpage,
-      html: normalizeHtmlForProjectPagesEditor(target.page.html || ""),
-      title: (activeSubpage ? activeSubpage.title : project.name) || "",
-      childPages: getProjectPagesEditorChildren(project, activeSubpage),
-      focusImportant,
-    })
-  ) {
-    setPageSaveStatus("");
-    applyPageFindHighlights({ preserveIndex: false, scroll: false });
-    return;
-  }
-
-  if (titleEl) {
-    titleEl.textContent = (activeSubpage ? activeSubpage.title : project.name) || "";
-  }
-
-  clearPageSelectedImage();
-  if (editor) {
-    editor.innerHTML = sanitizeStoredPageHtml(target.page.html);
-    flattenLegacyPageItems(editor);
-    normalizePageChecklistItems(editor);
-    normalizePageEditorImages(editor);
-    hydratePageImages(editor);
-    hydratePageWikiLinks(editor);
-  }
-
-  renderPageChildLinks(project, activeSubpage);
-
-  setPageSaveStatus("");
-  applyPageFindHighlights({ preserveIndex: false, scroll: false });
-}
-function renderPageBreadcrumb(project, subpage) {
-  const nav = document.getElementById("pageBreadcrumb");
-  if (!nav) return;
-  nav.innerHTML = "";
-  const addCrumb = (label, onClick, isCurrent) => {
-    const el = document.createElement(onClick ? "button" : "span");
-    el.className = "page-crumb" + (isCurrent ? " is-current" : "");
-    el.textContent = label || "Untitled";
-    if (onClick) {
-      el.type = "button";
-      el.addEventListener("click", onClick);
-    }
-    nav.appendChild(el);
-  };
-  const addSep = () => {
-    const s = document.createElement("span");
-    s.className = "page-crumb-sep";
-    s.textContent = "/";
-    nav.appendChild(s);
-  };
-  if (pageNav.globalPage) {
-    addCrumb("Pages", () => closePageView(), false);
-    addSep();
-    addCrumb(pageNav.globalPage.title || "Untitled", null, true);
-    return;
-  }
-  addCrumb("Projects", () => closePageView(), false);
-  addSep();
-  if (subpage) {
-    addCrumb(project.name || project.id || "Project", () => openProjectPage(project), false);
-    getProjectSubpageAncestors(project, subpage).forEach((ancestor) => {
-      addSep();
-      addCrumb(ancestor.title || "Untitled", () => openProjectPage(project, ancestor), false);
-    });
-    addSep();
-    addCrumb(subpage.title || "Untitled", null, true);
-  } else {
-    addCrumb(project.name || project.id || "Project", null, false);
-    addSep();
-    addCrumb("Overview", null, true);
-  }
-}
-function queuePageMiscSave() {
-  pagePersistence.dirty();
-}
-
-function compareProjectSubpageOrder(a, b) {
-  const orderA = Number.isFinite(Number(a?.order)) ? Number(a.order) : 0;
-  const orderB = Number.isFinite(Number(b?.order)) ? Number(b.order) : 0;
-  if (orderA !== orderB) return orderA - orderB;
-  return String(a?.title || "").localeCompare(String(b?.title || ""));
-}
-
-function getProjectSubpagesByParent(project) {
-  const groups = new Map();
-  getProjectSubpages(project).forEach((subpage) => {
-    const key = subpage.parentId || "";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(subpage);
-  });
-  groups.forEach((items) => items.sort(compareProjectSubpageOrder));
-  return groups;
-}
-
-function renderPageChildLinks(project, activeSubpage = null) {
-  const container = document.getElementById("pageChildLinks");
-  if (!container) return;
-  if (getProjectPagesEditorRoot()?.contains(container)) return;
-  container.innerHTML = "";
-  if (!project) {
-    container.hidden = true;
-    return;
-  }
-  const groups = getProjectSubpagesByParent(project);
-  const parentKey = activeSubpage?.id || "";
-  const children = groups.get(parentKey) || [];
-  container.hidden = false;
-  container.appendChild(el("div", { className: "page-child-links-label", textContent: "Subpages" }));
-  children.forEach((child) => {
-    const childCount = (groups.get(child.id) || []).length;
-    const row = el("button", {
-      className: "page-child-link",
-      type: "button",
-      title: child.title || "Untitled",
-      onclick: () => openProjectPage(project, child),
-    });
-    const del = createTabDeleteIcon("Delete subpage", (e) => {
-      e.stopPropagation();
-      deleteProjectSubpage(project, child);
-    });
-    row.append(
-      el("span", { className: "page-child-link-icon", textContent: "Pg" }),
-      el("span", { className: "page-child-link-title", textContent: child.title || "Untitled" }),
-      el("span", {
-        className: "page-child-link-meta",
-        textContent: childCount ? `${childCount} subpage${childCount === 1 ? "" : "s"}` : "",
-      }),
-      del
-    );
-    container.appendChild(row);
-  });
-  const addBtn = el("button", {
-    className: "page-child-link page-child-link-add",
-    type: "button",
-    textContent: "+ Add subpage",
-    onclick: () => createProjectSubpageFromSlash(),
-  });
-  container.appendChild(addBtn);
-}
-
-function queuePageTitleSave() {
-  const titleEl = document.getElementById("pageTitle");
-  if (!titleEl) return;
-  const value = (titleEl.textContent || "").trim();
-  const { project, subpage, globalPage } = pageNav;
-  if (globalPage) globalPage.title = value;
-  else if (subpage) subpage.title = value || "Untitled";
-  else if (project) project.name = value;
-  queuePageMiscSave();
-}
-
-function ensurePageViewReady() {
-  if (pageViewInitialized) return;
-  const view = document.getElementById("pageView");
-  const editor = getPageEditorEl();
-  const reactPageEditorEnabled = !!getProjectPagesEditorRoot();
-  if (!view || (!editor && !reactPageEditorEnabled)) return;
-  pageViewInitialized = true;
-
-  if (editor) {
-    editor.addEventListener("beforeinput", handlePageSlashBeforeInput);
-    editor.addEventListener("input", () => {
-      normalizePageEditorImages(editor);
-      updatePageSlashMenuFromCaret();
-      updatePageLinkMenuFromCaret();
-      queuePageSave();
-      queuePageFindRefresh();
-    });
-    editor.addEventListener("change", (e) => {
-      const checkbox = e.target?.closest?.("input.page-checklist-checkbox");
-      if (!checkbox || !editor.contains(checkbox)) return;
-      syncPageChecklistItem(checkbox.closest(".page-checklist-item"));
-      queuePageSave();
-    });
-    editor.addEventListener("keydown", (e) => {
-      if (handlePageLinkKeydown(e)) return;
-      if (handlePageSlashKeydown(e)) return;
-      if (handlePageListIndentKeydown(e)) return;
-      if (handlePageChecklistKeydown(e)) return;
-      resetPageBlockAfterHeading(e);
-    });
-    editor.addEventListener("keyup", () => syncPageSelectionState(editor));
-    editor.addEventListener("mouseup", () => syncPageSelectionState(editor));
-    editor.addEventListener("blur", () => savePageSelection(editor));
-    editor.addEventListener("click", (e) => {
-      const wiki = e.target?.closest?.("a.page-wiki-link[data-page-id]");
-      if (wiki) {
-        e.preventDefault();
-        const target = getGlobalPageById(wiki.dataset.pageId);
-        if (target) openGlobalPage(target);
-        return;
-      }
-      const link = e.target?.closest?.("a[href]");
-      if (link && (e.ctrlKey || e.metaKey)) {
-        e.preventDefault();
-        openExternalUrl(link.getAttribute("href"));
-        return;
-      }
-      const img = e.target?.closest?.("img.page-inline-image");
-      if (img) setPageSelectedImage(img);
-      else clearPageSelectedImage();
-    });
-    editor.addEventListener("dblclick", (e) => {
-      const img = e.target?.closest?.("img.page-inline-image");
-      if (img && img.src) {
-        openImagePreviewDialog({
-          dataUrl: img.src,
-          filename: img.alt || "Image",
-          width: img.naturalWidth || 1,
-          height: img.naturalHeight || 1,
-        });
-      }
-    });
-    editor.addEventListener("paste", (e) => {
-      const files = getPageClipboardImageFiles(e.clipboardData);
-      if (files.length) {
-        e.preventDefault();
-        handlePageImageFiles(files);
-      }
-    });
-    editor.addEventListener("dragover", (e) => {
-      if (Array.from(e.dataTransfer?.types || []).includes("Files")) e.preventDefault();
-    });
-    editor.addEventListener("drop", (e) => {
-      const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
-        String(f.type || "").toLowerCase().startsWith("image/")
-      );
-      if (files.length) {
-        e.preventDefault();
-        movePageCaretToPoint(editor, e.clientX, e.clientY);
-        handlePageImageFiles(files);
-      }
-    });
-  }
-
-  const titleEl = document.getElementById("pageTitle");
-  if (titleEl) {
-    titleEl.addEventListener("input", () => {
-      queuePageTitleSave();
-      queuePageFindRefresh();
-    });
-    titleEl.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        editor.focus();
-      }
-    });
-  }
-
-  document.getElementById("pageImageInput")?.addEventListener("change", (e) => {
-    const files = e.target.files;
-    if (files && files.length) handlePageImageFiles(files);
-    e.target.value = "";
-  });
-  document.getElementById("pageImageSmallerBtn")?.addEventListener("click", () => {
-    const img = getActivePageImage(editor);
-    if (img) applyPageImageWidth(img, getPageImageWidthPercent(img, editor) - PAGE_IMAGE_STEP_PERCENT);
-  });
-  document.getElementById("pageImageLargerBtn")?.addEventListener("click", () => {
-    const img = getActivePageImage(editor);
-    if (img) applyPageImageWidth(img, getPageImageWidthPercent(img, editor) + PAGE_IMAGE_STEP_PERCENT);
-  });
-  document.getElementById("pageImageResetBtn")?.addEventListener("click", () => {
-    const img = getActivePageImage(editor);
-    if (img) applyPageImageWidth(img, PAGE_IMAGE_DEFAULT_PERCENT);
-  });
-  document.getElementById("pageImageSizeRange")?.addEventListener("input", (e) => {
-    const img = getActivePageImage(editor);
-    if (img) applyPageImageWidth(img, e.target.value);
-  });
-  document.getElementById("pageRemoveImageBtn")?.addEventListener("click", removePageSelectedImage);
-
-  document.getElementById("pageFindInput")?.addEventListener("input", handlePageFindInput);
-  document.getElementById("pageFindInput")?.addEventListener("keydown", handlePageFindKeydown);
-  document.getElementById("pageFindPrevBtn")?.addEventListener("click", () => stepPageFindMatch(-1));
-  document.getElementById("pageFindNextBtn")?.addEventListener("click", () => stepPageFindMatch(1));
-
-  document.getElementById("pageViewBackBtn")?.addEventListener("click", pageGoBack);
-  document.getElementById("pagePublishPdfBtn")?.addEventListener("click", publishActivePagePdf);
-  document.getElementById("pageViewCloseBtn")?.addEventListener("click", () => closePageView());
-  const actionsMenu = document.getElementById("pageActionsMenu");
-  document.addEventListener("click", (event) => {
-    if (actionsMenu?.open && !actionsMenu.contains(event.target)) actionsMenu.open = false;
-  });
-  actionsMenu?.addEventListener("click", (event) => {
-    if (event.target.closest("button")) actionsMenu.open = false;
-  });
-  const toolbar = view.querySelector(".page-view-topbar");
-  if (toolbar && typeof ResizeObserver !== "undefined") {
-    const header = document.querySelector(".app-header");
-    const observer = new ResizeObserver(() => {
-      view.style.setProperty("--notes-toolbar-height", `${toolbar.offsetHeight}px`);
-      if (header) document.documentElement.style.setProperty("--header-height", `${header.offsetHeight}px`);
-    });
-    observer.observe(toolbar);
-    if (header) observer.observe(header);
-  }
-
-  view.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "f") {
-      e.preventDefault();
-      focusPageFindInput();
-      return;
-    }
-    if (e.key === "Escape") {
-      if (actionsMenu?.open) {
-        actionsMenu.open = false;
-        actionsMenu.querySelector("summary")?.focus();
-        e.preventDefault();
-        return;
-      }
-      e.preventDefault();
-      pageGoBack();
-    }
-  });
-}
-
-// ===================== Canvas pages (mind-map canvas) =====================
-const PAGE_CANVAS_MIN_SCALE = 0.2;
-const PAGE_CANVAS_MAX_SCALE = 2.5;
-const PAGE_CANVAS_DRAG_THRESHOLD_PX = 3;
-let pageCanvasInitialized = false;
-let pageCanvasState = {
-  selection: { nodes: [], edges: [] }, // id arrays, selection order preserved
-  editingNodeId: null,
-  pointer: null, // active gesture: { mode: "pan" | "marquee" | "node" | "resize" | "edge", ... }
-  spaceDown: false,
-};
-let canvasContextMenu = null;
-let canvasContextMenuHandlersReady = false;
-
-function getPageCanvasData() {
-  return isCanvasPage(pageEditorTarget) ? pageEditorTarget.canvas : null;
-}
-function getPageCanvasViewportEl() {
-  return document.getElementById("pageCanvasViewport");
-}
-function getPageCanvasNodesEl() {
-  return document.getElementById("pageCanvasNodes");
-}
-function getPageCanvasNodeEl(nodeId) {
-  return getPageCanvasNodesEl()?.querySelector(
-    `.page-canvas-node[data-node-id="${CSS.escape(String(nodeId))}"]`
-  );
-}
-function getPageCanvasEdgeGroupEl(edgeId) {
-  return document
-    .getElementById("pageCanvasEdgePaths")
-    ?.querySelector(`.page-canvas-edge-group[data-edge-id="${CSS.escape(String(edgeId))}"]`);
-}
-function getPageCanvasMarqueeEl() {
-  return document.getElementById("pageCanvasMarquee");
-}
-
-function resetPageCanvasState() {
-  pageCanvasState = {
-    selection: { nodes: [], edges: [] },
-    editingNodeId: null,
-    pointer: null,
-    spaceDown: false,
-  };
-  const draft = document.getElementById("pageCanvasEdgeDraft");
-  if (draft) draft.hidden = true;
-  const marquee = getPageCanvasMarqueeEl();
-  if (marquee) marquee.hidden = true;
-  hideCanvasContextMenu();
-}
-
-function queuePageCanvasSave() {
-  if (!pageEditorTarget) return;
-  pageEditorTarget.updatedAt = new Date().toISOString();
-  pagePersistence.dirty();
-}
-
-function getCanvasWorldPoint(e) {
-  const viewport = getPageCanvasViewportEl();
-  const canvas = getPageCanvasData();
-  if (!viewport || !canvas) return { x: 0, y: 0 };
-  const rect = viewport.getBoundingClientRect();
-  const view = canvas.view;
-  return {
-    x: (e.clientX - rect.left - view.x) / view.scale,
-    y: (e.clientY - rect.top - view.y) / view.scale,
-  };
-}
-function getCanvasViewportCenterWorldPoint() {
-  const viewport = getPageCanvasViewportEl();
-  const canvas = getPageCanvasData();
-  if (!viewport || !canvas) return { x: 0, y: 0 };
-  const rect = viewport.getBoundingClientRect();
-  const view = canvas.view;
-  return {
-    x: (rect.width / 2 - view.x) / view.scale,
-    y: (rect.height / 2 - view.y) / view.scale,
-  };
-}
-
-function updateCanvasViewTransform() {
-  const canvas = getPageCanvasData();
-  const world = document.getElementById("pageCanvasWorld");
-  if (!canvas || !world) return;
-  const { x, y, scale } = canvas.view;
-  world.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-  const label = document.getElementById("pageCanvasZoomLabel");
-  if (label) label.textContent = `${Math.round(scale * 100)}%`;
-  const recoverBtn = document.getElementById("pageCanvasRecoverBtn");
-  const viewport = getPageCanvasViewportEl();
-  if (recoverBtn && viewport && viewport.clientWidth > 0 && viewport.clientHeight > 0) {
-    if (!canvas.nodes.length) {
-      recoverBtn.hidden = true;
-    } else {
-      const vw = viewport.clientWidth;
-      const vh = viewport.clientHeight;
-      const anyVisible = canvas.nodes.some((node) => {
-        const rect = getCanvasNodeRect(node);
-        const left = rect.x * scale + x;
-        const top = rect.y * scale + y;
-        const right = (rect.x + rect.w) * scale + x;
-        const bottom = (rect.y + rect.h) * scale + y;
-        return right > 0 && bottom > 0 && left < vw && top < vh;
-      });
-      recoverBtn.hidden = anyVisible;
-    }
-  }
-}
-
-function updateCanvasEmptyHint() {
-  const canvas = getPageCanvasData();
-  const hint = document.getElementById("pageCanvasEmptyHint");
-  if (hint) hint.hidden = !canvas || canvas.nodes.length > 0;
-}
-
-function getCanvasNodeById(nodeId) {
-  const canvas = getPageCanvasData();
-  return canvas?.nodes.find((node) => node.id === nodeId) || null;
-}
-
-function getCanvasNodeRect(node) {
-  const el = getPageCanvasNodeEl(node.id);
-  return {
-    x: node.x,
-    y: node.y,
-    w: el?.offsetWidth || node.w || 200,
-    h: el?.offsetHeight || node.h || 60,
-  };
-}
-
-function computeCanvasEdgePathBetween(rectA, rectB) {
-  const ca = { x: rectA.x + rectA.w / 2, y: rectA.y + rectA.h / 2 };
-  const cb = { x: rectB.x + rectB.w / 2, y: rectB.y + rectB.h / 2 };
-  const dx = cb.x - ca.x;
-  const dy = cb.y - ca.y;
-  let p1;
-  let p2;
-  let c1;
-  let c2;
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    const sign = dx >= 0 ? 1 : -1;
-    p1 = { x: sign > 0 ? rectA.x + rectA.w : rectA.x, y: ca.y };
-    p2 = { x: sign > 0 ? rectB.x : rectB.x + rectB.w, y: cb.y };
-    const bend = Math.max(40, Math.abs(p2.x - p1.x) / 2);
-    c1 = { x: p1.x + sign * bend, y: p1.y };
-    c2 = { x: p2.x - sign * bend, y: p2.y };
-  } else {
-    const sign = dy >= 0 ? 1 : -1;
-    p1 = { x: ca.x, y: sign > 0 ? rectA.y + rectA.h : rectA.y };
-    p2 = { x: cb.x, y: sign > 0 ? rectB.y : rectB.y + rectB.h };
-    const bend = Math.max(40, Math.abs(p2.y - p1.y) / 2);
-    c1 = { x: p1.x, y: p1.y + sign * bend };
-    c2 = { x: p2.x, y: p2.y - sign * bend };
-  }
-  return `M ${p1.x} ${p1.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${p2.x} ${p2.y}`;
-}
-
-function updateCanvasEdgePath(edge) {
-  const from = getCanvasNodeById(edge.from);
-  const to = getCanvasNodeById(edge.to);
-  const group = getPageCanvasEdgeGroupEl(edge.id);
-  if (!from || !to || !group) return;
-  const d = computeCanvasEdgePathBetween(getCanvasNodeRect(from), getCanvasNodeRect(to));
-  group.querySelectorAll("path").forEach((path) => path.setAttribute("d", d));
-}
-
-function updateCanvasEdgesForNode(nodeId) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  canvas.edges.forEach((edge) => {
-    if (edge.from === nodeId || edge.to === nodeId) updateCanvasEdgePath(edge);
-  });
-}
-
-function renderCanvasEdges() {
-  const canvas = getPageCanvasData();
-  const container = document.getElementById("pageCanvasEdgePaths");
-  if (!canvas || !container) return;
-  container.innerHTML = "";
-  canvas.edges.forEach((edge) => {
-    const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
-    group.classList.add("page-canvas-edge-group");
-    group.dataset.edgeId = edge.id;
-    if (isCanvasEdgeSelected(edge.id)) {
-      group.classList.add("is-selected");
-    }
-    const hit = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    hit.classList.add("page-canvas-edge-hit");
-    const visible = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    visible.classList.add("page-canvas-edge");
-    visible.setAttribute("marker-end", "url(#pageCanvasArrowHead)");
-    group.appendChild(hit);
-    group.appendChild(visible);
-    container.appendChild(group);
-    updateCanvasEdgePath(edge);
-  });
-}
-
-function hydrateCanvasImageNode(node, imgEl) {
-  if (!node.assetPath || !window.pywebview?.api?.get_page_asset) return;
-  window.pywebview.api
-    .get_page_asset(node.assetPath)
-    .then((res) => {
-      if (res?.dataUrl) imgEl.src = res.dataUrl;
-    })
-    .catch(() => {});
-}
-
-function isCanvasNodeAutoWidth(node) {
-  return node.type === "text" && node.autoW !== false;
-}
-
-function applyCanvasNodeWidth(node, el) {
-  if (!el) return;
-  if (isCanvasNodeAutoWidth(node)) {
-    el.classList.add("is-auto-width");
-    el.style.width = "";
-  } else {
-    el.classList.remove("is-auto-width");
-    el.style.width = `${node.w}px`;
-  }
-}
-
-function renderCanvasNode(node) {
-  const el = document.createElement("div");
-  el.className = "page-canvas-node";
-  el.dataset.nodeId = node.id;
-  el.style.left = `${node.x}px`;
-  el.style.top = `${node.y}px`;
-  applyCanvasNodeWidth(node, el);
-  if (node.type === "image") {
-    el.style.height = `${node.h}px`;
-    const img = document.createElement("img");
-    img.className = "page-canvas-node-img";
-    img.alt = "";
-    img.draggable = false;
-    hydrateCanvasImageNode(node, img);
-    el.appendChild(img);
-  } else {
-    const text = document.createElement("div");
-    text.className = "page-canvas-node-text";
-    text.spellcheck = true;
-    text.textContent = node.text || "";
-    el.appendChild(text);
-  }
-  const connector = document.createElement("div");
-  connector.className = "page-canvas-node-connector";
-  connector.title = "Drag to another item to connect";
-  el.appendChild(connector);
-  const handle = document.createElement("div");
-  handle.className = "page-canvas-node-handle";
-  handle.title = "Drag to resize";
-  el.appendChild(handle);
-  if (isCanvasNodeSelected(node.id)) {
-    el.classList.add("is-selected");
-  }
-  return el;
-}
-
-function renderCanvasNodes() {
-  const canvas = getPageCanvasData();
-  const container = getPageCanvasNodesEl();
-  if (!canvas || !container) return;
-  container.innerHTML = "";
-  canvas.nodes.forEach((node) => container.appendChild(renderCanvasNode(node)));
-  updateCanvasEmptyHint();
-}
-
-function getCanvasSelection() {
-  const selection = pageCanvasState.selection;
-  if (!selection || !Array.isArray(selection.nodes) || !Array.isArray(selection.edges)) {
-    pageCanvasState.selection = { nodes: [], edges: [] };
-  }
-  return pageCanvasState.selection;
-}
-function getSelectedCanvasNodeIds() {
-  return getCanvasSelection().nodes;
-}
-function getSelectedCanvasNodes() {
-  return getSelectedCanvasNodeIds()
-    .map((id) => getCanvasNodeById(id))
-    .filter(Boolean);
-}
-function getSelectedCanvasImageNodes() {
-  return getSelectedCanvasNodes().filter((node) => node.type === "image" && node.assetPath);
-}
-function getSelectedCanvasTextNodes() {
-  return getSelectedCanvasNodes().filter((node) => node.type === "text");
-}
-function isCanvasNodeSelected(nodeId) {
-  return getCanvasSelection().nodes.includes(nodeId);
-}
-function isCanvasEdgeSelected(edgeId) {
-  return getCanvasSelection().edges.includes(edgeId);
-}
-function hasCanvasSelection() {
-  const selection = getCanvasSelection();
-  return selection.nodes.length > 0 || selection.edges.length > 0;
-}
-
-function refreshCanvasSelectionClasses() {
-  const selection = getCanvasSelection();
-  getPageCanvasNodesEl()
-    ?.querySelectorAll(".page-canvas-node")
-    .forEach((el) => {
-      el.classList.toggle("is-selected", selection.nodes.includes(el.dataset.nodeId));
-    });
-  document
-    .getElementById("pageCanvasEdgePaths")
-    ?.querySelectorAll(".page-canvas-edge-group")
-    .forEach((el) => {
-      el.classList.toggle("is-selected", selection.edges.includes(el.dataset.edgeId));
-    });
-}
-
-function setCanvasSelection({ nodes = [], edges = [] } = {}) {
-  pageCanvasState.selection = {
-    nodes: Array.from(new Set(nodes.filter(Boolean))),
-    edges: Array.from(new Set(edges.filter(Boolean))),
-  };
-  refreshCanvasSelectionClasses();
-}
-function setCanvasNodeSelection(nodeIds) {
-  setCanvasSelection({ nodes: Array.isArray(nodeIds) ? nodeIds : [nodeIds] });
-}
-function clearCanvasSelection() {
-  setCanvasSelection({});
-}
-function toggleCanvasNodeSelection(nodeId) {
-  const selection = getCanvasSelection();
-  const nodes = selection.nodes.includes(nodeId)
-    ? selection.nodes.filter((id) => id !== nodeId)
-    : [...selection.nodes, nodeId];
-  setCanvasSelection({ nodes, edges: selection.edges });
-}
-function toggleCanvasEdgeSelection(edgeId) {
-  const selection = getCanvasSelection();
-  const edges = selection.edges.includes(edgeId)
-    ? selection.edges.filter((id) => id !== edgeId)
-    : [...selection.edges, edgeId];
-  setCanvasSelection({ nodes: selection.nodes, edges });
-}
-
-function commitCanvasNodeEdit() {
-  const nodeId = pageCanvasState.editingNodeId;
-  if (!nodeId) return;
-  pageCanvasState.editingNodeId = null;
-  const node = getCanvasNodeById(nodeId);
-  const el = getPageCanvasNodeEl(nodeId);
-  const textEl = el?.querySelector(".page-canvas-node-text");
-  if (el) el.classList.remove("is-editing");
-  if (textEl) {
-    textEl.contentEditable = "false";
-    if (node) {
-      const text = textEl.innerText.replace(/ /g, " ").replace(/\n+$/, "");
-      if (text !== node.text) {
-        node.text = text;
-        queuePageCanvasSave();
-      }
-      textEl.textContent = node.text;
-    }
-  }
-  // Keep node.w in sync with the auto-sized box so edge routing and Fit stay correct.
-  if (node && el && isCanvasNodeAutoWidth(node)) {
-    const measured = Math.round(el.offsetWidth);
-    if (measured > 0) node.w = measured;
-  }
-  if (node) updateCanvasEdgesForNode(node.id);
-}
-
-function setCanvasTextEditable(textEl, editable) {
-  if (!editable) {
-    textEl.contentEditable = "false";
-    return;
-  }
-  // plaintext-only makes Enter insert a real newline and keeps pasted text unformatted.
-  try {
-    textEl.contentEditable = "plaintext-only";
-  } catch (_) {}
-  if (textEl.contentEditable !== "plaintext-only") textEl.contentEditable = "true";
-}
-
-function enterCanvasNodeEdit(nodeId) {
-  const node = getCanvasNodeById(nodeId);
-  const el = getPageCanvasNodeEl(nodeId);
-  const textEl = el?.querySelector(".page-canvas-node-text");
-  if (!node || node.type !== "text" || !el || !textEl) return;
-  if (pageCanvasState.editingNodeId === nodeId) return; // already editing: leave the caret alone
-  if (pageCanvasState.editingNodeId) {
-    commitCanvasNodeEdit();
-  }
-  pageCanvasState.editingNodeId = nodeId;
-  setCanvasNodeSelection([nodeId]);
-  el.classList.add("is-editing");
-  setCanvasTextEditable(textEl, true);
-  textEl.focus();
-  const range = document.createRange();
-  range.selectNodeContents(textEl);
-  range.collapse(false);
-  const sel = window.getSelection();
-  sel?.removeAllRanges();
-  sel?.addRange(range);
-}
-
-function createCanvasTextNode(worldPt, { edit = true } = {}) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return null;
-  const node = {
-    id: createId("cnode"),
-    type: "text",
-    x: Math.round(worldPt.x),
-    y: Math.round(worldPt.y),
-    w: 200,
-    h: 0,
-    text: "",
-    autoW: true,
-  };
-  canvas.nodes.push(node);
-  getPageCanvasNodesEl()?.appendChild(renderCanvasNode(node));
-  updateCanvasEmptyHint();
-  setCanvasNodeSelection([node.id]);
-  queuePageCanvasSave();
-  if (edit) enterCanvasNodeEdit(node.id);
-  return node;
-}
-
-function deleteCanvasNode(nodeId) {
-  deleteCanvasItems([nodeId], []);
-}
-
-function deleteCanvasEdge(edgeId) {
-  deleteCanvasItems([], [edgeId]);
-}
-
-function deleteCanvasItems(nodeIds, edgeIds) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  const doomedNodes = new Set(nodeIds);
-  const doomedEdges = new Set(edgeIds);
-  if (!doomedNodes.size && !doomedEdges.size) return;
-  if (pageCanvasState.editingNodeId && doomedNodes.has(pageCanvasState.editingNodeId)) {
-    // Drop the pending edit rather than committing text onto a node we're deleting.
-    const editingEl = getPageCanvasNodeEl(pageCanvasState.editingNodeId);
-    editingEl?.classList.remove("is-editing");
-    pageCanvasState.editingNodeId = null;
-  } else {
-    commitCanvasNodeEdit();
-  }
-  canvas.nodes = canvas.nodes.filter((node) => !doomedNodes.has(node.id));
-  canvas.edges = canvas.edges.filter(
-    (edge) => !doomedEdges.has(edge.id) && !doomedNodes.has(edge.from) && !doomedNodes.has(edge.to)
-  );
-  const selection = getCanvasSelection();
-  pageCanvasState.selection = {
-    nodes: selection.nodes.filter((id) => !doomedNodes.has(id)),
-    edges: selection.edges.filter(
-      (id) => !doomedEdges.has(id) && canvas.edges.some((edge) => edge.id === id)
-    ),
-  };
-  renderCanvasNodes();
-  renderCanvasEdges();
-  queuePageCanvasSave();
-}
-
-function deleteCanvasSelection() {
-  const selection = getCanvasSelection();
-  deleteCanvasItems([...selection.nodes], [...selection.edges]);
-}
-
-function createCanvasEdge(fromId, toId) {
-  const canvas = getPageCanvasData();
-  if (!canvas || !fromId || !toId || fromId === toId) return;
-  const exists = canvas.edges.some(
-    (edge) =>
-      (edge.from === fromId && edge.to === toId) ||
-      (edge.from === toId && edge.to === fromId)
-  );
-  if (exists) return;
-  canvas.edges.push({ id: createId("cedge"), from: fromId, to: toId });
-  renderCanvasEdges();
-  queuePageCanvasSave();
-}
-
-function applyCanvasZoom(nextScaleRaw, focusClientX, focusClientY) {
-  const canvas = getPageCanvasData();
-  const viewport = getPageCanvasViewportEl();
-  if (!canvas || !viewport) return;
-  const view = canvas.view;
-  const nextScale = Math.min(
-    PAGE_CANVAS_MAX_SCALE,
-    Math.max(PAGE_CANVAS_MIN_SCALE, nextScaleRaw)
-  );
-  if (nextScale === view.scale) return;
-  const rect = viewport.getBoundingClientRect();
-  const fx = focusClientX - rect.left;
-  const fy = focusClientY - rect.top;
-  const worldX = (fx - view.x) / view.scale;
-  const worldY = (fy - view.y) / view.scale;
-  view.scale = nextScale;
-  view.x = fx - worldX * nextScale;
-  view.y = fy - worldY * nextScale;
-  updateCanvasViewTransform();
-  queuePageCanvasSave();
-}
-
-function fitCanvasView() {
-  const canvas = getPageCanvasData();
-  const viewport = getPageCanvasViewportEl();
-  if (!canvas || !viewport) return;
-  const view = canvas.view;
-  if (!canvas.nodes.length) {
-    view.x = 0;
-    view.y = 0;
-    view.scale = 1;
-    updateCanvasViewTransform();
-    queuePageCanvasSave();
-    return;
-  }
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  canvas.nodes.forEach((node) => {
-    const rect = getCanvasNodeRect(node);
-    minX = Math.min(minX, rect.x);
-    minY = Math.min(minY, rect.y);
-    maxX = Math.max(maxX, rect.x + rect.w);
-    maxY = Math.max(maxY, rect.y + rect.h);
-  });
-  const pad = 60;
-  const vw = viewport.clientWidth;
-  const vh = viewport.clientHeight;
-  const bw = Math.max(1, maxX - minX);
-  const bh = Math.max(1, maxY - minY);
-  const scale = Math.min(
-    PAGE_CANVAS_MAX_SCALE,
-    Math.max(PAGE_CANVAS_MIN_SCALE, Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh, 1.5))
-  );
-  view.scale = scale;
-  view.x = (vw - bw * scale) / 2 - minX * scale;
-  view.y = (vh - bh * scale) / 2 - minY * scale;
-  updateCanvasViewTransform();
-  queuePageCanvasSave();
-}
-
-async function insertCanvasImageFiles(files, worldPt) {
-  const canvas = getPageCanvasData();
-  if (!canvas || !window.pywebview?.api?.save_page_asset) return;
-  const imageFiles = Array.from(files || []).filter((file) =>
-    String(file.type || "").toLowerCase().startsWith("image/")
-  );
-  let offset = 0;
-  const insertedIds = [];
-  for (const file of imageFiles) {
-    try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
-      if (!dataUrl.startsWith("data:image/")) continue;
-      const dims = await new Promise((resolve) => {
-        const probe = new Image();
-        probe.onload = () =>
-          resolve({ w: probe.naturalWidth || 300, h: probe.naturalHeight || 200 });
-        probe.onerror = () => resolve({ w: 300, h: 200 });
-        probe.src = dataUrl;
-      });
-      const res = await window.pywebview.api.save_page_asset(
-        pageEditorOwnerKey || "page",
-        dataUrl,
-        file.name || "image.png"
-      );
-      if (res?.status !== "success" || !res.assetPath) {
-        toast(res?.message || "Could not save image");
-        continue;
-      }
-      const scale = Math.min(1, 400 / dims.w);
-      const node = {
-        id: createId("cnode"),
-        type: "image",
-        x: Math.round(worldPt.x + offset),
-        y: Math.round(worldPt.y + offset),
-        w: Math.round(dims.w * scale),
-        h: Math.round(dims.h * scale),
-        assetPath: res.assetPath,
-      };
-      canvas.nodes.push(node);
-      getPageCanvasNodesEl()?.appendChild(renderCanvasNode(node));
-      insertedIds.push(node.id);
-      offset += 24;
-    } catch (e) {
-      console.warn("Canvas image insert failed:", e);
-    }
-  }
-  if (insertedIds.length) setCanvasNodeSelection(insertedIds);
-  updateCanvasEmptyHint();
-  queuePageCanvasSave();
-}
-
-function updateCanvasEdgeDraftPath(fromNode, worldPt) {
-  const draft = document.getElementById("pageCanvasEdgeDraft");
-  if (!draft) return;
-  const rect = getCanvasNodeRect(fromNode);
-  const target = { x: worldPt.x, y: worldPt.y, w: 0, h: 0 };
-  draft.setAttribute("d", computeCanvasEdgePathBetween(rect, target));
-  draft.hidden = false;
-}
-
-function findCanvasNodeElAtPoint(clientX, clientY) {
-  const el = document.elementFromPoint(clientX, clientY);
-  return el?.closest?.(".page-canvas-node") || null;
-}
-
-function isCanvasAdditiveEvent(e) {
-  return !!(e.ctrlKey || e.metaKey || e.shiftKey);
-}
-
-function updateCanvasMarqueeOverlay(gesture, e) {
-  const viewport = getPageCanvasViewportEl();
-  const marquee = getPageCanvasMarqueeEl();
-  if (!viewport || !marquee) return;
-  const rect = viewport.getBoundingClientRect();
-  const x1 = gesture.startX - rect.left;
-  const y1 = gesture.startY - rect.top;
-  const x2 = e.clientX - rect.left;
-  const y2 = e.clientY - rect.top;
-  marquee.style.left = `${Math.min(x1, x2)}px`;
-  marquee.style.top = `${Math.min(y1, y2)}px`;
-  marquee.style.width = `${Math.abs(x2 - x1)}px`;
-  marquee.style.height = `${Math.abs(y2 - y1)}px`;
-  marquee.hidden = false;
-}
-
-function applyCanvasMarqueeSelection(gesture, e) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  const current = getCanvasWorldPoint(e);
-  const minX = Math.min(gesture.startWorld.x, current.x);
-  const maxX = Math.max(gesture.startWorld.x, current.x);
-  const minY = Math.min(gesture.startWorld.y, current.y);
-  const maxY = Math.max(gesture.startWorld.y, current.y);
-  const hits = canvas.nodes
-    .filter((node) => {
-      const rect = getCanvasNodeRect(node);
-      // Intersection, not containment: brushing an item is enough to grab it.
-      return (
-        rect.x < maxX && rect.x + rect.w > minX && rect.y < maxY && rect.y + rect.h > minY
-      );
-    })
-    .map((node) => node.id);
-  setCanvasSelection({
-    nodes: gesture.additive ? [...gesture.baseNodes, ...hits] : hits,
-    edges: gesture.additive ? gesture.baseEdges : [],
-  });
-}
-
-function endCanvasMarquee() {
-  const marquee = getPageCanvasMarqueeEl();
-  if (marquee) marquee.hidden = true;
-}
-
-function hideCanvasContextMenu() {
-  if (!canvasContextMenu) return;
-  canvasContextMenu.hidden = true;
-}
-
-function ensureCanvasContextMenu() {
-  if (canvasContextMenu) return canvasContextMenu;
-
-  const menu = el("div", {
-    className: "canvas-context-menu",
-    role: "menu",
-  });
-  menu.hidden = true;
-
-  const panelScheduleItem = el("button", {
-    className: "canvas-context-menu__item",
-    type: "button",
-    role: "menuitem",
-    textContent: "Convert to Panel Schedule with AI",
-    "data-canvas-menu-action": "panelSchedule",
-  });
-  menu.append(panelScheduleItem);
-
-  menu.addEventListener("click", (event) => {
-    const item = event.target.closest("button[data-canvas-menu-action]");
-    if (!item || item.disabled) return;
-    event.preventDefault();
-    event.stopPropagation();
-    hideCanvasContextMenu();
-    void openCanvasPanelScheduleDialog();
-  });
-
-  document.body.appendChild(menu);
-  canvasContextMenu = menu;
-
-  if (!canvasContextMenuHandlersReady) {
-    // pointerdown, not click: a right-click elsewhere never fires click, so a click
-    // listener would leave the menu stranded on screen.
-    document.addEventListener(
-      "pointerdown",
-      (event) => {
-        if (
-          canvasContextMenu &&
-          !canvasContextMenu.hidden &&
-          !canvasContextMenu.contains(event.target)
-        ) {
-          hideCanvasContextMenu();
-        }
-      },
-      true
-    );
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") hideCanvasContextMenu();
-    });
-    window.addEventListener("resize", hideCanvasContextMenu);
-    document.addEventListener("scroll", hideCanvasContextMenu, true);
-    canvasContextMenuHandlersReady = true;
-  }
-
-  return menu;
-}
-
-function showCanvasContextMenu(event) {
-  event.preventDefault();
-  event.stopPropagation();
-
-  const menu = ensureCanvasContextMenu();
-  const imageCount = getSelectedCanvasImageNodes().length;
-  // Stays reachable with nothing selected while an analysis is running or its
-  // findings are still waiting to be reviewed.
-  const hasPendingWork =
-    !!canvasPanelScheduleState.job || !!canvasPanelScheduleState.pendingResult;
-  const item = menu.querySelector('button[data-canvas-menu-action="panelSchedule"]');
-  if (item) {
-    item.disabled = imageCount === 0 && !hasPendingWork;
-    item.textContent = canvasPanelScheduleState.pendingResult
-      ? "Review panel schedule findings"
-      : canvasPanelScheduleState.job
-        ? "Panel schedule analysis running..."
-        : "Convert to Panel Schedule with AI";
-    item.title = item.disabled ? "Select at least one image on the canvas." : "";
-  }
-
-  menu.hidden = false;
-  menu.style.visibility = "hidden";
-  menu.style.left = "0px";
-  menu.style.top = "0px";
-
-  const viewportPadding = 8;
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(
-    Math.max(viewportPadding, event.clientX),
-    Math.max(viewportPadding, window.innerWidth - rect.width - viewportPadding)
-  );
-  const top = Math.min(
-    Math.max(viewportPadding, event.clientY),
-    Math.max(viewportPadding, window.innerHeight - rect.height - viewportPadding)
-  );
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
-  menu.style.visibility = "";
-  menu.querySelector("button[data-canvas-menu-action]:not([disabled])")?.focus();
-}
-
-function handleCanvasContextMenu(e) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-
-  const nodeEl = e.target?.closest?.(".page-canvas-node");
-  const nodeId = nodeEl?.dataset.nodeId || "";
-
-  // Leave the native menu (spell-check, paste) alone inside the box being edited.
-  if (
-    nodeId &&
-    pageCanvasState.editingNodeId === nodeId &&
-    e.target?.closest?.(".page-canvas-node-text")
-  ) {
-    return;
-  }
-  if (pageCanvasState.editingNodeId && pageCanvasState.editingNodeId !== nodeId) {
-    commitCanvasNodeEdit();
-  }
-
-  // Right-click selects the item under the cursor unless it is already selected.
-  if (nodeId && !isCanvasNodeSelected(nodeId)) setCanvasNodeSelection([nodeId]);
-  showCanvasContextMenu(e);
-}
-
-function handleCanvasPointerDown(e) {
-  const viewport = getPageCanvasViewportEl();
-  const canvas = getPageCanvasData();
-  if (!viewport || !canvas || pageCanvasState.pointer) return;
-  if (e.button !== 0 && e.button !== 1) return;
-
-  const nodeEl = e.target?.closest?.(".page-canvas-node");
-  const nodeId = nodeEl?.dataset.nodeId || null;
-  const node = nodeId ? getCanvasNodeById(nodeId) : null;
-  const panRequested = e.button === 1 || pageCanvasState.spaceDown;
-
-  // Keep default behavior (caret/selection) while typing inside a text node.
-  if (
-    !panRequested &&
-    node &&
-    pageCanvasState.editingNodeId === node.id &&
-    e.target.closest(".page-canvas-node-text")
-  ) {
-    return;
-  }
-  if (pageCanvasState.editingNodeId && pageCanvasState.editingNodeId !== nodeId) {
-    commitCanvasNodeEdit();
-  }
-
-  const additive = isCanvasAdditiveEvent(e);
-  const edgeGroup = e.target?.closest?.(".page-canvas-edge-group");
-  if (!panRequested && edgeGroup) {
-    const edgeId = edgeGroup.dataset.edgeId;
-    if (additive) toggleCanvasEdgeSelection(edgeId);
-    else setCanvasSelection({ edges: [edgeId] });
-    viewport.focus();
-    e.preventDefault();
-    return;
-  }
-
-  e.preventDefault();
-  viewport.focus();
-
-  // Ctrl/Cmd/Shift+click on an item toggles it in the selection without starting a drag.
-  if (!panRequested && node && additive) {
-    toggleCanvasNodeSelection(node.id);
-    return;
-  }
-
-  try {
-    viewport.setPointerCapture(e.pointerId);
-  } catch (_) {}
-
-  if (!panRequested && node && e.target.closest(".page-canvas-node-connector")) {
-    pageCanvasState.pointer = {
-      mode: "edge",
-      pointerId: e.pointerId,
-      fromId: node.id,
-      targetEl: null,
-    };
-    setCanvasNodeSelection([node.id]);
-    updateCanvasEdgeDraftPath(node, getCanvasWorldPoint(e));
-    return;
-  }
-
-  if (!panRequested && node && e.target.closest(".page-canvas-node-handle")) {
-    pageCanvasState.pointer = {
-      mode: "resize",
-      pointerId: e.pointerId,
-      nodeId: node.id,
-      startX: e.clientX,
-      startY: e.clientY,
-      startW: getCanvasNodeRect(node).w,
-      startH: node.h || getCanvasNodeRect(node).h,
-      aspect: node.type === "image" && node.h > 0 ? node.w / node.h : 0,
-      moved: false,
-    };
-    setCanvasNodeSelection([node.id]);
-    return;
-  }
-
-  if (!panRequested && node) {
-    // Dragging any selected item moves the whole selection; dragging an unselected
-    // item selects just it first.
-    const wasSelected = isCanvasNodeSelected(node.id);
-    const wasSoleSelection = wasSelected && getSelectedCanvasNodeIds().length === 1;
-    if (!wasSelected) setCanvasNodeSelection([node.id]);
-    const dragging = getSelectedCanvasNodes();
-    pageCanvasState.pointer = {
-      mode: "node",
-      pointerId: e.pointerId,
-      clickedId: node.id,
-      wasSoleSelection,
-      nodes: dragging.map((item) => ({ id: item.id, origX: item.x, origY: item.y })),
-      startX: e.clientX,
-      startY: e.clientY,
-      moved: false,
-    };
-    dragging.forEach((item) => getPageCanvasNodeEl(item.id)?.classList.add("is-dragging"));
-    return;
-  }
-
-  if (panRequested) {
-    pageCanvasState.pointer = {
-      mode: "pan",
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: canvas.view.x,
-      origY: canvas.view.y,
-      moved: false,
-    };
-    viewport.classList.add("is-panning");
-    return;
-  }
-
-  // Empty space: rubber-band select. (Panning lives on space-drag / middle-drag.)
-  const selection = getCanvasSelection();
-  pageCanvasState.pointer = {
-    mode: "marquee",
-    pointerId: e.pointerId,
-    startX: e.clientX,
-    startY: e.clientY,
-    startWorld: getCanvasWorldPoint(e),
-    additive,
-    baseNodes: [...selection.nodes],
-    baseEdges: [...selection.edges],
-    moved: false,
-  };
-  if (!additive) clearCanvasSelection();
-}
-
-function handleCanvasPointerMove(e) {
-  const gesture = pageCanvasState.pointer;
-  const canvas = getPageCanvasData();
-  if (!gesture || !canvas || e.pointerId !== gesture.pointerId) return;
-
-  if (gesture.mode === "pan") {
-    canvas.view.x = gesture.origX + (e.clientX - gesture.startX);
-    canvas.view.y = gesture.origY + (e.clientY - gesture.startY);
-    gesture.moved = true;
-    updateCanvasViewTransform();
-    return;
-  }
-  if (gesture.mode === "marquee") {
-    if (
-      !gesture.moved &&
-      Math.abs(e.clientX - gesture.startX) < PAGE_CANVAS_DRAG_THRESHOLD_PX &&
-      Math.abs(e.clientY - gesture.startY) < PAGE_CANVAS_DRAG_THRESHOLD_PX
-    ) {
-      return;
-    }
-    gesture.moved = true;
-    updateCanvasMarqueeOverlay(gesture, e);
-    applyCanvasMarqueeSelection(gesture, e);
-    return;
-  }
-  if (gesture.mode === "node") {
-    // Ignore jitter so a click that happens to wobble still counts as a click.
-    const screenDx = e.clientX - gesture.startX;
-    const screenDy = e.clientY - gesture.startY;
-    if (!gesture.moved && Math.abs(screenDx) < PAGE_CANVAS_DRAG_THRESHOLD_PX &&
-        Math.abs(screenDy) < PAGE_CANVAS_DRAG_THRESHOLD_PX) {
-      return;
-    }
-    // Round the delta once so items in the group keep their exact relative spacing.
-    const dx = Math.round(screenDx / canvas.view.scale);
-    const dy = Math.round(screenDy / canvas.view.scale);
-    gesture.moved = true;
-    gesture.nodes.forEach((entry) => {
-      const node = getCanvasNodeById(entry.id);
-      const el = getPageCanvasNodeEl(entry.id);
-      if (!node || !el) return;
-      node.x = entry.origX + dx;
-      node.y = entry.origY + dy;
-      el.style.left = `${node.x}px`;
-      el.style.top = `${node.y}px`;
-      updateCanvasEdgesForNode(node.id);
-    });
-    return;
-  }
-  if (gesture.mode === "resize") {
-    const node = getCanvasNodeById(gesture.nodeId);
-    const el = getPageCanvasNodeEl(gesture.nodeId);
-    if (!node || !el) return;
-    const dw = (e.clientX - gesture.startX) / canvas.view.scale;
-    node.w = Math.round(Math.max(60, gesture.startW + dw));
-    if (node.type === "text") {
-      // Dragging the handle pins an explicit width.
-      node.autoW = false;
-      el.classList.remove("is-auto-width");
-    }
-    el.style.width = `${node.w}px`;
-    if (gesture.aspect > 0) {
-      node.h = Math.round(node.w / gesture.aspect);
-      el.style.height = `${node.h}px`;
-    } else if (node.type === "image") {
-      const dh = (e.clientY - gesture.startY) / canvas.view.scale;
-      node.h = Math.round(Math.max(40, gesture.startH + dh));
-      el.style.height = `${node.h}px`;
-    }
-    gesture.moved = true;
-    updateCanvasEdgesForNode(node.id);
-    return;
-  }
-  if (gesture.mode === "edge") {
-    const fromNode = getCanvasNodeById(gesture.fromId);
-    if (!fromNode) return;
-    updateCanvasEdgeDraftPath(fromNode, getCanvasWorldPoint(e));
-    const targetEl = findCanvasNodeElAtPoint(e.clientX, e.clientY);
-    if (gesture.targetEl && gesture.targetEl !== targetEl) {
-      gesture.targetEl.classList.remove("is-edge-target");
-    }
-    if (targetEl && targetEl.dataset.nodeId !== gesture.fromId) {
-      targetEl.classList.add("is-edge-target");
-      gesture.targetEl = targetEl;
-    } else {
-      gesture.targetEl = null;
-    }
-  }
-}
-
-function handleCanvasPointerUp(e) {
-  const gesture = pageCanvasState.pointer;
-  const viewport = getPageCanvasViewportEl();
-  if (!gesture || e.pointerId !== gesture.pointerId) return;
-  pageCanvasState.pointer = null;
-  viewport?.classList.remove("is-panning");
-  try {
-    viewport?.releasePointerCapture(e.pointerId);
-  } catch (_) {}
-
-  if (gesture.mode === "pan") {
-    if (gesture.moved) queuePageCanvasSave();
-    return;
-  }
-  if (gesture.mode === "marquee") {
-    endCanvasMarquee();
-    return;
-  }
-  if (gesture.mode === "node") {
-    gesture.nodes.forEach((entry) =>
-      getPageCanvasNodeEl(entry.id)?.classList.remove("is-dragging")
-    );
-    if (gesture.moved) {
-      queuePageCanvasSave();
-      return;
-    }
-    // A click that didn't move: collapse a group to the clicked item, or — if that
-    // item was already the only thing selected — start editing it.
-    const clicked = getCanvasNodeById(gesture.clickedId);
-    if (gesture.nodes.length > 1) {
-      setCanvasNodeSelection([gesture.clickedId]);
-    } else if (gesture.wasSoleSelection && clicked?.type === "text") {
-      enterCanvasNodeEdit(gesture.clickedId);
-    }
-    return;
-  }
-  if (gesture.mode === "resize") {
-    if (gesture.moved) queuePageCanvasSave();
-    return;
-  }
-  if (gesture.mode === "edge") {
-    const draft = document.getElementById("pageCanvasEdgeDraft");
-    if (draft) draft.hidden = true;
-    gesture.targetEl?.classList.remove("is-edge-target");
-    const targetEl = findCanvasNodeElAtPoint(e.clientX, e.clientY);
-    const targetId = targetEl?.dataset.nodeId;
-    if (targetId && targetId !== gesture.fromId) {
-      createCanvasEdge(gesture.fromId, targetId);
-      setCanvasNodeSelection([targetId]);
-    }
-  }
-}
-
-function cancelCanvasGesture() {
-  const gesture = pageCanvasState.pointer;
-  const viewport = getPageCanvasViewportEl();
-  if (!gesture) return false;
-  pageCanvasState.pointer = null;
-  viewport?.classList.remove("is-panning");
-  if (gesture.mode === "edge") {
-    const draft = document.getElementById("pageCanvasEdgeDraft");
-    if (draft) draft.hidden = true;
-    gesture.targetEl?.classList.remove("is-edge-target");
-  }
-  if (gesture.mode === "marquee") {
-    endCanvasMarquee();
-    setCanvasSelection({ nodes: gesture.baseNodes, edges: gesture.baseEdges });
-  }
-  if (gesture.mode === "node") {
-    gesture.nodes.forEach((entry) =>
-      getPageCanvasNodeEl(entry.id)?.classList.remove("is-dragging")
-    );
-  }
-  return true;
-}
-
-function handleCanvasKeyDown(e) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  const editing = !!pageCanvasState.editingNodeId;
-
-  if (e.key === " " && !editing) {
-    pageCanvasState.spaceDown = true;
-  }
-  if (e.key === "Escape") {
-    if (cancelCanvasGesture()) {
-      e.preventDefault();
-      e.stopPropagation();
-      return;
-    }
-    if (editing) {
-      e.preventDefault();
-      e.stopPropagation();
-      commitCanvasNodeEdit();
-      getPageCanvasViewportEl()?.focus();
-      return;
-    }
-    if (hasCanvasSelection()) {
-      e.preventDefault();
-      e.stopPropagation();
-      clearCanvasSelection();
-      return;
-    }
-    return; // bubble up: page view handles Escape as "go back"
-  }
-  if (editing) {
-    // Enter inserts a newline in the box; never let it reach the page-level handlers.
-    if (e.key === "Enter") e.stopPropagation();
-    return;
-  }
-  if ((e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A")) {
-    e.preventDefault();
-    e.stopPropagation();
-    setCanvasNodeSelection(canvas.nodes.map((node) => node.id));
-    return;
-  }
-  if (e.key === "Delete" || e.key === "Backspace") {
-    if (!hasCanvasSelection()) return;
-    e.preventDefault();
-    e.stopPropagation();
-    deleteCanvasSelection();
-    return;
-  }
-  if (e.key === "Enter") {
-    const selected = getSelectedCanvasNodes();
-    if (selected.length === 1 && selected[0].type === "text") {
-      e.preventDefault();
-      enterCanvasNodeEdit(selected[0].id);
-    }
-  }
-}
-
-function handleCanvasDblClick(e) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  const nodeEl = e.target?.closest?.(".page-canvas-node");
-  if (nodeEl) {
-    const node = getCanvasNodeById(nodeEl.dataset.nodeId);
-    if (!node) return;
-    // Double-clicking the resize handle of a pinned text box returns it to auto-size.
-    if (e.target.closest(".page-canvas-node-handle")) {
-      if (node.type === "text" && node.autoW === false) {
-        node.autoW = true;
-        applyCanvasNodeWidth(node, nodeEl);
-        const measured = Math.round(nodeEl.offsetWidth);
-        if (measured > 0) node.w = measured;
-        updateCanvasEdgesForNode(node.id);
-        queuePageCanvasSave();
-      }
-      return;
-    }
-    if (node.type === "text") {
-      enterCanvasNodeEdit(node.id);
-    } else if (node.type === "image") {
-      const img = nodeEl.querySelector("img.page-canvas-node-img");
-      if (img?.src) {
-        openImagePreviewDialog({
-          dataUrl: img.src,
-          filename: "Image",
-          width: img.naturalWidth || 1,
-          height: img.naturalHeight || 1,
-        });
-      }
-    }
-    return;
-  }
-  if (e.target?.closest?.(".page-canvas-edge-group")) return;
-  createCanvasTextNode(getCanvasWorldPoint(e));
-}
-
-function handleCanvasWheel(e) {
-  const canvas = getPageCanvasData();
-  if (!canvas) return;
-  e.preventDefault();
-  const factor = Math.exp(-e.deltaY * 0.0016);
-  applyCanvasZoom(canvas.view.scale * factor, e.clientX, e.clientY);
-}
-
-function ensurePageCanvasReady() {
-  if (pageCanvasInitialized) return;
-  const viewport = getPageCanvasViewportEl();
-  if (!viewport) return;
-  pageCanvasInitialized = true;
-
-  viewport.addEventListener("pointerdown", handleCanvasPointerDown);
-  viewport.addEventListener("pointermove", handleCanvasPointerMove);
-  viewport.addEventListener("pointerup", handleCanvasPointerUp);
-  viewport.addEventListener("pointercancel", () => cancelCanvasGesture());
-  viewport.addEventListener("dblclick", handleCanvasDblClick);
-  viewport.addEventListener("contextmenu", handleCanvasContextMenu);
-  viewport.addEventListener("wheel", handleCanvasWheel, { passive: false });
-  viewport.addEventListener("keydown", handleCanvasKeyDown);
-  viewport.addEventListener("keyup", (e) => {
-    if (e.key === " ") pageCanvasState.spaceDown = false;
-  });
-
-  // Commit text edits when focus leaves the node being edited.
-  viewport.addEventListener("focusout", (e) => {
-    if (!pageCanvasState.editingNodeId) return;
-    const editingEl = getPageCanvasNodeEl(pageCanvasState.editingNodeId);
-    if (editingEl && e.relatedTarget && editingEl.contains(e.relatedTarget)) return;
-    commitCanvasNodeEdit();
-  });
-  viewport.addEventListener("input", (e) => {
-    if (!pageCanvasState.editingNodeId) return;
-    if (!e.target?.closest?.(".page-canvas-node-text")) return;
-    updateCanvasEdgesForNode(pageCanvasState.editingNodeId);
-  });
-
-  viewport.addEventListener("paste", (e) => {
-    const files = getPageClipboardImageFiles(e.clipboardData);
-    if (files.length) {
-      e.preventDefault();
-      insertCanvasImageFiles(files, getCanvasViewportCenterWorldPoint());
-    }
-  });
-  viewport.addEventListener("dragover", (e) => {
-    if (Array.from(e.dataTransfer?.types || []).includes("Files")) {
-      e.preventDefault();
-      viewport.classList.add("is-drop-target");
-    }
-  });
-  viewport.addEventListener("dragleave", () => {
-    viewport.classList.remove("is-drop-target");
-  });
-  viewport.addEventListener("drop", (e) => {
-    viewport.classList.remove("is-drop-target");
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (files.length) {
-      e.preventDefault();
-      insertCanvasImageFiles(files, getCanvasWorldPoint(e));
-    }
-  });
-
-  const titleInput = document.getElementById("pageCanvasTitle");
-  titleInput?.addEventListener("input", () => {
-    handleProjectPagesEditorTitleChange(titleInput.value);
-  });
-  titleInput?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      viewport.focus();
-    }
-  });
-
-  document.getElementById("pageCanvasAddTextBtn")?.addEventListener("click", () => {
-    createCanvasTextNode(getCanvasViewportCenterWorldPoint());
-  });
-  document.getElementById("pageCanvasAddImageBtn")?.addEventListener("click", () => {
-    document.getElementById("pageCanvasImageInput")?.click();
-  });
-  document.getElementById("pageCanvasImageInput")?.addEventListener("change", (e) => {
-    const files = e.target.files;
-    if (files?.length) insertCanvasImageFiles(files, getCanvasViewportCenterWorldPoint());
-    e.target.value = "";
-  });
-  document.getElementById("pageCanvasZoomFitBtn")?.addEventListener("click", fitCanvasView);
-  document.getElementById("pageCanvasRecoverBtn")?.addEventListener("click", fitCanvasView);
-  const zoomCanvasFromCenter = (factor) => {
-    const canvas = getPageCanvasData();
-    const viewport = getPageCanvasViewportEl();
-    if (!canvas || !viewport) return;
-    const rect = viewport.getBoundingClientRect();
-    applyCanvasZoom(canvas.view.scale * factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
-  };
-  document.getElementById("pageCanvasZoomOutBtn")?.addEventListener("click", () => zoomCanvasFromCenter(1 / 1.25));
-  document.getElementById("pageCanvasZoomInBtn")?.addEventListener("click", () => zoomCanvasFromCenter(1.25));
-}
-
-function renderPageCanvasView() {
-  ensurePageCanvasReady();
-  if (!isCanvasPage(pageEditorTarget)) return;
-  pageEditorTarget.canvas = normalizePageCanvas(pageEditorTarget.canvas);
-  resetPageCanvasState();
-  const { project, subpage, globalPage } = pageNav;
-  setProjectPagesEditorDocument({
-    documentKey: `canvas:${globalPage?.id || subpage?.id || project?.id || "x"}`,
-    navigationOnly: true,
-    kind: globalPage ? "global" : subpage ? "subpage" : "project",
-    project, subpage, globalPage,
-    title: (globalPage ? globalPage.title : subpage ? subpage.title : project?.name) || "",
-  });
-  const titleInput = document.getElementById("pageCanvasTitle");
-  if (titleInput) {
-    titleInput.value =
-      (globalPage ? globalPage.title : subpage ? subpage.title : project?.name) || "";
-  }
-  renderCanvasNodes();
-  renderCanvasEdges();
-  updateCanvasViewTransform();
-  requestAnimationFrame(() => updateCanvasViewTransform());
-  setTimeout(() => getPageCanvasViewportEl()?.focus(), 0);
-}
-
 init();
 
 function confirmCleanDrawingSelection(preview) {
   return new Promise(resolve => {
     const dialog = document.createElement("dialog");
-    dialog.className = "clean-drawings-dialog";
-    const form = document.createElement("form");
-    form.method = "dialog";
-    const heading = document.createElement("h2"); heading.textContent = "Clean Drawings"; form.append(heading);
-    const note = document.createElement("p");
-    note.textContent = "Select the border/titleblock XREF, not a site or plan background. Cleanup removes identifiable titleblock stamps/signatures from local copies and converts supported PDFs/images. Original and cleaned PDFs are compared; other differences are flagged for review.";
-    form.append(note);
-    function field(text, control) {
-      const label = document.createElement("label"); label.append(document.createTextNode(text), control); form.append(label); return control;
+    dialog.className = "cad-options clean-drawings-dialog";
+    dialog.setAttribute("aria-labelledby", "cleanDrawingsTitle");
+    // Static structure only. All project and file names are assigned as text.
+    dialog.innerHTML = `
+      <form method="dialog">
+        <header>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h9l4 4v11H7z M15 3v5h5 M4 6v15h13 M10 12h7 M10 15h5"/></svg>
+          <div><h2 id="cleanDrawingsTitle">Clean Drawings</h2><small class="cad-project"></small></div>
+          <button class="btn ghost" type="button" aria-label="Close">×</button>
+        </header>
+        <div class="cad-split">
+          <section class="cad-sheets">
+            <div class="cad-line"><h3>Drawing set</h3><button class="btn tiny" type="button">Clear all</button></div>
+            <div class="cad-files" role="group" aria-label="Drawings to clean"></div>
+            <small>Cleanup removes identifiable titleblock stamps and signatures from local copies and converts supported PDFs and images.</small>
+          </section>
+          <section class="cad-side">
+            <h3>Titleblock &amp; sheet size</h3>
+            <label class="cad-field">Border XREF<select name="titleblock" required></select></label>
+            <small class="cad-border-note"></small>
+            <label class="cad-field">Reference PDF<select name="pdf"></select></label>
+            <div class="cad-dimensions">
+              <svg viewBox="0 0 110 80" fill="none" stroke="currentColor" aria-hidden="true">
+                <rect x="3" y="4" width="104" height="72" rx="2"/>
+                <path d="M8 9H102V71H8Z M86 9V71 M86 31H102 M86 51H102 M86 60H102"/>
+                <text x="47" y="43" stroke="none" fill="currentColor" font-size="11" text-anchor="middle"></text>
+              </svg>
+              <label class="cad-field">Width<input type="number" name="width" min="0.001" max="1000" step="any" required></label>
+              <label class="cad-field">Height<input type="number" name="height" min="0.001" max="1000" step="any" required></label>
+            </div>
+            <small class="cad-units"></small>
+            <label class="cad-field">PDF comparison
+              <select name="comparison">
+                <option value="full">Full · Original, reference and cleaned</option>
+                <option value="fast">Fast · Reference and cleaned</option>
+                <option value="none">Skip PDFs · Structural and reopen checks only</option>
+              </select>
+            </label>
+            <label class="cad-check"><input type="checkbox" name="reuse" checked>Reuse unchanged stages from cache</label>
+          </section>
+        </div>
+        <footer>
+          <div class="cad-status" aria-live="polite"></div>
+          <button class="btn ghost" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Clean selected drawings</button>
+        </footer>
+      </form>`;
+    const form = dialog.querySelector("form");
+    const { titleblock, pdf, width, height, comparison: reviewMode, reuse: useStageCache } = form.elements;
+    const project = String(preview.project || "").split(/[\\/]/).filter(Boolean).pop();
+    const cleanDiscipline = String(preview.discipline || "Electrical");
+    form.querySelector(".cad-files").setAttribute("aria-label", `${cleanDiscipline} drawings`);
+    form.querySelector(".cad-project").textContent = [project, cleanDiscipline].filter(Boolean).join(" · ");
+    for (const btn of form.querySelectorAll(".ghost")) btn.onclick = () => dialog.close();
+    titleblock.add(new Option("Choose the border or titleblock…", ""));
+    for (const path of preview.titleblocks) {
+      const hint = path === preview.recommendedTitleblock ? " · Recommended"
+        : preview.detectedTitleblocks?.includes(path) ? " · Paper space" : "";
+      titleblock.add(new Option(path + hint, path));
     }
-    const titleblock = field("Titleblock XREF", document.createElement("select"));
-    titleblock.required = true;
-    titleblock.add(new Option("Select the titleblock XREF…", ""));
-    preview.titleblocks.forEach(path => titleblock.add(new Option(
-      `${path}${path === preview.recommendedTitleblock ? " (recommended titleblock)" : preview.detectedTitleblocks?.includes(path) ? " (paper-space XREF; verify its purpose)" : ""}`, path)));
-    if (preview.recommendedTitleblock) titleblock.value = preview.recommendedTitleblock;
-    const pdf = field("Reference PDF and sheet size", document.createElement("select"));
+    titleblock.value = preview.recommendedTitleblock || "";
     pdf.add(new Option("Enter dimensions manually", ""));
-    preview.sizes.forEach((size, index) => pdf.add(new Option(`${size.pdf}, page ${size.page}: ${size.width} x ${size.height} in`, String(index))));
-    const width = field("Width in CAD units", document.createElement("input"));
-    const height = field("Height in CAD units", document.createElement("input"));
-    const dimensions = document.createElement("div"); dimensions.className = "clean-drawings-size";
-    dimensions.append(width.parentElement, height.parentElement); form.append(dimensions);
-    [width, height].forEach(input => { input.type = "number"; input.min = "0.001"; input.max = "1000"; input.step = "any"; input.required = true; });
-    pdf.addEventListener("change", () => {
-      if (pdf.value !== "") { const size = preview.sizes[Number(pdf.value)]; width.value = size.width; height.value = size.height; }
-    });
-    if (preview.sizes.length) { pdf.value = "0"; pdf.dispatchEvent(new Event("change")); }
-    const unitNote = document.createElement("p");
-    unitNote.textContent = "PDF dimensions are inches. Confirm the CAD dimensions; for a 36 x 24 inch titleblock use 36 and 24."; form.append(unitNote);
-    const reviewMode = field("Visual QA / PDF comparison", document.createElement("select"));
-    reviewMode.add(new Option("Full 3-way PDF comparison (Original, Reference & Cleaned)", "full"));
-    reviewMode.add(new Option("Fast 2-way PDF comparison (Reference & Cleaned — skips Original plots)", "fast"));
-    reviewMode.add(new Option("Skip PDF comparison (fastest — structural & reopen checks only)", "none"));
-    reviewMode.value = "full";
-    const cacheLabel = document.createElement("label");
-    cacheLabel.style.display = "flex";
-    cacheLabel.style.alignItems = "center";
-    cacheLabel.style.gap = "8px";
-    const useStageCache = document.createElement("input");
-    useStageCache.type = "checkbox";
-    useStageCache.checked = true;
-    cacheLabel.append(useStageCache, document.createTextNode("Reuse cached unchanged stages (auto-resumes after failures or single-sheet edits)"));
-    form.append(cacheLabel);
-    const files = document.createElement("fieldset");
-    const legend = document.createElement("legend"); legend.textContent = "Electrical drawings"; files.append(legend);
+    preview.sizes.forEach((size, i) => pdf.add(new Option(
+      `${size.pdf} · p. ${size.page} · ${size.width} × ${size.height} in`, String(i))));
+    const files = form.querySelector(".cad-files");
     const checks = preview.drawings.map(path => {
-      const label = document.createElement("label"); const check = document.createElement("input");
-      check.type = "checkbox"; check.checked = true; check.value = path;
-      label.append(check, document.createTextNode(path)); files.append(label); return check;
+      const label = document.createElement("label");
+      label.className = "cad-check";
+      label.title = path;
+      const check = document.createElement("input");
+      check.type = "checkbox";
+      check.checked = true;
+      check.value = path;
+      label.append(check, document.createTextNode(path.split(/[\\/]/).pop()));
+      files.append(label);
+      return check;
     });
-    form.append(files);
-    const error = document.createElement("p"); error.setAttribute("role", "alert"); form.append(error);
-    const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "btn ghost"; cancel.textContent = "Cancel";
-    cancel.addEventListener("click", () => dialog.close());
-    const submit = document.createElement("button"); submit.type = "submit"; submit.className = "btn"; submit.textContent = "Clean selected drawings";
-    form.append(cancel, submit);
+    const toggle = form.querySelector(".cad-sheets button");
+    const submit = form.querySelector('[type="submit"]');
+    const error = form.querySelector(".cad-status");
+    const units = form.querySelector(".cad-units");
+    const note = form.querySelector(".cad-border-note");
+    function update() {
+      const count = checks.filter(c => c.checked).length;
+      toggle.textContent = count === checks.length ? "Clear all" : "Select all";
+      submit.disabled = !count || !titleblock.value || !width.validity.valid || !height.validity.valid;
+      const missing = !count ? "Select drawings" : !titleblock.value ? "Choose a border XREF"
+        : submit.disabled ? "Check sheet dimensions" : { full: "Full comparison", fast: "Fast comparison", none: "No PDF comparison" }[reviewMode.value];
+      error.textContent = `${count} of ${checks.length} selected · ${missing}`;
+      note.textContent = titleblock.value && titleblock.value !== preview.recommendedTitleblock
+        ? "Verify this is the border, not a plan background." : "";
+      note.hidden = !note.textContent;
+      note.classList.add("cad-warning");
+      titleblock.title = titleblock.value;
+      pdf.title = pdf.selectedOptions[0].text;
+      const size = pdf.value === "" ? null : preview.sizes[Number(pdf.value)];
+      const mismatch = size && (Number(size.width) !== width.valueAsNumber || Number(size.height) !== height.valueAsNumber);
+      units.textContent = size ? `${mismatch ? "Verify CAD units" : "CAD units"} · PDF size ${size.width} × ${size.height} in` : "Enter dimensions in CAD units.";
+      units.classList.toggle("cad-warning", Boolean(mismatch));
+      const dimensions = width.value && height.value ? width.value + " × " + height.value : "";
+      form.querySelector("svg text").textContent = dimensions.length <= 12 ? dimensions : "Custom";
+    }
+    toggle.onclick = () => {
+      const selectAll = !checks.every(c => c.checked);
+      checks.forEach(c => { c.checked = selectAll; });
+      update();
+    };
+    pdf.onchange = () => {
+      if (pdf.value !== "") {
+        const size = preview.sizes[Number(pdf.value)];
+        width.value = size.width;
+        height.value = size.height;
+      }
+      update();
+    };
+    form.oninput = update;
+    if (preview.sizes.length) pdf.value = "0";
+    pdf.onchange();
     let selection = null;
     form.addEventListener("submit", event => {
       event.preventDefault(); const drawings = checks.filter(check => check.checked).map(check => check.value);
       if (!titleblock.value) { error.textContent = "Select the border/titleblock XREF."; return; }
-      if (!drawings.length) { error.textContent = "Select at least one electrical drawing."; return; }
+      if (!drawings.length) { error.textContent = `Select at least one ${cleanDiscipline.toLowerCase()} drawing.`; return; }
       selection = { titleblock: titleblock.value, drawings, width: Number(width.value), height: Number(height.value), reviewMode: reviewMode.value, useStageCache: useStageCache.checked, pdfSource: pdf.value === "" ? null : preview.sizes[Number(pdf.value)] };
       dialog.close();
     });
@@ -54216,149 +44313,98 @@ function confirmNewBackgroundsPlan(preview) {
     const scannedDrawings = Array.isArray(preview.scannedDrawings) ? preview.scannedDrawings : [];
     const isAi = preview.decisionEngine === "gemini-decision-2";
 
-    // Header
+    const button = (cls, label, onClick) => {
+      const btn = el("button", cls, label);
+      btn.type = "button";
+      if (onClick) btn.addEventListener("click", onClick);
+      return btn;
+    };
+    const icon = (path) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const line = document.createElementNS(svg.namespaceURI, "path");
+      line.setAttribute("d", path);
+      svg.append(line);
+      return svg;
+    };
     const header = el("header", "nbg-header");
+    const mark = el("span", "nbg-mark");
+    mark.append(icon("M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5"));
     const titleWrap = el("div", "nbg-header-title");
-    const headingRow = el("div", "nbg-heading-row");
     const heading = el("h2", "", "Prepare New Backgrounds");
     heading.id = "nbg-dialog-title";
-    const badge = el("span", `nbg-engine-badge ${isAi ? "ai" : "fallback"}`);
-    badge.append(el("span", "nbg-engine-dot"), document.createTextNode(isAi ? "Gemini decision-2" : "Local rules fallback"));
-    badge.title = preview.decisionEngineNote || "";
-    headingRow.append(heading, badge);
-    const subtitle = el(
-      "p",
-      "nbg-subtitle",
-      "Check each replacement before anything is archived. Nothing changes until you click Archive & Prepare."
-    );
-    titleWrap.append(headingRow, subtitle);
-
-    const closeBtn = el("button", "nbg-close-btn", "×");
-    closeBtn.type = "button";
-    closeBtn.title = "Close";
+    const location = lastSegments(preview.projectRoot, 1).replace(/^…\\/, "");
+    titleWrap.append(heading, el("div", "nbg-subtext",
+      [location, preview.discipline || "Electrical", scannedDrawings.length + " drawings scanned"].filter(Boolean).join("  /  ")));
+    const closeBtn = button("nbg-remove", "×", () => dialog.close());
     closeBtn.setAttribute("aria-label", "Close");
-    closeBtn.addEventListener("click", () => dialog.close());
-    header.append(titleWrap, closeBtn);
-    form.append(header);
+    const workspace = el("div", "nbg-workspace");
+    const body = el("div", "nbg-browser");
+    const plan = el("aside", "nbg-plan");
+    const planHead = el("div", "nbg-plan-head");
+    const planCount = el("span", "nbg-total");
+    const planList = el("div", "nbg-plan-list");
+    const planEmpty = el("div", "nbg-plan-empty");
+    planEmpty.append(icon("M5 3h10l4 4v14H5z M14 3v5h5 M8 13h8 M8 17h5"),
+      el("strong", "", "No drawings selected"),
+      el("span", "", "Select drawings on the left to review their output names here."));
+    planList.append(planEmpty);
+    planHead.append(el("h3", "", "Preparation plan"), planCount);
+    const dest = el("div", "nbg-destination", "Save to " + lastSegments(preview.xrefsFolder || "Xrefs", 2));
+    dest.title = preview.xrefsFolder || "Xrefs";
+    plan.append(planHead, dest, planList);
+    workspace.append(body, plan);
+    form.append(header, workspace);
 
-    const body = el("div", "nbg-body");
-
-    // Summary cards
-    const metaStrip = el("div", "nbg-meta-strip");
-    const makeMetaCard = (icon, label, value, subText, valueTitle) => {
-      const card = el("div", "nbg-meta-card");
-      const iconEl = el("span", "nbg-meta-icon", icon);
-      iconEl.setAttribute("aria-hidden", "true");
-      const textWrap = el("div", "nbg-meta-text");
-      const val = el("div", "nbg-meta-value", value);
-      val.title = valueTitle || value;
-      textWrap.append(el("div", "nbg-meta-label", label), val);
-      if (subText) {
-        const sub = el("div", "nbg-meta-sub", subText);
-        sub.title = subText;
-        textWrap.append(sub);
-      }
-      card.append(iconEl, textWrap);
-      return { card, textWrap };
+    // Keep detailed scan information and cleanup controls out of the file list.
+    const openPanel = (title, content) => {
+      const panel = el("dialog", "nbg-panel");
+      panel.setAttribute("aria-label", title);
+      const done = button("btn btn-primary", "Done", () => panel.close());
+      panel.append(el("h3", "", title), content, done);
+      panel.addEventListener("close", () => panel.remove(), { once: true });
+      dialog.append(panel);
+      panel.showModal();
     };
-
-    const drawingsMeta = makeMetaCard(
-      "▦",
-      `${preview.discipline || "Electrical"} drawings scanned`,
-      `${scannedDrawings.length} drawing${scannedDrawings.length === 1 ? "" : "s"} · ${items.length} XREF${items.length === 1 ? "" : "s"}`,
-      lastSegments(preview.disciplineFolder, 2),
-      preview.disciplineFolder || ""
-    );
-    if (scannedDrawings.length > 0) {
-      const details = el("details", "nbg-details");
-      const summary = el("summary", "", "Show drawings");
-      const ul = el("ul");
-      scannedDrawings.forEach((name) => ul.append(el("li", "", name)));
-      details.append(summary, ul);
-      drawingsMeta.textWrap.append(details);
+    const scan = el("div", "nbg-panel-content");
+    const addDetail = (label, value) => scan.append(el("strong", "", label), el("div", "", value));
+    addDetail("Drawings scanned", [preview.disciplineFolder, ...scannedDrawings].filter(Boolean).join("\n") || "None");
+    addDetail("Arch folder", preview.archFolder || "No folder found");
+    if (recommendedPkg) addDetail("Newest package", recommendedPkg.name);
+    addDetail("Output folder", preview.xrefsFolder || "Xrefs");
+    addDetail("Matching method", preview.decisionEngineNote || (isAi ? "Gemini decision-2" : "Local filename and date rules"));
+    const warnings = (preview.assumptions || []).filter(a => a.level === "warning" && a.text);
+    for (const note of preview.assumptions || []) {
+      if (note.text) scan.append(el("p", note.level === "warning" ? "nbg-warning" : "", note.text));
+    }
+    const scanBtn = button("nbg-utility", "Scan details", () => openPanel("Scan details", scan));
+    scanBtn.prepend(icon("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 11v5 M12 7v.5"));
+    header.append(mark, titleWrap, scanBtn, closeBtn);
+    if (warnings.length) {
+      const warning = button("nbg-warning nbg-alert", "", () => scanBtn.click());
+      warning.append(el("strong", "", "!"), el("span", "", warnings[0].text),
+        el("b", "", warnings.length > 1 ? "View all (" + warnings.length + ")" : "Details"));
+      warning.title = warnings.map(w => w.text).join("\n");
+      body.append(warning);
     }
 
-    const pkgSubParts = [];
-    if (recommendedPkg) {
-      pkgSubParts.push(`${recommendedPkg.dwgCount} DWG${recommendedPkg.dwgCount === 1 ? "" : "s"}`);
-      if (recommendedPkg.dateIso) pkgSubParts.push(recommendedPkg.dateIso);
-      if (recommendedPkg.confidence) pkgSubParts.push(`${Math.round(recommendedPkg.confidence * 100)}% confidence`);
-      pkgSubParts.push(`${packages.length} package${packages.length === 1 ? "" : "s"} found`);
-    }
-    const pkgMeta = makeMetaCard(
-      "⧉",
-      "Newest Arch package",
-      recommendedPkg ? recommendedPkg.name : "No Arch DWG packages found",
-      recommendedPkg ? pkgSubParts.join(" · ") : lastSegments(preview.archFolder, 2),
-      recommendedPkg ? recommendedPkg.name : preview.archFolder || ""
-    );
-    if (!recommendedPkg) pkgMeta.card.classList.add("is-warning");
-
-    const destMeta = makeMetaCard(
-      "⇣",
-      "Output folder",
-      lastSegments(preview.xrefsFolder || "Xrefs", 2),
-      "Replaced files move to Xrefs\\Archive with a timestamp.",
-      preview.xrefsFolder || "Xrefs"
-    );
-
-    metaStrip.append(drawingsMeta.card, pkgMeta.card, destMeta.card);
-    body.append(metaStrip);
-
-    // Decisions & assumptions: warnings stay visible; routine notes fold away so the table keeps its room.
-    const levelOrder = { info: 0, success: 1 };
-    const assumptions = (preview.assumptions || [])
-      .map((item) => ({
-        level: ["success", "warning", "info"].includes(item?.level) ? item.level : "info",
-        text: item?.text || "",
-      }))
-      .filter((item) => item.text);
-    const warnings = assumptions.filter((a) => a.level === "warning");
-    const notes = assumptions
-      .filter((a) => a.level !== "warning")
-      .sort((a, b) => levelOrder[a.level] - levelOrder[b.level]);
-    const iconForLevel = { success: "✓", warning: "!", info: "i" };
-    const makeAssumptionItem = (item) => {
-      const li = el("li", `nbg-assumption-item ${item.level}`);
-      const icon = el("span", "nbg-assumption-icon", iconForLevel[item.level]);
-      icon.setAttribute("aria-hidden", "true");
-      li.append(icon, el("span", "", item.text));
-      return li;
-    };
-    if (warnings.length > 0 || notes.length > 0 || preview.decisionEngineNote) {
-      const notesBox = el("div", "nbg-assumptions");
-      if (warnings.length > 0) {
-        const warningList = el("ul", "nbg-assumption-list nbg-warning-list");
-        warningList.setAttribute("aria-label", "Check before running");
-        warnings.forEach((item) => warningList.append(makeAssumptionItem(item)));
-        notesBox.append(warningList);
-      }
-      if (notes.length > 0 || preview.decisionEngineNote) {
-        const details = el("details", "nbg-notes-details");
-        const summary = el("summary", "nbg-assumptions-summary");
-        summary.append(el("span", "nbg-section-title", "Decisions & assumptions"));
-        if (notes.length > 0) {
-          summary.append(el("span", "nbg-count-chip", `${notes.length} note${notes.length === 1 ? "" : "s"}`));
-        }
-        const notesList = el("ul", "nbg-assumption-list");
-        notes.forEach((item) => notesList.append(makeAssumptionItem(item)));
-        if (preview.decisionEngineNote) {
-          notesList.append(el("li", "nbg-assumption-engine", preview.decisionEngineNote));
-        }
-        details.append(summary, notesList);
-        notesBox.append(details);
-      }
-      body.append(notesBox);
-    }
+    const modes = el("div", "nbg-filter-group nbg-modes");
+    modes.setAttribute("role", "group");
+    modes.setAttribute("aria-label", "Background selection");
+    const replaceMode = el("button", "nbg-filter-btn", "Replace XREFs");
+    const addMode = el("button", "nbg-filter-btn", "+ Add from Arch");
+    replaceMode.type = addMode.type = "button";
+    const replaceCount = el("span", "nbg-filter-count");
+    const addCount = el("span", "nbg-filter-count");
+    replaceMode.append(replaceCount);
+    addMode.append(addCount);
+    modes.append(replaceMode, addMode);
+    body.prepend(modes);
 
     // Replacement section
     const section = el("section", "nbg-xref-section");
     const toolbar = el("div", "nbg-table-toolbar");
-    const toolbarLeft = el("div", "nbg-toolbar-left");
-    const sectionTitle = el("h3", "nbg-section-title", "XREF replacements");
-    const countLabel = el("span", "nbg-count-badge");
-    toolbarLeft.append(sectionTitle, countLabel);
-
     const filterGroup = el("div", "nbg-filter-group");
     filterGroup.setAttribute("role", "group");
     filterGroup.setAttribute("aria-label", "Show XREFs");
@@ -54381,24 +44427,19 @@ function confirmNewBackgroundsPlan(preview) {
       filterGroup.append(btn);
     });
 
-    const toolbarActions = el("div", "nbg-table-actions");
-    const makeLinkBtn = (text, title) => {
-      const btn = el("button", "nbg-link-btn", text);
-      btn.type = "button";
-      if (title) btn.title = title;
-      return btn;
-    };
-    const btnRec = makeLinkBtn("Reset to recommended", "Restore the suggested file and check state for every row");
-    const btnAllMatched = makeLinkBtn("Select all matched", "Check every row that has a replacement file chosen");
-    const btnClear = makeLinkBtn("Clear", "Uncheck every row");
-    toolbarActions.append(btnRec, btnAllMatched, btnClear);
-    toolbar.append(toolbarLeft, filterGroup, toolbarActions);
+    const bulk = el("select", "nbg-bulk");
+    bulk.setAttribute("aria-label", "Replacement actions");
+    bulk.add(new Option("Selection actions", ""));
+    bulk.add(new Option("Reset to recommended", "reset"));
+    bulk.add(new Option("Select all matched", "select"));
+    bulk.add(new Option("Clear replacements", "clear"));
+    toolbar.append(filterGroup, bulk);
     section.append(toolbar);
 
     const tableWrap = el("div", "nbg-table-wrap");
     const table = el("table", "nbg-table");
     const colgroup = el("colgroup");
-    ["nbg-col-check", "nbg-col-xref", "nbg-col-source", "nbg-col-signal", "nbg-col-target"].forEach((cls) => {
+    ["nbg-col-check", "nbg-col-xref", "nbg-col-source", "nbg-col-signal"].forEach((cls) => {
       colgroup.append(el("col", cls));
     });
     const thead = el("thead");
@@ -54407,8 +44448,7 @@ function confirmNewBackgroundsPlan(preview) {
       ["", "Replace"],
       ["Existing XREF", ""],
       ["Replace with (Arch)", ""],
-      ["Decision", ""],
-      ["Save as in Xrefs\\", ""],
+      ["Match", ""],
     ].forEach(([text, srLabel]) => {
       const th = el("th", "", text);
       th.scope = "col";
@@ -54419,17 +44459,19 @@ function confirmNewBackgroundsPlan(preview) {
     const tbody = el("tbody");
     const emptyRow = el("tr", "nbg-empty-row");
     const emptyCell = el("td");
-    emptyCell.colSpan = 5;
+    emptyCell.colSpan = 4;
     emptyRow.append(emptyCell);
 
     let manualCounter = 0;
     const rowStates = [];
+    const additions = [];
+    const existingNames = new Set((preview.existingXrefNames || []).map(name => name.toLowerCase()));
+    const targetBase = input => input.value.trim().replace(/\.dwg$/i, "").trim();
 
     const formatCandidateLabel = (cand, prob) => {
-      const pct = typeof prob === "number" ? `${Math.round(prob * 100)}% · ` : "";
+      const pct = typeof prob === "number" ? Math.round(prob * 100) + "% · " : "";
       const zipTag = cand.kind === "zipEntry" ? " [ZIP]" : "";
-      const modTag = cand.fileModifiedAt || cand.packageDateIso || "";
-      return `${pct}${cand.fileName}${zipTag} — ${cand.package}${modTag ? ` (${modTag})` : ""}`;
+      return pct + cand.fileName + zipTag;
     };
 
     const errorEl = el("p", "nbg-error");
@@ -54439,6 +44481,7 @@ function confirmNewBackgroundsPlan(preview) {
     submitBtn.type = "submit";
 
     const footerSummary = el("div", "nbg-footer-summary");
+    footerSummary.setAttribute("aria-live", "polite");
 
     const rowMatchesFilter = (st) => {
       if (activeFilter === "selected") return st.checkbox.checked;
@@ -54446,13 +44489,77 @@ function confirmNewBackgroundsPlan(preview) {
       return true;
     };
 
+    // Keep each output editor mounted while selected, even when its source is filtered out.
+    const createPlanEntry = (st) => {
+      const entry = el("div", "nbg-entry");
+      const top = el("div", "nbg-entry-top");
+      const action = el("span", "nbg-action");
+      const file = el("span", "nbg-entry-file");
+      const remove = button("nbg-remove", "×", () => {
+        st.checkbox.checked = false;
+        st.checkbox.dispatchEvent(new Event("change"));
+      });
+      top.append(action, file, remove);
+      const wrap = el("div", "nbg-target-wrap");
+      wrap.append(st.targetInput, el("span", "", ".dwg"));
+      const warning = el("div", "nbg-conflict");
+      entry.append(top, wrap, warning);
+      planList.append(entry);
+      return { entry, action, file, remove, warning };
+    };
+    const refreshPlan = () => {
+      const selected = [];
+      const names = new Map();
+      for (const st of [...rowStates, ...additions]) {
+        if (!st.checkbox.checked) {
+          st.editor?.entry.remove();
+          st.editor = null;
+          continue;
+        }
+        st.editor ||= createPlanEntry(st);
+        selected.push(st);
+        const name = targetBase(st.targetInput).toLowerCase();
+        names.set(name, (names.get(name) || 0) + 1);
+      }
+      let archiveCount = 0;
+      for (const st of selected) {
+        const { action, file, remove, warning } = st.editor;
+        const source = st.cand || candidatesById.get(st.select.value);
+        file.textContent = source.fileName;
+        file.title = source.relativePath || source.fileName;
+        remove.setAttribute("aria-label", "Remove " + source.fileName);
+        const name = targetBase(st.targetInput).toLowerCase();
+        const exists = existingNames.has(name + ".dwg") ||
+          (st.item?.existingExists && name === (st.item.targetBaseName || st.item.xrefName).toLowerCase());
+        const replace = exists && !st.cand;
+        if (replace) archiveCount++;
+        action.textContent = replace ? "Replace" : "Add";
+        action.classList.toggle("is-add", !replace);
+        warning.textContent = !name ? "Enter an output name." : names.get(name) > 1
+          ? "Duplicate output name. Rename one file." : exists && st.cand
+            ? "Already in Xrefs. Choose another name." : "";
+        st.targetInput.setAttribute("aria-invalid", String(Boolean(warning.textContent)));
+      }
+      const total = selected.length;
+      planCount.textContent = String(total);
+      planEmpty.hidden = total > 0;
+      submitBtn.textContent = total ? "Prepare " + total + (total === 1 ? " drawing" : " drawings") : "Prepare drawings";
+      submitBtn.disabled = !total;
+      footerSummary.textContent = !total ? "Select drawings to prepare." :
+        [total > archiveCount && (total - archiveCount) + " new",
+          archiveCount && archiveCount + " to replace and archive"].filter(Boolean).join("  ·  ");
+      errorEl.textContent = "";
+    };
+
     const updateSummary = () => {
       let selectedCount = 0;
-      let archiveCount = 0;
       let attentionCount = 0;
       let visibleCount = 0;
       rowStates.forEach((st) => {
         const hasSource = Boolean(st.select.value);
+        const override = hasSource && st.select.value !== st.item.selectedCandidateId;
+        st.pill.hidden = override;
+        st.manual.hidden = !override;
         st.checkbox.disabled = !hasSource;
         if (!hasSource && st.checkbox.checked) {
           st.checkbox.checked = false;
@@ -54465,49 +44572,41 @@ function confirmNewBackgroundsPlan(preview) {
           const chosen = hasSource ? candidatesById.get(st.select.value) : null;
           if (chosen) {
             const pathText = chosen.relativePath || chosen.fileName;
-            st.selectedDetailEl.textContent = chosen.fileModifiedAt
-              ? `${pathText} · Modified ${chosen.fileModifiedAt}`
-              : pathText;
+            st.selectedDetailEl.textContent = [chosen.package, chosen.fileModifiedAt?.slice(0, 10)].filter(Boolean).join(" · ") || pathText;
+            st.select.title = pathText;
             st.selectedDetailEl.title = pathText;
           } else {
             st.selectedDetailEl.textContent = "Not replaced";
             st.selectedDetailEl.title = "";
+            st.select.title = "";
           }
           st.selectedDetailEl.classList.toggle("is-empty", !chosen);
         }
         if (st.checkbox.checked) {
           selectedCount += 1;
-          if (st.item.existingExists) archiveCount += 1;
         }
         if (st.needsAttention) attentionCount += 1;
         const visible = rowMatchesFilter(st);
         st.tr.hidden = !visible;
         if (visible) visibleCount += 1;
       });
-      countLabel.textContent = `${selectedCount} of ${rowStates.length} selected`;
       filterButtons.all.count.textContent = String(rowStates.length);
       filterButtons.selected.count.textContent = String(selectedCount);
       filterButtons.attention.count.textContent = String(attentionCount);
       filterButtons.attention.btn.classList.toggle("has-items", attentionCount > 0);
 
       if (rowStates.length === 0) {
-        emptyCell.textContent = "No XREFs were found in the scanned drawings. Use Pick Files Manually to choose backgrounds yourself.";
+        emptyCell.textContent = "No XREFs found in the scanned drawings. Choose Add from Arch to prepare new files.";
       } else if (visibleCount === 0) {
         emptyCell.textContent =
           activeFilter === "selected" ? "No XREFs are selected yet." : "Nothing needs review — every match looks confident.";
       }
       emptyRow.hidden = visibleCount > 0;
 
-      submitBtn.textContent =
-        selectedCount === 1 ? "Archive & Prepare 1 Background" : `Archive & Prepare ${selectedCount} Backgrounds`;
-      submitBtn.disabled = selectedCount === 0;
-      footerSummary.textContent =
-        selectedCount === 0
-          ? "Select at least one XREF to continue."
-          : `${selectedCount} background${selectedCount === 1 ? "" : "s"} will be replaced${
-              archiveCount ? ` · ${archiveCount} current cop${archiveCount === 1 ? "y" : "ies"} archived first` : ""
-            }`;
-      errorEl.textContent = "";
+      const added = additions.filter(st => st.checkbox.checked).length;
+      replaceCount.textContent = String(selectedCount);
+      addCount.textContent = String(added);
+      refreshPlan();
     };
 
     Object.entries(filterButtons).forEach(([key, { btn }]) => {
@@ -54567,18 +44666,11 @@ function confirmNewBackgroundsPlan(preview) {
         nameRow.append(el("span", "nbg-space-pill", sp === "model" ? "Model" : sp === "paper" ? "Paper" : sp));
       });
       tdXref.append(nameRow);
-      if (item.usedBy && item.usedBy.length) {
-        const usedDiv = el("div", "nbg-subtext", `Used by ${item.usedBy.join(", ")}`);
-        usedDiv.title = item.usedBy.join(", ");
-        tdXref.append(usedDiv);
-      }
-      tdXref.append(
-        el(
-          "div",
-          `nbg-subtext${item.existingExists ? "" : " is-missing"}`,
-          item.existingExists ? `Current copy: ${item.existingModifiedAt || "in Xrefs"}` : "Not in Xrefs yet"
-        )
-      );
+      const usage = el("div", "nbg-subtext", item.existingExists
+        ? [item.existingModifiedAt?.slice(0, 10), item.usedBy?.length && item.usedBy.length + " sheets"].filter(Boolean).join(" · ") || "In Xrefs"
+        : "Missing from Xrefs");
+      usage.title = (item.usedBy || []).join(", ");
+      tdXref.append(usage);
 
       // Col 3: Replacement Arch File select + Browse
       const tdSource = el("td", "nbg-source-cell");
@@ -54597,7 +44689,7 @@ function confirmNewBackgroundsPlan(preview) {
           const cand = candidatesById.get(rk.id);
           if (!cand) return;
           rankedIds.add(cand.id);
-          const opt = new Option(formatCandidateLabel(cand, rk.prob), cand.id);
+          const opt = new Option(formatCandidateLabel(cand, rk.prob) + " — " + cand.package, cand.id);
           opt.title = cand.relativePath;
           topGroup.append(opt);
         });
@@ -54630,7 +44722,7 @@ function confirmNewBackgroundsPlan(preview) {
         const olderGroup = document.createElement("optgroup");
         olderGroup.label = "Older or same as Xrefs (manual override)";
         olderCandidates.forEach((cand) => {
-          const opt = new Option(formatCandidateLabel(cand, null), cand.id);
+          const opt = new Option(formatCandidateLabel(cand, null) + " — " + cand.package, cand.id);
           opt.title = cand.relativePath;
           olderGroup.append(opt);
         });
@@ -54656,31 +44748,37 @@ function confirmNewBackgroundsPlan(preview) {
             preview.archFolder || preview.projectRoot || ""
           );
           if (picked?.status === "success" && Array.isArray(picked.sources) && picked.sources.length > 0) {
-            const src = picked.sources[0];
-            manualCounter += 1;
-            const manualId = `manual_${manualCounter}`;
-            const labelName = src.kind === "zipEntry"
-              ? `${(src.zipPath || "").split(/[\\/]/).pop()}::${src.entryName}`
-              : (src.path || src.displayPath || "").split(/[\\/]/).pop();
-            candidatesById.set(manualId, {
-              id: manualId,
-              kind: src.kind || "file",
-              fileName: labelName,
-              relativePath: src.displayPath || src.path || labelName,
-              package: "Manual",
-              source: src,
-            });
             if (!manualGroup) {
               manualGroup = document.createElement("optgroup");
               manualGroup.label = "Picked manually";
               select.append(manualGroup);
             }
-            const opt = new Option(`Manual: ${labelName}`, manualId);
-            opt.title = src.displayPath || src.path || "";
-            manualGroup.append(opt);
-            select.value = manualId;
+            let firstManualId = "";
+            picked.sources.forEach((src) => {
+              manualCounter += 1;
+              const manualId = `manual_${manualCounter}`;
+              if (!firstManualId) firstManualId = manualId;
+              const labelName = src.kind === "zipEntry"
+                ? `${(src.zipPath || "").split(/[\\/]/).pop()}::${src.entryName}`
+                : (src.path || src.displayPath || "").split(/[\\/]/).pop();
+              candidatesById.set(manualId, {
+                id: manualId,
+                kind: src.kind || "file",
+                fileName: labelName,
+                relativePath: src.displayPath || src.path || labelName,
+                package: "Manual",
+                source: src,
+              });
+              const opt = new Option(`Manual: ${labelName}`, manualId);
+              opt.title = src.displayPath || src.path || "";
+              manualGroup.append(opt);
+            });
+            select.value = firstManualId;
             checkbox.checked = true;
             updateSummary();
+            if (picked.sources.length > 1 && typeof toast === "function") {
+              toast(`Added ${picked.sources.length} files to the dropdown for ${item.xrefName}; selected the first.`);
+            }
           } else if (picked?.status === "error") {
             errorEl.textContent = picked.message || "Could not pick file.";
           }
@@ -54696,38 +44794,35 @@ function confirmNewBackgroundsPlan(preview) {
 
       // Col 4: Decision & Signals
       const tdSignals = el("td", "nbg-signal-cell");
-      const signalStack = el("div", "nbg-signal-stack");
       const pill = el("span", `nbg-pill ${decision.kind}`);
-      pill.append(el("span", "nbg-pill-dot"), document.createTextNode(decision.text));
+      pill.textContent = decision.text;
+      const manual = el("span", "nbg-pill", "Manual choice");
       if (decision.pct !== null) pill.append(el("span", "nbg-pill-pct", `${decision.pct}%`));
-      signalStack.append(pill);
-      const reasons = Array.isArray(item.reasons) ? item.reasons.filter(Boolean) : [];
-      if (reasons.length) {
-        const reasonList = el("ul", "nbg-reason-list");
-        reasons.forEach((reason) => reasonList.append(el("li", "nbg-reason-chip", reason)));
-        signalStack.append(reasonList);
-      }
-      tdSignals.append(signalStack);
+      const reasons = (item.reasons || []).filter(Boolean);
+      if (reasons.length || item.usedBy?.length) {
+        const why = button("nbg-why", "", () => {
+          const detail = el("div", "nbg-panel-content");
+          detail.append(el("strong", "", "Original match · " + decision.text), ...reasons.map(text => el("p", "", text)));
+          if (item.usedBy?.length) detail.append(el("strong", "", "Used by"), el("div", "", item.usedBy.join(", ")));
+          if (item.existingPath) detail.append(el("strong", "", "Current file"), el("div", "", item.existingPath));
+          openPanel(item.xrefName, detail);
+        });
+        why.title = "View match details";
+        why.append(pill, manual);
+        tdSignals.append(why);
+      } else tdSignals.append(pill, manual);
 
-      // Col 5: Output Target in Xrefs/
-      const tdTarget = el("td", "nbg-target-cell");
-      const targetWrap = el("div", "nbg-target-wrap");
       const targetInput = el("input", "nbg-target-input");
-      targetInput.type = "text";
       targetInput.spellcheck = false;
       targetInput.value = item.targetBaseName || item.xrefName || "";
       targetInput.setAttribute("aria-label", `Target XREF filename for ${item.xrefName}`);
-      targetWrap.append(targetInput, el("span", "nbg-target-ext", ".dwg"));
-      tdTarget.append(targetWrap);
-      if (item.existingExists) {
-        tdTarget.append(el("div", "nbg-subtext nbg-archive-hint", "Current copy → Xrefs\\Archive"));
-      }
 
       select.addEventListener("change", () => {
         checkbox.checked = Boolean(select.value);
         updateSummary();
       });
       checkbox.addEventListener("change", updateSummary);
+      targetInput.addEventListener("input", refreshPlan);
       // Clicking the quiet parts of a row toggles it, so the checkbox is not the only target.
       tr.addEventListener("click", (event) => {
         if (event.target.closest("input, select, button, a, label, summary, option")) return;
@@ -54736,9 +44831,9 @@ function confirmNewBackgroundsPlan(preview) {
         updateSummary();
       });
 
-      tr.append(tdCheck, tdXref, tdSource, tdSignals, tdTarget);
+      tr.append(tdCheck, tdXref, tdSource, tdSignals);
       tbody.append(tr);
-      rowStates.push({ item, tr, checkbox, select, targetInput, selectedDetailEl, needsAttention: decision.attention });
+      rowStates.push({ item, tr, checkbox, select, targetInput, selectedDetailEl, pill, manual, needsAttention: decision.attention });
     });
     tbody.append(emptyRow);
 
@@ -54747,25 +44842,128 @@ function confirmNewBackgroundsPlan(preview) {
     section.append(tableWrap);
     body.append(section);
 
-    btnRec.addEventListener("click", () => {
-      rowStates.forEach((st) => {
-        st.select.value = st.item.selectedCandidateId && candidatesById.has(st.item.selectedCandidateId)
-          ? st.item.selectedCandidateId
-          : "";
-        st.checkbox.checked = Boolean(st.item.checkedByDefault && st.select.value);
+    const arch = el("section", "nbg-xref-section");
+    const archTools = el("div", "nbg-table-toolbar");
+    const search = el("input", "nbg-target-input nbg-search");
+    search.type = "search";
+    search.placeholder = "Search Arch by drawing, folder or ZIP";
+    search.setAttribute("aria-label", search.placeholder);
+    search.addEventListener("keydown", event => {
+      if (event.key === "Enter") event.preventDefault();
+    });
+    const availabilityFilter = el("select", "nbg-availability");
+    availabilityFilter.setAttribute("aria-label", "Filter Arch drawings");
+    availabilityFilter.add(new Option("All drawings", ""));
+    availabilityFilter.add(new Option("New only", "new"));
+    availabilityFilter.add(new Option("Selected only", "selected"));
+    const clearAdds = button("nbg-link-btn", "Clear additions");
+    const results = el("span", "nbg-count-badge");
+    const packageFilter = el("select", "nbg-package");
+    packageFilter.setAttribute("aria-label", "Arch package");
+    packageFilter.add(new Option("All packages", ""));
+    for (const pkg of candidatesByPkg.keys()) packageFilter.add(new Option(pkg, pkg));
+    packageFilter.addEventListener("change", filterArch);
+    archTools.append(search, packageFilter, availabilityFilter);
+    const archWrap = el("div", "nbg-table-wrap");
+    const archTable = el("table", "nbg-table nbg-arch-table");
+    const archHead = el("thead");
+    const headings = el("tr");
+    for (const label of ["Add", "Arch drawing", "Modified", "Availability"]) {
+      headings.append(el("th", "", label));
+    }
+    archHead.append(headings);
+    const archRows = el("tbody");
+    const emptyArch = el("p", "nbg-arch-empty");
+    archTable.append(archHead, archRows);
+    archWrap.append(archTable, emptyArch);
+    const archFoot = el("div", "nbg-arch-foot");
+    archFoot.append(results, el("span", "", "Attach new files separately in AutoCAD."), clearAdds);
+    arch.append(archTools, archWrap, archFoot);
+    body.append(arch);
+
+    function showArch(active) {
+      section.hidden = active;
+      arch.hidden = !active;
+      replaceMode.setAttribute("aria-pressed", String(!active));
+      addMode.setAttribute("aria-pressed", String(active));
+    }
+    replaceMode.addEventListener("click", () => showArch(false));
+    addMode.addEventListener("click", () => { showArch(true); search.focus(); });
+    showArch(!items.length);
+
+    function filterArch() {
+      const query = search.value.trim().toLowerCase();
+      let visible = 0;
+      for (const st of additions) {
+        st.tr.hidden = (availabilityFilter.value === "selected" && !st.checkbox.checked) ||
+          (availabilityFilter.value === "new" && st.exists) ||
+          (packageFilter.value && (st.cand.package || "(Arch root)") !== packageFilter.value) || !st.path.includes(query);
+        if (!st.tr.hidden) visible++;
+      }
+      results.textContent = `${visible} of ${additions.length}`;
+      emptyArch.hidden = visible > 0;
+      emptyArch.textContent = !additions.length ? "No Arch drawings found. Use Pick Files Manually."
+        : availabilityFilter.value ? "No matches. Choose All drawings to see more files."
+        : "No drawings match this search.";
+    }
+    search.addEventListener("input", filterArch);
+    availabilityFilter.addEventListener("change", filterArch);
+    for (const cand of preview.candidates || []) {
+      const tr = el("tr");
+      const checkCell = el("td", "nbg-check-cell");
+      const checkbox = el("input");
+      checkbox.type = "checkbox";
+      checkbox.setAttribute("aria-label", `Add ${cand.relativePath}`);
+      checkCell.append(checkbox);
+      const sourceCell = el("td");
+      sourceCell.title = cand.relativePath;
+      sourceCell.append(el("div", "nbg-xref-title", cand.fileName),
+        el("div", "nbg-subtext", cand.relativePath.slice(0, -cand.fileName.length).replace(/[\\/]+$/, "") || "Arch"));
+      const targetInput = el("input", "nbg-target-input");
+      targetInput.value = cand.targetBaseName || cand.baseName;
+      targetInput.spellcheck = false;
+      targetInput.setAttribute("aria-label", `Save ${cand.relativePath} as`);
+      targetInput.addEventListener("input", refreshPlan);
+      const exists = existingNames.has(targetBase(targetInput).toLowerCase() + ".dwg");
+      const availability = el("td", exists ? "nbg-subtext" : "nbg-new", exists ? "In Xrefs" : "New");
+      availability.title = targetInput.value + ".dwg";
+      tr.append(checkCell, sourceCell, el("td", "nbg-subtext", cand.fileModifiedAt?.slice(0, 10) || "—"), availability);
+      archRows.append(tr);
+      const syncRow = () => {
+        tr.classList.toggle("nbg-row-checked", checkbox.checked);
+        targetInput.disabled = !checkbox.checked;
+      };
+      syncRow();
+      checkbox.addEventListener("change", () => {
+        syncRow();
+        filterArch();
+        updateSummary();
+        if (checkbox.checked) planList.scrollTop = planList.scrollHeight;
       });
+      tr.addEventListener("click", event => {
+        if (!event.target.closest("input, button")) checkbox.click();
+      });
+      additions.push({ tr, checkbox, targetInput, cand, syncRow, exists, path: cand.relativePath.toLowerCase() });
+    }
+    clearAdds.addEventListener("click", () => {
+      additions.forEach(st => { st.checkbox.checked = false; st.syncRow(); });
+      availabilityFilter.value = "";
+      filterArch();
       updateSummary();
     });
-    btnAllMatched.addEventListener("click", () => {
-      rowStates.forEach((st) => {
-        if (st.select.value) st.checkbox.checked = true;
-      });
-      updateSummary();
-    });
-    btnClear.addEventListener("click", () => {
-      rowStates.forEach((st) => {
-        st.checkbox.checked = false;
-      });
+    filterArch();
+
+    bulk.addEventListener("change", () => {
+      for (const st of rowStates) {
+        if (bulk.value === "reset") {
+          st.select.value = candidatesById.has(st.item.selectedCandidateId) ? st.item.selectedCandidateId : "";
+          st.checkbox.checked = Boolean(st.item.checkedByDefault && st.select.value);
+          st.targetInput.value = st.item.targetBaseName || st.item.xrefName || "";
+        } else if (bulk.value) {
+          st.checkbox.checked = bulk.value === "select" && Boolean(st.select.value);
+        }
+      }
+      bulk.value = "";
       updateSummary();
     });
 
@@ -54781,6 +44979,7 @@ function confirmNewBackgroundsPlan(preview) {
       ["purge", "Purge unused"],
       ["audit", "Audit & fix errors"],
       ["hatchColor", "Non-wall hatches → Color 9"],
+      ["matchLayerState", "Match existing layer state (new layers → Green)"],
     ];
     const cleanInputs = {};
     optDefs.forEach(([key, labelText]) => {
@@ -54795,11 +44994,18 @@ function confirmNewBackgroundsPlan(preview) {
     const cleanupNote = el(
       "p",
       "nbg-subtext nbg-cleanup-note",
-      "Nested model-space XREFs are bound and exploded on temporary copies; your current Xrefs files are archived, not overwritten."
+      "Cleanup runs on temporary copies. Only replaced files move to the archive."
     );
     cleanupBar.append(cleanupTitle, cleanupGrid, cleanupNote);
-    body.append(cleanupBar);
-    form.append(body);
+    const cleanupBtn = button("nbg-utility", "", () => openPanel("Cleanup options", cleanupBar));
+    const describeCleanup = () => {
+      const enabled = Object.values(cleanInputs).filter(input => input.checked).length;
+      cleanupBtn.replaceChildren(icon("M3 7h4m4 0h10M3 17h10m4 0h4 M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"),
+        "Cleanup options", el("span", "nbg-total", enabled + "/" + optDefs.length));
+    };
+    cleanupBar.addEventListener("change", describeCleanup);
+    describeCleanup();
+    plan.append(cleanupBtn);
 
     // Footer
     const footer = el("footer", "nbg-footer");
@@ -54828,33 +45034,38 @@ function confirmNewBackgroundsPlan(preview) {
     });
 
     const showRowError = (st, message) => {
-      if (st.tr.hidden) {
-        activeFilter = "all";
-        Object.entries(filterButtons).forEach(([k, entry]) => {
-          entry.btn.setAttribute("aria-pressed", k === "all" ? "true" : "false");
-        });
-        updateSummary();
-      }
       errorEl.textContent = message;
-      st.tr.classList.add("nbg-row-error");
-      st.tr.scrollIntoView({ block: "nearest" });
-      setTimeout(() => st.tr.classList.remove("nbg-row-error"), 2400);
+      st.editor.entry.scrollIntoView({ block: "nearest" });
+      st.targetInput.focus();
     };
+
+    const INVALID_WIN_FILENAME_RE = /[<>:"/\\|?*\x00-\x1f]/;
+    const RESERVED_WIN_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const approvedSources = [];
       const seenTargets = new Set();
-      for (const st of rowStates) {
+      for (const st of [...rowStates, ...additions]) {
         if (!st.checkbox.checked) continue;
-        const cand = candidatesById.get(st.select.value);
+        const cand = st.cand || candidatesById.get(st.select.value);
         if (!cand || !cand.source) {
-          showRowError(st, `Choose a replacement Arch file for ${st.item.xrefName} or uncheck it.`);
+          showRowError(st, "Choose a valid Arch file or uncheck this row.");
           return;
         }
-        const rawTarget = (st.targetInput.value || "").trim().replace(/\.dwg$/i, "");
+        const rawTarget = targetBase(st.targetInput);
         if (!rawTarget) {
-          showRowError(st, `Enter a file name to save ${st.item.xrefName} as.`);
+          showRowError(st, `Enter a file name to save ${cand.fileName} as.`);
+          st.targetInput.focus();
+          return;
+        }
+        if (INVALID_WIN_FILENAME_RE.test(rawTarget)) {
+          showRowError(st, `'${rawTarget}' contains characters Windows does not allow in file names (< > : " / \\ | ? *).`);
+          st.targetInput.focus();
+          return;
+        }
+        if (/[. ]$/.test(rawTarget) || rawTarget === "." || rawTarget === ".." || RESERVED_WIN_NAME_RE.test(rawTarget)) {
+          showRowError(st, `'${rawTarget}' is not a valid Windows file name.`);
           st.targetInput.focus();
           return;
         }
@@ -54864,19 +45075,25 @@ function confirmNewBackgroundsPlan(preview) {
           st.targetInput.focus();
           return;
         }
+        if (st.cand && existingNames.has(targetKey + ".dwg")) {
+          showRowError(st, `'${rawTarget}.dwg' already exists in Xrefs. Choose a new name.`);
+          st.targetInput.focus();
+          return;
+        }
         seenTargets.add(targetKey);
         const sourcePayload = {
           ...cand.source,
           projectRoot: cand.source.projectRoot || preview.projectRoot || "",
           targetName: rawTarget,
         };
+        if (st.cand) sourcePayload.addOnly = true;
         if (preview.xrefsFolder) {
           sourcePayload.targetDir = preview.xrefsFolder;
         }
         approvedSources.push(sourcePayload);
       }
       if (!approvedSources.length) {
-        errorEl.textContent = "Select at least one background to archive and prepare.";
+        errorEl.textContent = "Select at least one background to prepare.";
         return;
       }
       const selectedCleanOptions = {};

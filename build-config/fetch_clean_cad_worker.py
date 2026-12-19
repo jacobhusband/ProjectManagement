@@ -17,25 +17,33 @@ import io
 import shutil
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
 
-PLUGIN_VERSION = "v0.4.0"
+PLUGIN_VERSION = "v0.5.0"
 PLUGIN_URL = (
-    "https://github.com/jacobhusband/ElectricalCommands/releases/download/"
-    f"{PLUGIN_VERSION}/ElectricalCommands-{PLUGIN_VERSION}.zip"
+    "https://github.com/jacobhusband/ACIES-Ribbon/releases/download/"
+    f"{PLUGIN_VERSION}/AciesRibbon-{PLUGIN_VERSION}.zip"
 )
-PLUGIN_SHA256 = "cd7ae6ecbf04e2ecd7ae2573c8cd183c983b0b5f8e6c19f47262162447331222"
+PLUGIN_SHA256 = "b18625eb088005192793c0ff13f9347775f6fb154813ede90ec0056f5c8233c4"
 FRAMEWORKS = ("net48", "net8.0-windows")
 WORKER_DLL = "AutoCADCommands.CleanCADCommands.dll"
 # The bundle's other command DLLs are separate plugins Clean Drawings never loads.
 OTHER_COMMAND_PREFIX = "autocadcommands."
-# Libraries shipped in ElectricalCommands for Excel/OpenXML commands that CleanCADCommands does not reference.
+# Libraries shipped in AciesRibbon for Excel/OpenXML and desktop-only PDF/ImageMagick/PowerPoint commands
+# that headless ACIESCLEANJOB does not reference (headless uses native AutoCAD -PDFIMPORT and System.Drawing).
 UNUSED_WORKER_DLLS = frozenset({
     "documentformat.openxml.dll",
     "documentformat.openxml.framework.dll",
     "microsoft.office.interop.excel.dll",
+    "spire.pdf.dll",
+    "magick.native-q16-x64.dll",
+    "magick.net.core.dll",
+    "magick.net-q16-x64.dll",
+    "office.dll",
+    "microsoft.office.interop.powerpoint.dll",
 })
 VERSION_FILE = "version.txt"
 
@@ -64,7 +72,7 @@ def worker_files(names):
             continue
         if filename.startswith(OTHER_COMMAND_PREFIX) and filename != WORKER_DLL.lower():
             continue
-        if filename in UNUSED_WORKER_DLLS:
+        if filename.startswith("aciesribbon") or filename in UNUSED_WORKER_DLLS:
             continue
         picked[name] = (framework, PurePosixPath(*relative))
     return picked
@@ -89,9 +97,25 @@ def extract(archive_bytes, target):
             if not (staging / framework / WORKER_DLL).is_file():
                 raise ValueError(f"Plugin release {PLUGIN_VERSION} has no {framework}/{WORKER_DLL}")
         (staging / VERSION_FILE).write_text(PLUGIN_VERSION + "\n", encoding="utf-8")
+        # Windows may briefly hold newly extracted DLLs open while scanning them.
+        previous = staging.with_name(staging.name + ".previous")
         if target.exists():
-            shutil.rmtree(target)
-        staging.rename(target)
+            target.rename(previous)
+        try:
+            for attempt in range(11):
+                try:
+                    staging.rename(target)
+                    break
+                except PermissionError:
+                    if attempt == 10:
+                        raise
+                    time.sleep(0.25)
+        except Exception:
+            if previous.exists():
+                previous.rename(target)
+            raise
+        if previous.exists():
+            shutil.rmtree(previous, ignore_errors=True)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -120,9 +144,12 @@ def main(argv):
     if is_current(target):
         print(f"Clean Drawings worker {PLUGIN_VERSION} already in {target}")
         return 0
-    print(f"Downloading Clean Drawings worker from {PLUGIN_URL}")
-    with urllib.request.urlopen(PLUGIN_URL, timeout=300) as response:
-        archive_bytes = response.read()
+    local = Path(__file__).resolve().parents[2] / "AciesRibbon" / "dist" / f"AciesRibbon-{PLUGIN_VERSION}.zip"
+    archive_bytes = local.read_bytes() if local.is_file() else b""
+    if hashlib.sha256(archive_bytes).hexdigest() != PLUGIN_SHA256:
+        print(f"Downloading Clean Drawings worker from {PLUGIN_URL}")
+        with urllib.request.urlopen(PLUGIN_URL, timeout=300) as response:
+            archive_bytes = response.read()
     extract(archive_bytes, target)
     print(f"Clean Drawings worker {PLUGIN_VERSION} copied to {target}")
     return 0

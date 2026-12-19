@@ -95,7 +95,7 @@ import main as main_module
 from main import Api
 
 
-ELECTRICAL_COMMANDS_ROOT = REPO_ROOT.parent / "ElectricalCommands"
+ELECTRICAL_COMMANDS_ROOT = REPO_ROOT.parent / "AciesRibbon" / "src"
 
 
 class ProjectChecklistBackendTests(unittest.TestCase):
@@ -192,7 +192,7 @@ class ProjectChecklistBackendTests(unittest.TestCase):
 
 @unittest.skipUnless(
     ELECTRICAL_COMMANDS_ROOT.is_dir(),
-    "Cross-repo contract test: needs the sibling ElectricalCommands checkout",
+    "Cross-repo contract test: needs the sibling AciesRibbon checkout",
 )
 class ProjectChecklistMetadataTests(unittest.TestCase):
     def test_autocad_command_and_description_metadata_exist(self):

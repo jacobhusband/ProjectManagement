@@ -249,6 +249,57 @@ class PrepareXrefsCoreTests(unittest.TestCase):
             for color in report.read_text().splitlines():
                 self.assertIn(color.strip(), ('nil', '256'))
 
+    def test_match_layer_state_preserves_existing_layers_and_colors_new_layers_green(self):
+        with tempfile.TemporaryDirectory(prefix='acies-xref-laymatch-') as temporary:
+            project = Path(temporary)
+            arch = project / 'Arch'
+            xrefs = project / 'Xrefs'
+            arch.mkdir()
+            xrefs.mkdir()
+            # Existing background: A-LIGHT is red (1) & frozen/off; A-WALL is color 8.
+            self.fixture(
+                xrefs,
+                'A08-08 (E).dwg',
+                '(command "_.-LAYER" "_New" "A-LIGHT,A-WALL" "_Color" "1" "A-LIGHT" "_Color" "8" "A-WALL" "_Off" "A-LIGHT" "_Freeze" "A-LIGHT" "")\n'
+                '(command "_.LINE" "0,0" "1,0" "")',
+            )
+            # Incoming background: A-LIGHT (yellow), A-WALL (white), plus brand-new A-NEW (magenta).
+            source = self.fixture(
+                arch,
+                'A08-08.dwg',
+                '(command "_.-LAYER" "_Make" "A-LIGHT" "_Color" "2" "A-LIGHT" "")\n'
+                '(command "_.LINE" "0,0" "1,0" "")\n'
+                '(command "_.-LAYER" "_Make" "A-WALL" "_Color" "7" "A-WALL" "")\n'
+                '(command "_.LINE" "1,0" "2,0" "")\n'
+                '(command "_.-LAYER" "_Make" "A-NEW" "_Color" "6" "A-NEW" "")\n'
+                '(command "_.LINE" "2,0" "3,0" "")',
+            )
+            output = self.run_tool(source, set_by_layer=True)
+            self.assertNotIn('failed to process', output, output)
+            self.assertIn('Verified clean on reopen', output, output)
+            self.assertIn('colored 1 new layer(s) green (ACI 3)', output, output)
+            target = xrefs / 'A08-08 (E).dwg'
+            report = project / 'layers.txt'
+            self.core(
+                project,
+                f'''(setq f (open "{report.as_posix()}" "w"))
+(foreach nm '("A-LIGHT" "A-WALL" "A-NEW")
+  (setq l (tblsearch "LAYER" nm))
+  (write-line (strcat nm "|" (itoa (cdr (assoc 62 l))) "|" (itoa (cdr (assoc 70 l)))) f))
+(close f)''',
+                target,
+            )
+            rows = {
+                parts[0]: (int(parts[1]), int(parts[2]))
+                for parts in (line.split('|') for line in report.read_text().splitlines())
+            }
+            # Negative DXF 62 means layer is OFF; bit 1 in DXF 70 means FROZEN.
+            self.assertEqual(-1, rows['A-LIGHT'][0])
+            self.assertEqual(1, rows['A-LIGHT'][1] & 1)
+            self.assertEqual(8, rows['A-WALL'][0])
+            self.assertEqual(3, rows['A-NEW'][0])
+            self.assertEqual(0, rows['A-NEW'][1] & 1)
+
 
 if __name__ == '__main__':
     unittest.main()

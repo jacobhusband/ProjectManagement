@@ -1,10 +1,13 @@
 """Links and updates must not let content inside the window launch arbitrary programs."""
 import hashlib
+import io
+import json
 import os
 import sys
 import tempfile
 import types
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -138,83 +141,92 @@ class LinkOpeningSecurityTests(unittest.TestCase):
         self.assertEqual(2, confirm.call_count)
 
 
-class _FakeDownload:
-    def __init__(self, body):
-        self.body = body
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def raise_for_status(self):
-        return None
-
-    def iter_content(self, chunk_size=8192):
-        yield self.body
-
-
 class AppUpdaterSecurityTests(unittest.TestCase):
+    """The updater installs only the archive the office server manifest names and vouches for."""
+
     def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="acies-upd-sec-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.server_dir = root / "server" / "_acies-scheduler"
+        self.server_dir.mkdir(parents=True)
+        self.app_dir = root / "ACIES Scheduler"
+        self.app_dir.mkdir()
+        self.exe = self.app_dir / "ACIES Scheduler.exe"
+        self.exe.write_bytes(b"old")
+
         self.api = Api.__new__(Api)
-        self.api.app_update_repo = "jacobhusband/ProjectManagement"
-        self.api.app_installer_name = "acies-scheduler-setup-test.exe"
-        self.installer = b"installer bytes"
-        self.release_url = (
-            "https://github.com/jacobhusband/ProjectManagement/releases/download/v9.9.9/"
-            "acies-scheduler-setup.exe"
-        )
+        self.api.app_version = "1.0.0"
+        self.archive = self._portable_zip()
+
+        for patcher in (
+            patch.dict(os.environ, {"ACIES_UPDATE_SERVER_DIR": str(self.server_dir)}),
+            patch.object(main_module.sys, "frozen", True, create=True),
+            patch.object(main_module.sys, "executable", str(self.exe)),
+            patch.object(main_module.threading, "Thread"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("ACIES_SERVER_PAYLOAD_DIR", None)
         popen = patch.object(main_module.subprocess, "Popen")
         self.popen = popen.start()
         self.addCleanup(popen.stop)
-        self.addCleanup(
-            lambda: (Path(tempfile.gettempdir()) / self.api.app_installer_name).unlink(missing_ok=True)
-        )
 
-    def _release(self, digest=""):
-        return {"download_url": self.release_url, "digest": digest, "latest_version": "9.9.9"}
+    @staticmethod
+    def _portable_zip():
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("ACIES Scheduler/ACIES Scheduler.exe", b"new")
+            archive.writestr("ACIES Scheduler/acies-pdf-tools.exe", b"helper")
+        return buffer.getvalue()
 
-    def test_updater_downloads_the_published_installer_not_a_url_from_the_page(self):
-        requested = []
+    def _publish(self, *, zip_name="acies-scheduler-9.9.9-abcd1234.zip", sha256=None):
+        (self.server_dir / Path(zip_name).name).write_bytes(self.archive)
+        (self.server_dir / "manifest.json").write_text(json.dumps({
+            "version": "9.9.9",
+            "buildId": "9.9.9-abcd1234",
+            "zipFile": zip_name,
+            "zipBytes": len(self.archive),
+            "sha256": sha256 or hashlib.sha256(self.archive).hexdigest(),
+        }), encoding="utf-8")
 
-        def fake_get(url, **kwargs):
-            requested.append(url)
-            return _FakeDownload(self.installer)
+    def _cleanup_result(self, result):
+        if result.get("archive_path"):
+            Path(result["archive_path"]).unlink(missing_ok=True)
+        if self.popen.call_args:
+            Path(self.popen.call_args.args[0][-1]).unlink(missing_ok=True)
 
-        with patch.object(Api, "_fetch_latest_release", return_value=self._release()), \
-                patch.object(main_module.requests, "get", side_effect=fake_get):
+    def test_updater_installs_the_server_archive_not_a_url_from_the_page(self):
+        self._publish()
+        with patch.object(main_module.requests, "get") as get:
             result = self.api.download_and_install_app_update("https://evil.example/payload.exe")
+        self._cleanup_result(result)
 
         self.assertEqual("success", result["status"])
-        self.assertEqual([self.release_url], requested)
+        get.assert_not_called()
         self.popen.assert_called_once()
 
-    def test_updater_refuses_downloads_from_outside_the_release_repo(self):
-        release = self._release()
-        release["download_url"] = "https://evil.example/acies-scheduler-setup.exe"
-        with patch.object(Api, "_fetch_latest_release", return_value=release), \
-                patch.object(main_module.requests, "get") as get:
-            result = self.api.download_and_install_app_update()
-
-        self.assertEqual("error", result["status"])
-        get.assert_not_called()
-        self.popen.assert_not_called()
-
-    def test_updater_does_not_run_an_installer_that_fails_the_digest_check(self):
-        with patch.object(Api, "_fetch_latest_release", return_value=self._release("sha256:" + "0" * 64)), \
-                patch.object(main_module.requests, "get", return_value=_FakeDownload(self.installer)):
-            result = self.api.download_and_install_app_update()
+    def test_updater_refuses_an_archive_outside_the_server_folder(self):
+        self._publish(zip_name="..\\..\\acies-scheduler-evil.zip")
+        result = self.api.download_and_install_app_update()
 
         self.assertEqual("error", result["status"])
         self.popen.assert_not_called()
-        self.assertFalse((Path(tempfile.gettempdir()) / self.api.app_installer_name).exists())
 
-    def test_updater_runs_an_installer_that_matches_the_digest(self):
-        digest = "sha256:" + hashlib.sha256(self.installer).hexdigest()
-        with patch.object(Api, "_fetch_latest_release", return_value=self._release(digest)), \
-                patch.object(main_module.requests, "get", return_value=_FakeDownload(self.installer)):
-            result = self.api.download_and_install_app_update()
+    def test_updater_does_not_run_an_archive_that_fails_the_checksum(self):
+        self._publish(sha256="0" * 64)
+        leftovers_before = set(Path(tempfile.gettempdir()).glob("acies-scheduler-update-*.zip"))
+        result = self.api.download_and_install_app_update()
+
+        self.assertEqual("error", result["status"])
+        self.popen.assert_not_called()
+        leftovers_after = set(Path(tempfile.gettempdir()).glob("acies-scheduler-update-*.zip"))
+        self.assertEqual(leftovers_before, leftovers_after)
+
+    def test_updater_runs_an_archive_that_matches_the_checksum(self):
+        self._publish()
+        result = self.api.download_and_install_app_update()
+        self._cleanup_result(result)
 
         self.assertEqual("success", result["status"])
         self.popen.assert_called_once()

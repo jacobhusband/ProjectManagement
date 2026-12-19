@@ -78,76 +78,6 @@ function industryAgo(isoString) {
 }
 
 // ---------------------------------------------------------------------------
-// PAGES — reference notes as index cards
-// ---------------------------------------------------------------------------
-
-// The card ordinal, reset at the top of every list render so the numbers read
-// 01, 02, 03 down the grid.
-let industryPageOrdinal = 0;
-
-// The design gives each card a section kicker. The page record carries no
-// taxonomy, so the kicker states what the page actually is — a written page or
-// a canvas — rather than inventing a category for it.
-function industryPageKind(page) {
-  return isCanvasPage(page?.page) ? "Canvas" : "Page";
-}
-
-function decorateGlobalPageCard(card, page) {
-  if (!card || card.dataset.industryReady === "true") return card;
-  card.dataset.industryReady = "true";
-
-  industryPageOrdinal += 1;
-  const head = el("div", { className: "pg-head" }, [
-    industryKick(industryPageKind(page), "pg-kind"),
-    industryKick(String(industryPageOrdinal).padStart(2, "0"), "pg-no"),
-  ]);
-  card.insertBefore(head, card.firstChild);
-
-  // The mockup also stamps an author on the meta rule; page records don't
-  // store one, so the rule carries only the edit time we actually know.
-  const edited = industryAgo(page?.page?.updatedAt);
-  const meta = el("div", { className: "pg-meta" }, [
-    industryKick(edited ? `Edited ${edited}` : "Not yet edited"),
-    el("div", { className: "pg-meta-spacer" }),
-  ]);
-  const del = card.querySelector(".tab-delete-icon");
-  if (del) card.insertBefore(meta, del);
-  else card.appendChild(meta);
-
-  return card;
-}
-
-// The count reads as a kicker beside the title, the way the register states
-// its total.
-function updateGlobalPagesCount() {
-  const header = document.querySelector("#notes-panel .global-pages-header");
-  if (!header) return;
-  const total = Array.isArray(globalPages) ? globalPages.length : 0;
-  let countEl = header.querySelector(".global-pages-count");
-  if (!countEl) {
-    countEl = industryKick("", "global-pages-count");
-    const title = header.querySelector(".section-title");
-    if (title) title.after(countEl);
-    else header.insertBefore(countEl, header.firstChild);
-  }
-  countEl.textContent = total
-    ? `${industryPlural(total, "reference note")}`
-    : "No reference notes yet";
-}
-
-function installPagesIndustryLayer() {
-  industryWrap("createGlobalPageCard", (original, page, searchQuery) =>
-    decorateGlobalPageCard(original(page, searchQuery), page)
-  );
-  industryWrap("renderGlobalPagesView", (original) => {
-    industryPageOrdinal = 0;
-    const result = original();
-    updateGlobalPagesCount();
-    return result;
-  });
-}
-
-// ---------------------------------------------------------------------------
 // TOOLS — a parts catalog
 // ---------------------------------------------------------------------------
 
@@ -162,8 +92,8 @@ const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
   toolCleanDrawings: "Makes clean CAD copies with a checked titleblock, ready to send out.",
   toolOpenCadFiles: "Opens the project's CAD DWG sheets directly in AutoCAD.",
   toolTitleblock: "Finds and opens the project's titleblock DWG directly in AutoCAD.",
+  toolOpenServerFolder: "Opens the project's server folder in File Explorer, even while working locally.",
   toolCopyProjectLocally: "Syncs selected project folders locally and reconciles changes with the server.",
-  toolPanelScheduleStudio: "Extracts panel schedules from photos or PDFs and builds Excel schedules with AI.",
   toolCreateNarrativeTemplate: "Draft changes by sheet in the Word template using current and previous drawings.",
   toolCreatePlanCheckTemplate: "Draft a Word response for each plan check comment using selected references.",
   toolSubmittal: "Check a contractor package against project documents and propose PDF markups.",
@@ -171,22 +101,10 @@ const INDUSTRY_TOOL_CAPTIONS = Object.freeze({
   toolStartProject: "Copies the electrical CAD templates, Panels workbook and standard folders into a new project.",
   toolBackupDrawings: "Backs up the discipline folders and XREFs to a dated Archive folder before you change them.",
   toolWireSizer: "Sizes conductors and checks voltage drop and conduit fill.",
-  toolLightingSchedule: "Preview",
-  toolTitle24Compliance: "Preview",
-  toolSymbolCounter: "Counts repeated symbols across PDF drawings from a selected sample.",
-  toolPanelScheduleManager: "Reads, edits, and checks project Excel panel schedule workbooks.",
-  toolPanelScheduleExport: "Exports Excel panel schedules to Markdown or JSON for review and AI.",
-  toolCircuitBreaker: "Checks breaker sizing and trip settings against NEC requirements.",
 });
 
 const ELECTRICAL_ONLY_TOOL_IDS = new Set([
-  "toolPanelScheduleStudio",
-  "toolPanelScheduleManager",
-  "toolPanelScheduleExport",
   "toolWireSizer",
-  "toolCircuitBreaker",
-  "toolLightingSchedule",
-  "toolTitle24Compliance",
 ]);
 
 function getActiveDisciplineLabel() {
@@ -206,7 +124,7 @@ function getIndustryToolCaption(cardId) {
   if (cardId === "toolStartProject") {
     return discLower === "electrical"
       ? INDUSTRY_TOOL_CAPTIONS.toolStartProject
-      : `Copies the ${discLower} CAD templates and standard folders into a new project.`;
+      : "Electrical only. Switch to E in the header to set up a new project.";
   }
   const base = INDUSTRY_TOOL_CAPTIONS[cardId] || "";
   if (base && discLower !== "electrical" && ELECTRICAL_ONLY_TOOL_IDS.has(cardId)) {
@@ -215,12 +133,22 @@ function getIndustryToolCaption(cardId) {
   return base;
 }
 
+function syncDisciplineBlockedToolCard(card) {
+  if (!card || card.id !== "toolStartProject") return;
+  const blocked = getActiveDisciplineLabel().toLowerCase() !== "electrical";
+  card.classList.toggle("is-discipline-blocked", blocked);
+  if (blocked) card.setAttribute("aria-disabled", "true");
+  else card.removeAttribute("aria-disabled");
+}
+
 window.refreshIndustryToolCaptions = function refreshIndustryToolCaptions() {
   document.querySelectorAll("#tools-panel .tool-card").forEach((card) => {
     const captionEl = card.querySelector(".tl-caption");
     const next = getIndustryToolCaption(card.id);
     if (captionEl && next) captionEl.textContent = next;
+    syncDisciplineBlockedToolCard(card);
   });
+  document.getElementById("toolsCatalog")?.dispatchEvent(new Event("tools-captions-changed"));
 };
 
 function decorateToolCard(card) {
@@ -229,10 +157,13 @@ function decorateToolCard(card) {
   if (!info) return; // script.js has not built the wrappers yet
   card.dataset.industryReady = "true";
 
+  const category = card.closest(".tools-section")?.querySelector(".tools-section-title");
+  if (category) info.appendChild(el("span", { className: "tool-category", textContent: category.textContent }));
   const caption = getIndustryToolCaption(card.id);
   if (caption && !info.querySelector(".tl-caption")) {
     info.appendChild(el("div", { className: "tl-caption", textContent: caption }));
   }
+  syncDisciplineBlockedToolCard(card);
 
   // Every tool in the catalogue carries a mark. A card with no drawn icon gets
   // the monogram the design uses in its place, so the column still lines up.
@@ -294,7 +225,7 @@ function updateToolsSectionCounts() {
         : String(rows.length);
       return;
     }
-    count.textContent = String(section.querySelectorAll(".tool-card").length);
+    count.textContent = String(section.querySelectorAll(".tool-card:not(.filtered-out)").length);
   });
   updateToolsPluginsShortcutBadge();
 }
@@ -313,27 +244,14 @@ function updateToolsPluginsShortcutBadge() {
   }
 }
 
-// The preview band is drawn as a caution plate: a hatched rail, the note, then
-// the dashed cells.
-function buildUnderConstructionPlate() {
-  const section = document.querySelector(
-    "#tools-panel .tools-section-under-construction"
-  );
-  if (!section || section.dataset.industryPlateReady === "true") return;
-  const grid = section.querySelector(".tools-grid");
-  if (!grid) return;
-  section.dataset.industryPlateReady = "true";
 
-  const banner = section.querySelector(".tools-warning-banner");
-  const main = el("div", { className: "tools-uc-main" });
-  if (banner) main.appendChild(banner);
-  main.appendChild(grid);
-
-  const body = el("div", { className: "tools-uc-body" }, [
-    el("div", { className: "tools-uc-rail hatch" }),
-    main,
-  ]);
-  section.appendChild(body);
+// One open layout: every tool shows, grouped by section. Captions change with
+// the active discipline, so the section counts are restated when they do.
+function initToolsCatalog() {
+  const catalog = document.getElementById("toolsCatalog");
+  if (!catalog || catalog.dataset.initialized) return;
+  catalog.dataset.initialized = "true";
+  catalog.addEventListener("tools-captions-changed", updateToolsSectionCounts);
 }
 
 function decorateToolsPanel() {
@@ -342,8 +260,8 @@ function decorateToolsPanel() {
   document
     .querySelectorAll("#tools-panel .tool-card")
     .forEach((card) => decorateToolCard(card));
-  buildUnderConstructionPlate();
-  updateToolsSectionCounts();
+  initToolsCatalog();
+  document.getElementById("toolsCatalog")?.dispatchEvent(new Event("tools-captions-changed"));
   // Keep each card's last-run line under the caption added above.
   if (typeof updateToolCardContextLines === "function") updateToolCardContextLines();
 }
@@ -656,7 +574,6 @@ function installTimesheetsIndustryLayer() {
 // ---------------------------------------------------------------------------
 
 function installShellIndustryLayer() {
-  installPagesIndustryLayer();
   installToolsIndustryLayer();
   installTimesheetsIndustryLayer();
   decorateToolsPanel();
@@ -679,16 +596,7 @@ function installModernWorkspaceMenus() {
     if (title) filters.prepend(title); // CSS order keeps it first if the search moves in later
     heading.hidden = true;
     const actions = document.getElementById("projectsAttentionBtn")?.parentElement;
-    const help = document.getElementById("projectsHelpBtn");
     if (actions) {
-      for (const id of ["statsBtn", "projectsWidthToggle"]) {
-        const button = document.getElementById(id);
-        if (!button) continue;
-        button.classList.add("projects-toolbar-icon");
-        if (help?.parentElement === actions) actions.insertBefore(button, help);
-        else actions.appendChild(button);
-      }
-      help?.classList.add("projects-toolbar-icon");
       const add = document.getElementById("quickNew");
       if (add) {
         add.classList.add("projects-new-btn");
@@ -698,11 +606,27 @@ function installModernWorkspaceMenus() {
     }
   }
   const menus = [];
-  function group(id, label, anchor, controls) {
+  // A ··· summary like Timesheets' more menu, built without innerHTML.
+  function createMoreIcon() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    for (const [key, value] of [["width", "18"], ["height", "18"], ["viewBox", "0 0 24 24"], ["fill", "currentColor"], ["aria-hidden", "true"]]) {
+      svg.setAttribute(key, value);
+    }
+    for (const cx of ["5", "12", "19"]) {
+      const dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("cx", cx);
+      dot.setAttribute("cy", "12");
+      dot.setAttribute("r", "1.6");
+      svg.appendChild(dot);
+    }
+    return svg;
+  }
+  function group(id, label, anchor, controls, { icon = "cog" } = {}) {
     if (!anchor) return;
     const details = el("details", { id, className: "modern-action-menu" });
     const summary = el("summary", { "aria-label": label, title: label });
-    const cog = document.querySelector("#settingsBtn svg")?.cloneNode(true);
+    const cog = icon === "more" ? createMoreIcon() : document.querySelector("#settingsBtn svg")?.cloneNode(true);
     if (cog) {
       cog.setAttribute("aria-hidden", "true");
       summary.appendChild(cog);
@@ -754,6 +678,13 @@ function installModernWorkspaceMenus() {
     ["projectsHideEmptyColumnsToggle", "Hide empty columns"],
     ["columnConfigBtn", "Configure columns"],
   ]);
+  // Projects keeps search, filters, view and New project in view; the
+  // occasional actions share one ··· menu, as on Timesheets.
+  group("projectsMoreMenu", "More project actions", document.getElementById("quickNew"), [
+    ["statsBtn", "Statistics"],
+    ["projectsWidthToggle", "Wide layout"],
+    ["projectsHelpBtn", "Help"],
+  ], { icon: "more" });
   const columns = document.getElementById("columnConfigMenu");
   if (panel && columns) {
     columns.classList.add("modern-board-option");

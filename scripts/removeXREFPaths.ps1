@@ -10,6 +10,7 @@ param(
   [int]$Purge = 1,
   [int]$Audit = 1,
   [int]$HatchColor = 1,
+  [int]$MatchLayerState = 1,
   [int]$BindExplode = 1,
   [int]$SkipAcad = 0
 )
@@ -46,8 +47,10 @@ if ([string]::IsNullOrEmpty($acadCore) -or -not (Test-Path -LiteralPath $acadCor
 }
 
 $acadFramework = if ([Diagnostics.FileVersionInfo]::GetVersionInfo($acadCore).FileMajorPart -ge 25) { 'net8.0-windows' } else { 'net48' }
-$dll = Join-Path $scriptRoot "PrepareXrefs-bin\$acadFramework\PrepareXrefs.dll"
-if (-not (Test-Path -LiteralPath $dll -PathType Leaf) -and $acadFramework -eq 'net8.0-windows') {
+$prepareXrefsDll = Join-Path $scriptRoot "PrepareXrefs-bin\$acadFramework\PrepareXrefs.dll"
+$hasPrepareXrefsDll = Test-Path -LiteralPath $prepareXrefsDll -PathType Leaf
+$dll = $prepareXrefsDll
+if (-not $hasPrepareXrefsDll -and $acadFramework -eq 'net8.0-windows') {
   $dll = Join-Path $scriptRoot "StripRefPaths.dll"
 }
 
@@ -72,8 +75,21 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   if ($PSBoundParameters.ContainsKey('Purge')) { $argsList += @("-Purge", $Purge) }
   if ($PSBoundParameters.ContainsKey('Audit')) { $argsList += @("-Audit", $Audit) }
   if ($PSBoundParameters.ContainsKey('HatchColor')) { $argsList += @("-HatchColor", $HatchColor) }
+  if ($PSBoundParameters.ContainsKey('MatchLayerState')) { $argsList += @("-MatchLayerState", $MatchLayerState) }
   if ($PSBoundParameters.ContainsKey('SkipAcad')) { $argsList += @("-SkipAcad", $SkipAcad) }
-  $child = Start-Process -FilePath $ps -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $ps
+  $psi.Arguments = ($argsList -join ' ')
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+  $child = [System.Diagnostics.Process]::Start($psi)
+  $outTask = $child.StandardOutput.ReadToEndAsync()
+  $errTask = $child.StandardError.ReadToEndAsync()
+  $child.WaitForExit()
+  if ($outTask.Result) { [Console]::Out.Write($outTask.Result) }
+  if ($errTask.Result) { [Console]::Error.Write($errTask.Result) }
   exit $child.ExitCode
 }
 
@@ -178,7 +194,13 @@ function Move-FileToArchive {
   $timestamp = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
   $archiveName = "{0}_{1}{2}" -f $item.BaseName, $timestamp, $item.Extension
   $archivePath = Join-Path -Path $archiveDir -ChildPath $archiveName
-  Move-Item -LiteralPath $item.FullName -Destination $archivePath -Force
+  $suffix = 2
+  while (Test-Path -LiteralPath $archivePath) {
+    $archiveName = "{0}_{1}_{2}{3}" -f $item.BaseName, $timestamp, $suffix, $item.Extension
+    $archivePath = Join-Path -Path $archiveDir -ChildPath $archiveName
+    $suffix++
+  }
+  Move-Item -LiteralPath $item.FullName -Destination $archivePath
   Write-Host "PROGRESS: $Message $archiveName"
   return $archivePath
 }
@@ -358,6 +380,7 @@ function New-FileSourceItem {
     EntryName = ""
     ProjectRoot = ""
     DisplayPath = [IO.Path]::GetFullPath($Path)
+    AddOnly = $false
     TargetName = ""
     TargetDir = ""
   }
@@ -417,6 +440,7 @@ function Read-SourceManifest {
         EntryName = $entryName
         ProjectRoot = if ($entry.projectRoot) { [IO.Path]::GetFullPath([string]$entry.projectRoot) } else { "" }
         DisplayPath = $displayPath
+        AddOnly = $entry.addOnly -eq $true
         TargetName = $targetName
         TargetDir = $targetDir
       }
@@ -438,6 +462,7 @@ function Read-SourceManifest {
     if ($entry.displayPath) {
       $item.DisplayPath = [string]$entry.displayPath
     }
+    $item.AddOnly = $entry.addOnly -eq $true
     if ($entry.targetName) {
       $item.TargetName = [string]$entry.targetName
     }
@@ -594,6 +619,24 @@ function Resolve-SourceItemToWorkingSource {
   }
 }
 
+function ConvertFrom-AcadStreamBytes {
+  param([byte[]]$Bytes)
+
+  if (-not $Bytes -or $Bytes.Length -eq 0) { return "" }
+  # AutoCAD Core Console emits UTF-16LE (often without BOM) when stdout is redirected.
+  $sampleLen = [Math]::Min($Bytes.Length, 256)
+  $zeroOdd = 0
+  $oddCount = 0
+  for ($b = 1; $b -lt $sampleLen; $b += 2) {
+    $oddCount++
+    if ($Bytes[$b] -eq 0) { $zeroOdd++ }
+  }
+  if ($oddCount -gt 0 -and ($zeroOdd / $oddCount) -ge 0.25) {
+    return [Text.Encoding]::Unicode.GetString($Bytes) -replace "`0", ''
+  }
+  return [Text.Encoding]::UTF8.GetString($Bytes) -replace "`0", ''
+}
+
 function Invoke-AcadCoreScript {
   param(
     [Parameter(Mandatory = $true)][string]$AcadCorePath,
@@ -616,8 +659,10 @@ function Invoke-AcadCoreScript {
     foreach ($key in $Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$Environment[$key] }
 
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $stdoutMs = New-Object System.IO.MemoryStream
+    $stderrMs = New-Object System.IO.MemoryStream
+    $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutMs)
+    $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrMs)
 
     $timedOut = $false
     if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
@@ -625,10 +670,13 @@ function Invoke-AcadCoreScript {
       try { $proc.Kill() } catch {}
       $proc.WaitForExit()
     }
+    try { [void]$stdoutTask.Wait(5000) } catch {}
+    try { [void]$stderrTask.Wait(5000) } catch {}
 
     # Stderr is merged into the output so the Python wrapper can catch errors.
-    # accoreconsole emits UTF-16 output; strip embedded NULs so pattern matching works.
-    $raw = ($stdoutTask.Result + "`n" + $stderrTask.Result) -replace "`0", ''
+    $raw = (ConvertFrom-AcadStreamBytes $stdoutMs.ToArray()) + "`n" + (ConvertFrom-AcadStreamBytes $stderrMs.ToArray())
+    $stdoutMs.Dispose()
+    $stderrMs.Dispose()
     $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
     if ($timedOut) {
       $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($DwgPath)) and was terminated."
@@ -682,11 +730,15 @@ function Invoke-AcadCoreScriptBatch {
           foreach ($key in $job.Environment.Keys) { $psi.EnvironmentVariables[$key] = [string]$job.Environment[$key] }
         }
         $proc = [System.Diagnostics.Process]::Start($psi)
+        $stdoutMs = New-Object System.IO.MemoryStream
+        $stderrMs = New-Object System.IO.MemoryStream
         $active.Add([pscustomobject]@{
           Job        = $job
           Proc       = $proc
-          StdoutTask = $proc.StandardOutput.ReadToEndAsync()
-          StderrTask = $proc.StandardError.ReadToEndAsync()
+          StdoutMs   = $stdoutMs
+          StderrMs   = $stderrMs
+          StdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutMs)
+          StderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrMs)
           StartedAt  = [DateTime]::UtcNow
           Isolation  = $isolation.Folder
         })
@@ -711,7 +763,11 @@ function Invoke-AcadCoreScriptBatch {
           try { $slot.Proc.WaitForExit() } catch {}
         }
 
-        $raw = ($slot.StdoutTask.Result + "`n" + $slot.StderrTask.Result) -replace "`0", ''
+        try { [void]$slot.StdoutTask.Wait(5000) } catch {}
+        try { [void]$slot.StderrTask.Wait(5000) } catch {}
+        $raw = (ConvertFrom-AcadStreamBytes $slot.StdoutMs.ToArray()) + "`n" + (ConvertFrom-AcadStreamBytes $slot.StderrMs.ToArray())
+        $slot.StdoutMs.Dispose()
+        $slot.StderrMs.Dispose()
         $output = @($raw -split "`r?`n" | Where-Object { $_.Length -gt 0 })
         if ($timedOut) {
           $output += "PROGRESS: ERROR: AutoCAD Core Console did not finish within $TimeoutSeconds second(s) for $([IO.Path]::GetFileName($slot.Job.DwgPath)) and was terminated."
@@ -732,6 +788,8 @@ function Invoke-AcadCoreScriptBatch {
     # Stopped early: end the AutoCAD processes still running and drop their profiles.
     foreach ($slot in @($active | ForEach-Object { $_ })) {
       try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill(); $slot.Proc.WaitForExit() } } catch {}
+      try { $slot.StdoutMs.Dispose() } catch {}
+      try { $slot.StderrMs.Dispose() } catch {}
       try { $slot.Proc.Dispose() } catch {}
       Remove-AcadIsolationProfile -Folder $slot.Isolation
     }
@@ -743,13 +801,38 @@ function Invoke-AcadCoreScriptBatch {
 function Get-AuditErrorCount {
   param([string[]]$OutputLines)
 
-  # Returns the error count from the last AUDIT summary line, or $null if none seen.
+  # Sum all AUDIT summary counts in the output (returns $null if none seen) so an
+  # earlier auto-recovery audit on open cannot be masked by a subsequent 0-error AUDIT.
   $count = $null
   foreach ($line in @($OutputLines)) {
     $match = [regex]::Match($line, '(?i)Total errors found(?: during audit)?\s+(\d+)')
-    if ($match.Success) { $count = [int]$match.Groups[1].Value }
+    if ($match.Success) {
+      $value = [int]$match.Groups[1].Value
+      $count = if ($null -eq $count) { $value } else { $count + $value }
+    }
   }
   return $count
+}
+
+function Get-AcadRecoverySignal {
+  param([string[]]$OutputLines)
+
+  # Core Console silently salvages damaged drawings on open and discards corrupt
+  # objects before verify_AUDIT.scr runs _.AUDIT N. Detect any recovery signal so
+  # a file requiring RECOVER in AutoCAD can never pass reopen verification.
+  $patterns = @(
+    'Salvaged database from drawing',
+    'Drawing recovery\.',
+    'Object discarded',
+    'Error\s+\d+\s*\(e[A-Za-z0-9]+\)',
+    'Invalid objects\s+[1-9]\d*'
+  )
+  foreach ($line in @($OutputLines)) {
+    foreach ($pattern in $patterns) {
+      if ($line -match $pattern) { return $line.Trim() }
+    }
+  }
+  return $null
 }
 
 function Get-AcadOutputFailureSignal {
@@ -773,8 +856,13 @@ function Get-AcadOutputFailureSignal {
 }
 
 Write-Host "PROGRESS: Staging cleanup commands..."
-# Stage AutoLISP CLEANUP command so each drawing is tidied after ref paths are stripped
-$lisp = Join-Path $env:TEMP "cleanup_tmp.lsp"
+$sourceTempRoot = Join-Path $env:TEMP ("acies-clean-xrefs-sources-" + [guid]::NewGuid().ToString("N"))
+$script:xrefExtractedArchives = @{}
+New-Item -Path $sourceTempRoot -ItemType Directory -Force | Out-Null
+
+# Stage run-scoped AutoLISP & .scr files inside $sourceTempRoot so concurrent runs
+# never overwrite each other's settings and temp scripts are always cleaned up.
+$lisp = Join-Path $sourceTempRoot "cleanup_tmp.lsp"
 $setByLayerBlock = ""
 if ($SetByLayer) {
   $setByLayerBlock = @'
@@ -870,18 +958,22 @@ $setByLayerBlock$hatchBlock$purgeBlock$auditBlock
 [IO.File]::WriteAllText($lisp, $lispContent, [Text.Encoding]::Default)
 
 # Make .scr that runs the requested steps
-$script = Join-Path $env:TEMP "run_STRIP.scr"
+$script = Join-Path $sourceTempRoot "run_STRIP.scr"
 $lispPathForScript = ($lisp -replace '\\', '/')
 # Core Console shows no dialogs, so profile-backed FILEDIA/CMDDIA are left alone.
 # Both tool files load first, so SECURELOAD is the user's again before any drawing work.
 $runCleanup = $SetByLayer -or $Purge -or $Audit -or $HatchColor
+$runSanitizeOle = $hasPrepareXrefsDll
+$runMatchLayerState = $MatchLayerState -and $hasPrepareXrefsDll
 $loadLines = @()
-if ($StripXrefs) { $loadLines += @("_.NETLOAD", "`"$dll`"") }
+if ($StripXrefs -or $runSanitizeOle -or $runMatchLayerState) { $loadLines += @("_.NETLOAD", "`"$dll`"") }
 if ($runCleanup) { $loadLines += "(load `"$lispPathForScript`")" }
 $scriptLines = @("CMDECHO 1")
 if ($loadLines.Count -gt 0) { $scriptLines += Get-AcadTrustedLoadScriptLines -LoadLines $loadLines }
+if ($runSanitizeOle) { $scriptLines += "PURGEDEGENERATEOLE" }
 if ($StripXrefs) { $scriptLines += "STRIPREFPATHS" }
 if ($runCleanup) { $scriptLines += "CLEANUP" }
+if ($runMatchLayerState) { $scriptLines += "MATCHLAYERSTATE" }
 
 $scriptLines += "_.QSAVE"
 $scriptLines += "_.QUIT"
@@ -894,7 +986,7 @@ $scriptContent = ($scriptLines -join "`r`n") + "`r`n"
 # Reopening alone can mark the database modified (xref re-resolution, regen),
 # so QUIT must be followed by "_Y" to answer the "Really want to discard all
 # changes?" prompt; without it accoreconsole waits on that prompt forever.
-$verifyScript = Join-Path $env:TEMP "verify_AUDIT.scr"
+$verifyScript = Join-Path $sourceTempRoot "verify_AUDIT.scr"
 $verifyContent = (@(
   "CMDECHO 1",
   "_.AUDIT",
@@ -970,17 +1062,16 @@ Write-Host "PROGRESS: Processing $($sourceItems.Count) file(s)..."
 
 $disciplineShort = Get-DisciplineShort $DisciplineShort
 $failed = @()
+$failedReasons = New-Object 'System.Collections.Generic.List[string]'
 $processed = @()
 $comparisonPairs = @()
 $i = 0
-$sourceTempRoot = Join-Path $env:TEMP ("acies-clean-xrefs-sources-" + [guid]::NewGuid().ToString("N"))
-$script:xrefExtractedArchives = @{}
-New-Item -Path $sourceTempRoot -ItemType Directory -Force | Out-Null
 $outputFolder = ""
 try {
   # Phase 1: Resolve all sources and stage disposable copies for parallel PrepareXrefs.
   $resolvedItems = New-Object 'System.Collections.Generic.List[object]'
   $prepareJobs = New-Object 'System.Collections.Generic.List[object]'
+  $seenTargets = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
   foreach ($sourceItem in $sourceItems) {
     $i++
@@ -1087,6 +1178,13 @@ try {
         $targetName = "{0} ({1})" -f $targetBase, $disciplineShort
       }
       $targetPath = Join-Path -Path $targetDir -ChildPath "$targetName.dwg"
+      if ($sourceItem.AddOnly -and (-not $stagedInXrefs -or $archiveSelectedSource -or (Test-Path -LiteralPath $targetPath))) {
+        throw "Cannot add '$targetName.dwg'. Choose an unused name in Xrefs."
+      }
+      $normalizedTargetKey = [IO.Path]::GetFullPath($targetPath)
+      if (-not $seenTargets.Add($normalizedTargetKey)) {
+        throw "Duplicate output filename '$targetName.dwg' in $targetDir. Rename or remove the duplicate selection."
+      }
 
       $itemKey = "item_$i"
       $prepareOutput = ""
@@ -1126,6 +1224,7 @@ try {
         SourcePath            = $sourcePath
         WorkingPath           = $workingPath
         TargetDir             = $targetDir
+        AddOnly               = $sourceItem.AddOnly
         TargetName            = $targetName
         TargetBase            = $targetBase
         TargetPath            = $targetPath
@@ -1136,8 +1235,10 @@ try {
       })
     }
     catch {
-      Write-Host "PROGRESS: ERROR: Failed to prepare $name - $_"
+      $reason = "Failed to prepare $name - $_"
+      Write-Host "PROGRESS: ERROR: $reason"
       $failed += $displayPath
+      $failedReasons.Add($reason)
     }
   }
 
@@ -1148,146 +1249,339 @@ try {
     $prepareResults = Invoke-AcadCoreScriptBatch -AcadCorePath $acadCore -Jobs @($prepareJobs | ForEach-Object { $_ }) -MaxConcurrency 4
   }
 
-  # Phase 2: Archive & move prepared files into Xrefs serially (collision-safe).
-  $cleanQueue = New-Object 'System.Collections.Generic.List[object]'
-  foreach ($entry in @($resolvedItems | ForEach-Object { $_ })) {
-    $comparisonPairCandidate = $null
-    try {
-      $transferSource = $entry.SourcePath
-      if ($BindExplode -and -not $SkipAcad) {
-        $prepareRun = $prepareResults[$entry.Key]
-        if ($null -eq $prepareRun -or $prepareRun.ExitCode -ne 0 -or
-            -not (Test-Path -LiteralPath ($entry.PrepareOutput + '.ready')) -or
-            -not (Test-Path -LiteralPath $entry.PrepareOutput)) {
-          throw 'Binding/exploding failed. Existing Xrefs and source drawings have been preserved. See AutoCAD output above.'
+  if ($SkipAcad) {
+    # SkipAcad mode (unit tests): archive & promote directly without AutoCAD processing.
+    foreach ($entry in @($resolvedItems | ForEach-Object { $_ })) {
+      $stagedIncomingPath = ""
+      $archivedSelectedSourcePath = ""
+      $comparisonOldPath = ""
+      try {
+        $workingPath = $entry.SourcePath
+        if ($entry.StagedInXrefs) {
+          $workingPath = New-IncomingWorkingCopy -SourcePath $entry.SourcePath -TargetDir $entry.TargetDir -SourceLabel $entry.StageLabel
+          $stagedIncomingPath = $workingPath
+          if ($entry.ArchiveSelectedSource) {
+            $archivedSelectedSourcePath = Move-FileToArchive -FilePath $entry.SourcePath -ArchiveRoot $entry.TargetDir -Message "Archived selected Xrefs source to"
+            if ([string]::Equals(
+                [IO.Path]::GetFullPath($entry.SourcePath),
+                [IO.Path]::GetFullPath($entry.TargetPath),
+                [StringComparison]::OrdinalIgnoreCase
+              )) {
+              $comparisonOldPath = $archivedSelectedSourcePath
+            }
+          }
+          Write-Host "PROGRESS: Final target in Xrefs: $([IO.Path]::GetFileName($entry.TargetPath))"
         }
-        $transferSource = $entry.PrepareOutput
-        foreach ($line in @($prepareRun.Output)) {
-          $keptMatch = [regex]::Match([string]$line, '^ACIES_XREF_KEPT:\s*(.+?)\s*$')
-          if (-not $keptMatch.Success) { continue }
-          $keptSource = $keptMatch.Groups[1].Value
+
+        $existing = if (-not $entry.AddOnly) {
+          Get-ChildItem -LiteralPath $entry.TargetDir -File |
+            Where-Object { $_.Extension -ieq ".dwg" -and $_.BaseName -ieq $entry.TargetName }
+        }
+        Write-Host "PROGRESS: Checking exact target-name collisions for '$($entry.TargetName)' in $($entry.TargetDir)"
+        foreach ($item in $existing) {
+          if ($item.FullName -ne $workingPath) {
+            $archivedCollisionPath = Move-FileToArchive -FilePath $item.FullName -ArchiveRoot $entry.TargetDir -Message "Archived existing file to"
+            if ($item.Extension -ieq ".dwg") {
+              $comparisonOldPath = $archivedCollisionPath
+            }
+          }
+        }
+
+        if ($workingPath -ne $entry.TargetPath) {
+          if ($entry.AddOnly) {
+            # Fail without overwriting if a file appeared after review.
+            [IO.File]::Move($workingPath, $entry.TargetPath)
+          } else {
+            Move-Item -LiteralPath $workingPath -Destination $entry.TargetPath -Force
+          }
+          $workingPath = $entry.TargetPath
+          $stagedIncomingPath = ""
+        }
+        if ([string]::IsNullOrWhiteSpace($outputFolder)) {
+          $outputFolder = Split-Path -Parent ([IO.Path]::GetFullPath($workingPath))
+        }
+        if (
+          -not [string]::IsNullOrWhiteSpace($comparisonOldPath) -and
+          (Test-Path -LiteralPath $comparisonOldPath -PathType Leaf) -and
+          (Test-Path -LiteralPath $workingPath -PathType Leaf)
+        ) {
+          $comparisonPairs += [pscustomobject]@{
+            NewPath = [IO.Path]::GetFullPath($workingPath)
+            OldPath = [IO.Path]::GetFullPath($comparisonOldPath)
+            Label   = $entry.TargetBase
+          }
+        }
+        $i = $entry.Index
+        Write-Host "PROGRESS: Processing $i of $($sourceItems.Count): $([IO.Path]::GetFileName($workingPath))"
+        Write-Host "PROGRESS: SkipAcad enabled. Skipping accoreconsole execution for $([IO.Path]::GetFileName($workingPath))."
+        $processed += $workingPath
+      }
+      catch {
+        if (-not [string]::IsNullOrWhiteSpace($stagedIncomingPath) -and (Test-Path -LiteralPath $stagedIncomingPath -PathType Leaf)) {
+          Remove-Item -LiteralPath $stagedIncomingPath -Force -ErrorAction SilentlyContinue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($archivedSelectedSourcePath) -and
+            (Test-Path -LiteralPath $archivedSelectedSourcePath -PathType Leaf) -and
+            -not (Test-Path -LiteralPath $entry.SourcePath -PathType Leaf)) {
+          Move-Item -LiteralPath $archivedSelectedSourcePath -Destination $entry.SourcePath -ErrorAction SilentlyContinue
+        }
+        $reason = "Failed to prepare $($entry.Name) - $_"
+        Write-Host "PROGRESS: ERROR: $reason"
+        $failed += $entry.DisplayPath
+        $failedReasons.Add($reason)
+      }
+    }
+  }
+  else {
+    # Phase 2: Validate PrepareXrefs results and copy to temp staging files.
+    # Live Xrefs/ files are NOT archived or replaced until cleanup AND reopen AUDIT pass.
+    $cleanQueue = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($entry in @($resolvedItems | ForEach-Object { $_ })) {
+      try {
+        $transferSource = $entry.SourcePath
+        $keptSources = @()
+        if ($BindExplode) {
+          $prepareRun = $prepareResults[$entry.Key]
+          if ($null -eq $prepareRun -or $prepareRun.ExitCode -ne 0 -or
+              -not (Test-Path -LiteralPath ($entry.PrepareOutput + '.ready')) -or
+              -not (Test-Path -LiteralPath $entry.PrepareOutput)) {
+            $prepErr = ""
+            if ($null -ne $prepareRun) {
+              $errLine = @($prepareRun.Output) | Where-Object { $_ -match '^PROGRESS:\s*ERROR:\s*(.+)$' } | Select-Object -Last 1
+              if ($errLine) { $prepErr = ([string]$errLine -replace '^PROGRESS:\s*ERROR:\s*', '').Trim() }
+            }
+            if ($prepErr) {
+              throw "Binding/exploding failed ($prepErr). Existing Xrefs and source drawings have been preserved."
+            }
+            throw 'Binding/exploding failed. Existing Xrefs and source drawings have been preserved. See AutoCAD output above.'
+          }
+          $transferSource = $entry.PrepareOutput
+          foreach ($line in @($prepareRun.Output)) {
+            $keptMatch = [regex]::Match([string]$line, '^ACIES_XREF_KEPT:\s*(.+?)\s*$')
+            if ($keptMatch.Success) { $keptSources += $keptMatch.Groups[1].Value }
+          }
+        }
+
+        $stageDir = Join-Path $sourceTempRoot ("stage-" + [guid]::NewGuid().ToString('N'))
+        New-Item -Path $stageDir -ItemType Directory -Force | Out-Null
+        $stagedCleanPath = Join-Path -Path $stageDir -ChildPath ([IO.Path]::GetFileName($entry.TargetPath))
+        Copy-Item -LiteralPath $transferSource -Destination $stagedCleanPath -Force
+
+        $cleanQueue.Add([pscustomobject]@{
+          Key         = $entry.Key
+          Entry       = $entry
+          StagedPath  = $stagedCleanPath
+          KeptSources = $keptSources
+        })
+      }
+      catch {
+        $reason = "Failed to prepare $($entry.Name) - $_"
+        Write-Host "PROGRESS: ERROR: $reason"
+        $failed += $entry.DisplayPath
+        $failedReasons.Add($reason)
+      }
+    }
+
+    # Phase 3: Run main cleanup (PURGEDEGENERATEOLE, StripRefPaths, SetByLayer, HatchColor, Purge, Audit) on temp copies.
+    $verifiedQueue = New-Object 'System.Collections.Generic.List[object]'
+    if ($cleanQueue.Count -gt 0) {
+      $cleanJobs = @($cleanQueue | ForEach-Object {
+        $jobEnv = @{}
+        if ($runMatchLayerState) {
+          $existingTarget = $_.Entry.TargetPath
+          if (-not [string]::IsNullOrWhiteSpace($existingTarget) -and (Test-Path -LiteralPath $existingTarget -PathType Leaf)) {
+            $jobEnv['ACIES_EXISTING_XREF_PATH'] = [IO.Path]::GetFullPath($existingTarget)
+          }
+        }
+        [pscustomobject]@{
+          Key         = $_.Key
+          DwgPath     = $_.StagedPath
+          ScriptPath  = $script
+          Environment = $jobEnv
+        }
+      })
+      $cleanResults = Invoke-AcadCoreScriptBatch -AcadCorePath $acadCore -Jobs $cleanJobs -MaxConcurrency 4
+      foreach ($item in @($cleanQueue | ForEach-Object { $_ })) {
+        $acadRun = $cleanResults[$item.Key]
+        $workingName = [IO.Path]::GetFileName($item.Entry.TargetPath)
+        $auditErrors = Get-AuditErrorCount -OutputLines $acadRun.Output
+        if ($null -ne $auditErrors -and $auditErrors -gt 0) {
+          Write-Host "PROGRESS: WARNING: AUDIT found and fixed $auditErrors error(s) in $workingName."
+        }
+        $failureSignal = Get-AcadOutputFailureSignal -OutputLines $acadRun.Output
+        if ($acadRun.ExitCode -ne 0) {
+          Write-AcadOutputTail -Label $workingName -Lines $acadRun.Output
+          $reason = "AutoCAD Core Console exited with code $($acadRun.ExitCode) for $workingName. Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        elseif ($failureSignal) {
+          Write-AcadOutputTail -Label $workingName -Lines $acadRun.Output
+          $reason = "AutoCAD reported a problem while processing $workingName - $failureSignal. Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        else {
+          $verifiedQueue.Add($item)
+        }
+      }
+    }
+
+    # Phase 4: Reopen each cleaned temp copy and run a read-only AUDIT before touching Xrefs/.
+    $promoteQueue = New-Object 'System.Collections.Generic.List[object]'
+    if ($verifiedQueue.Count -gt 0) {
+      Write-Host "PROGRESS: Verifying $($verifiedQueue.Count) drawing(s) reopen cleanly..."
+      $verifyJobs = @()
+      for ($vi = 0; $vi -lt $verifiedQueue.Count; $vi++) {
+        $verifyJobs += [pscustomobject]@{
+          Key        = "verify_$vi"
+          DwgPath    = $verifiedQueue[$vi].StagedPath
+          ScriptPath = $verifyScript
+        }
+      }
+      $verifyResults = Invoke-AcadCoreScriptBatch -AcadCorePath $acadCore -Jobs $verifyJobs -MaxConcurrency 4
+      for ($vi = 0; $vi -lt $verifiedQueue.Count; $vi++) {
+        $item = $verifiedQueue[$vi]
+        $name = [IO.Path]::GetFileName($item.Entry.TargetPath)
+        $verifyRun = $verifyResults["verify_$vi"]
+        $recoverySignal = Get-AcadRecoverySignal -OutputLines $verifyRun.Output
+        $verifyErrors = Get-AuditErrorCount -OutputLines $verifyRun.Output
+        if ($verifyRun.ExitCode -ne 0) {
+          Write-AcadOutputTail -Label $name -Lines $verifyRun.Output
+          $reason = "$name failed to reopen for verification (exit code $($verifyRun.ExitCode)). Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        elseif ($recoverySignal) {
+          Write-AcadOutputTail -Label $name -Lines $verifyRun.Output
+          $reason = "$name required drawing recovery on reopen ($recoverySignal). Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        elseif ($null -eq $verifyErrors) {
+          Write-AcadOutputTail -Label $name -Lines $verifyRun.Output
+          $reason = "Could not read AUDIT results while verifying $name. Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        elseif ($verifyErrors -gt 0) {
+          Write-AcadOutputTail -Label $name -Lines $verifyRun.Output
+          $reason = "$name still reports $verifyErrors AUDIT error(s) on reopen. Existing Xrefs were preserved."
+          Write-Host "PROGRESS: ERROR: $reason"
+          $failed += $item.Entry.DisplayPath
+          $failedReasons.Add($reason)
+        }
+        else {
+          Write-Host "PROGRESS: Verified clean on reopen: $name"
+          $promoteQueue.Add($item)
+        }
+      }
+    }
+
+    # Phase 5: Only verified drawings archive & replace existing Xrefs/ files (with rollback on error).
+    foreach ($item in @($promoteQueue | ForEach-Object { $_ })) {
+      $entry = $item.Entry
+      $stagedIncomingPath = ""
+      $archivedSelectedSourcePath = ""
+      $archivedCollisionPaths = New-Object 'System.Collections.Generic.List[object]'
+      $comparisonOldPath = ""
+      try {
+        foreach ($keptSource in @($item.KeptSources)) {
           $keptTarget = Join-Path -Path $entry.TargetDir -ChildPath ([IO.Path]::GetFileName($keptSource))
           if ((Test-Path -LiteralPath $keptSource -PathType Leaf) -and -not (Test-Path -LiteralPath $keptTarget)) {
             Copy-Item -LiteralPath $keptSource -Destination $keptTarget
             Write-Host "PROGRESS: Copied attached XREF to Xrefs: $([IO.Path]::GetFileName($keptSource))"
           }
         }
-      }
 
-      $workingPath = $entry.WorkingPath
-      $stagedIncomingPath = ""
-      $comparisonOldPath = ""
-      if ($entry.StagedInXrefs) {
-        $workingPath = New-IncomingWorkingCopy -SourcePath $transferSource -TargetDir $entry.TargetDir -SourceLabel $entry.StageLabel
-        $stagedIncomingPath = $workingPath
-        if ($entry.ArchiveSelectedSource) {
-          $archivedSelectedSourcePath = Move-FileToArchive -FilePath $entry.SourcePath -ArchiveRoot $entry.TargetDir -Message "Archived selected Xrefs source to"
-          if ([string]::Equals(
-              [IO.Path]::GetFullPath($entry.SourcePath),
-              [IO.Path]::GetFullPath($entry.TargetPath),
-              [StringComparison]::OrdinalIgnoreCase
-            )) {
-            $comparisonOldPath = $archivedSelectedSourcePath
+        $workingPath = $item.StagedPath
+        if ($entry.StagedInXrefs -or ($item.StagedPath -ne $entry.SourcePath)) {
+          $label = if ($entry.StageLabel) { $entry.StageLabel } else { 'prepared source' }
+          $workingPath = New-IncomingWorkingCopy -SourcePath $item.StagedPath -TargetDir $entry.TargetDir -SourceLabel $label
+          $stagedIncomingPath = $workingPath
+        }
+        if ($entry.StagedInXrefs) {
+          if ($entry.ArchiveSelectedSource) {
+            $archivedSelectedSourcePath = Move-FileToArchive -FilePath $entry.SourcePath -ArchiveRoot $entry.TargetDir -Message "Archived selected Xrefs source to"
+            if ([string]::Equals(
+                [IO.Path]::GetFullPath($entry.SourcePath),
+                [IO.Path]::GetFullPath($entry.TargetPath),
+                [StringComparison]::OrdinalIgnoreCase
+              )) {
+              $comparisonOldPath = $archivedSelectedSourcePath
+            }
+          }
+          Write-Host "PROGRESS: Final target in Xrefs: $([IO.Path]::GetFileName($entry.TargetPath))"
+        }
+
+        $existing = if (-not $entry.AddOnly) {
+          Get-ChildItem -LiteralPath $entry.TargetDir -File |
+            Where-Object { $_.Extension -ieq ".dwg" -and $_.BaseName -ieq $entry.TargetName }
+        }
+        Write-Host "PROGRESS: Checking exact target-name collisions for '$($entry.TargetName)' in $($entry.TargetDir)"
+        foreach ($existingItem in $existing) {
+          if ($existingItem.FullName -ne $workingPath) {
+            $origPath = $existingItem.FullName
+            $archivedCollisionPath = Move-FileToArchive -FilePath $origPath -ArchiveRoot $entry.TargetDir -Message "Archived existing file to"
+            $archivedCollisionPaths.Add([pscustomobject]@{ Orig = $origPath; Archived = $archivedCollisionPath })
+            if ($existingItem.Extension -ieq ".dwg") {
+              $comparisonOldPath = $archivedCollisionPath
+            }
           }
         }
-        Write-Host "PROGRESS: Final target in Xrefs: $([IO.Path]::GetFileName($entry.TargetPath))"
-      }
-      elseif ($transferSource -ne $entry.SourcePath) {
-        $workingPath = New-IncomingWorkingCopy -SourcePath $transferSource -TargetDir $entry.TargetDir -SourceLabel 'prepared source'
-        $stagedIncomingPath = $workingPath
-      }
 
-      $existing = Get-ChildItem -LiteralPath $entry.TargetDir -File |
-        Where-Object { $_.Extension -ieq ".dwg" -and $_.BaseName -ieq $entry.TargetName }
-      Write-Host "PROGRESS: Checking exact target-name collisions for '$($entry.TargetName)' in $($entry.TargetDir)"
-      foreach ($item in $existing) {
-        if ($item.FullName -ne $workingPath) {
-          $archivedCollisionPath = Move-FileToArchive -FilePath $item.FullName -ArchiveRoot $entry.TargetDir -Message "Archived existing file to"
-          if ($item.Extension -ieq ".dwg") {
-            $comparisonOldPath = $archivedCollisionPath
+        if ($workingPath -ne $entry.TargetPath) {
+          if ($entry.AddOnly) {
+            # Fail without overwriting if a file appeared after review.
+            [IO.File]::Move($workingPath, $entry.TargetPath)
+          } else {
+            Move-Item -LiteralPath $workingPath -Destination $entry.TargetPath -Force
+          }
+          $workingPath = $entry.TargetPath
+          $stagedIncomingPath = ""
+        }
+        if ([string]::IsNullOrWhiteSpace($outputFolder)) {
+          $outputFolder = Split-Path -Parent ([IO.Path]::GetFullPath($workingPath))
+        }
+
+        if (
+          -not [string]::IsNullOrWhiteSpace($comparisonOldPath) -and
+          (Test-Path -LiteralPath $comparisonOldPath -PathType Leaf) -and
+          (Test-Path -LiteralPath $workingPath -PathType Leaf)
+        ) {
+          $comparisonPairs += [pscustomobject]@{
+            NewPath = [IO.Path]::GetFullPath($workingPath)
+            OldPath = [IO.Path]::GetFullPath($comparisonOldPath)
+            Label   = $entry.TargetBase
           }
         }
-      }
-
-      if ($workingPath -ne $entry.TargetPath) {
-        Move-Item -LiteralPath $workingPath -Destination $entry.TargetPath -Force
-        $workingPath = $entry.TargetPath
-        $stagedIncomingPath = ""
-      }
-      if ([string]::IsNullOrWhiteSpace($outputFolder)) {
-        $outputFolder = Split-Path -Parent ([IO.Path]::GetFullPath($workingPath))
-      }
-
-      if (
-        -not [string]::IsNullOrWhiteSpace($comparisonOldPath) -and
-        (Test-Path -LiteralPath $comparisonOldPath -PathType Leaf) -and
-        (Test-Path -LiteralPath $workingPath -PathType Leaf)
-      ) {
-        $comparisonPairCandidate = [pscustomobject]@{
-          NewPath = [IO.Path]::GetFullPath($workingPath)
-          OldPath = [IO.Path]::GetFullPath($comparisonOldPath)
-          Label   = $entry.TargetBase
-        }
-      }
-
-      $i = $entry.Index
-      Write-Host "PROGRESS: Processing $i of $($sourceItems.Count): $([IO.Path]::GetFileName($workingPath))"
-      if ($SkipAcad) {
-        Write-Host "PROGRESS: SkipAcad enabled. Skipping accoreconsole execution for $([IO.Path]::GetFileName($workingPath))."
-        if ($null -ne $comparisonPairCandidate) { $comparisonPairs += $comparisonPairCandidate }
-        continue
-      }
-
-      $cleanQueue.Add([pscustomobject]@{
-        Key             = $entry.Key
-        WorkingPath     = $workingPath
-        ComparisonPair  = $comparisonPairCandidate
-      })
-    }
-    catch {
-      if (
-        -not [string]::IsNullOrWhiteSpace($stagedIncomingPath) -and
-        (Test-Path -LiteralPath $stagedIncomingPath -PathType Leaf)
-      ) {
-        Remove-Item -LiteralPath $stagedIncomingPath -Force -ErrorAction SilentlyContinue
-      }
-      Write-Host "PROGRESS: ERROR: Failed to prepare $($entry.Name) - $_"
-      $failed += $entry.DisplayPath
-    }
-  }
-
-  # Phase 3: Run main cleanup (StripRefPaths, SetByLayer, HatchColor, Purge, Audit) in parallel.
-  if ($cleanQueue.Count -gt 0) {
-    $cleanJobs = @($cleanQueue | ForEach-Object {
-      [pscustomobject]@{
-        Key        = $_.Key
-        DwgPath    = $_.WorkingPath
-        ScriptPath = $script
-      }
-    })
-    $cleanResults = Invoke-AcadCoreScriptBatch -AcadCorePath $acadCore -Jobs $cleanJobs -MaxConcurrency 4
-    foreach ($item in @($cleanQueue | ForEach-Object { $_ })) {
-      $acadRun = $cleanResults[$item.Key]
-      $workingPath = $item.WorkingPath
-      $workingName = [IO.Path]::GetFileName($workingPath)
-      $auditErrors = Get-AuditErrorCount -OutputLines $acadRun.Output
-      if ($null -ne $auditErrors -and $auditErrors -gt 0) {
-        Write-Host "PROGRESS: WARNING: AUDIT found and fixed $auditErrors error(s) in $workingName."
-      }
-      $failureSignal = Get-AcadOutputFailureSignal -OutputLines $acadRun.Output
-      if ($acadRun.ExitCode -ne 0) {
-        Write-AcadOutputTail -Label $workingName -Lines $acadRun.Output
-        Write-Host "PROGRESS: ERROR: AutoCAD Core Console exited with code $($acadRun.ExitCode) for $workingName."
-        $failed += $workingPath
-      }
-      elseif ($failureSignal) {
-        Write-AcadOutputTail -Label $workingName -Lines $acadRun.Output
-        Write-Host "PROGRESS: ERROR: AutoCAD reported a problem while processing $workingName - $failureSignal"
-        $failed += $workingPath
-      }
-      else {
+        $i = $entry.Index
+        Write-Host "PROGRESS: Processing $i of $($sourceItems.Count): $([IO.Path]::GetFileName($workingPath))"
         $processed += $workingPath
-        if ($null -ne $item.ComparisonPair) { $comparisonPairs += $item.ComparisonPair }
+      }
+      catch {
+        if (-not [string]::IsNullOrWhiteSpace($stagedIncomingPath) -and (Test-Path -LiteralPath $stagedIncomingPath -PathType Leaf)) {
+          Remove-Item -LiteralPath $stagedIncomingPath -Force -ErrorAction SilentlyContinue
+        }
+        foreach ($pair in $archivedCollisionPaths) {
+          if ((Test-Path -LiteralPath $pair.Archived -PathType Leaf) -and -not (Test-Path -LiteralPath $pair.Orig -PathType Leaf)) {
+            Move-Item -LiteralPath $pair.Archived -Destination $pair.Orig -ErrorAction SilentlyContinue
+          }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($archivedSelectedSourcePath) -and
+            (Test-Path -LiteralPath $archivedSelectedSourcePath -PathType Leaf) -and
+            -not (Test-Path -LiteralPath $entry.SourcePath -PathType Leaf)) {
+          Move-Item -LiteralPath $archivedSelectedSourcePath -Destination $entry.SourcePath -ErrorAction SilentlyContinue
+        }
+        $reason = "Failed to finalize $($entry.Name) - $_"
+        Write-Host "PROGRESS: ERROR: $reason"
+        $failed += $entry.DisplayPath
+        $failedReasons.Add($reason)
       }
     }
   }
@@ -1301,45 +1595,12 @@ finally {
   }
 }
 
-# Reopen each processed drawing and run a read-only AUDIT in parallel so corruption that
-# would only surface when the user reopens the file is caught right away.
-if (-not $SkipAcad -and $processed.Count -gt 0) {
-  Write-Host "PROGRESS: Verifying $($processed.Count) drawing(s) reopen cleanly..."
-  $verifyJobs = @()
-  for ($vi = 0; $vi -lt $processed.Count; $vi++) {
-    $verifyJobs += [pscustomobject]@{
-      Key        = "verify_$vi"
-      DwgPath    = $processed[$vi]
-      ScriptPath = $verifyScript
-    }
-  }
-  $verifyResults = Invoke-AcadCoreScriptBatch -AcadCorePath $acadCore -Jobs $verifyJobs -MaxConcurrency 4
-  for ($vi = 0; $vi -lt $processed.Count; $vi++) {
-    $dwg = $processed[$vi]
-    $name = [IO.Path]::GetFileName($dwg)
-    $verifyRun = $verifyResults["verify_$vi"]
-    $verifyErrors = Get-AuditErrorCount -OutputLines $verifyRun.Output
-    if ($verifyRun.ExitCode -ne 0) {
-      Write-AcadOutputTail -Label $name -Lines $verifyRun.Output
-      Write-Host "PROGRESS: ERROR: $name failed to reopen for verification (exit code $($verifyRun.ExitCode))."
-      $failed += $dwg
-    }
-    elseif ($null -eq $verifyErrors) {
-      Write-Host "PROGRESS: WARNING: Could not read AUDIT results while verifying $name."
-    }
-    elseif ($verifyErrors -gt 0) {
-      Write-Host "PROGRESS: ERROR: $name still reports $verifyErrors AUDIT error(s) on reopen."
-      $failed += $dwg
-    }
-    else {
-      Write-Host "PROGRESS: Verified clean on reopen: $name"
-    }
-  }
-}
-
 Write-Progress -Activity "Processing DWGs" -Completed
 
 if ($failed.Count) {
+  foreach ($summaryReason in @($failedReasons | Select-Object -First 10)) {
+    Write-Host "PROGRESS: ERROR: $summaryReason"
+  }
   Write-Host "PROGRESS: ERROR: $($failed.Count) of $($sourceItems.Count) file(s) failed to process."
 }
 else {

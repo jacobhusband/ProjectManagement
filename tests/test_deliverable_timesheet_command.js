@@ -21,7 +21,7 @@ function setup() {
     'hasWfhSuffix', 'appendWfhSuffix', 'getMissingDeliverables', 'normalizeDeliverableNames',
     'timesheetTaskKey', 'appendTimesheetNames', 'groupTimesheetTasks', 'buildProjectSummaryEntry',
     'addProjectDeliverablesToTimesheet', 'getDuplicateTimesheetProjectIds', 'parseDeliverableList', 'addDeliverableHoursToTimesheet', 'parseTimesheetPromptDate',
-    'advanceTimesheetHoursPrompt'];
+    'advanceTimesheetHoursPrompt', 'getOpenTimesheetDeliverables', 'addTimesheetEntry'];
   names.forEach(name => {
     const match = sources.match(new RegExp(`^(?:async )?function ${name}\\([^]*?^}(?!\\))`, 'm'));
     assert.ok(match, name);
@@ -157,4 +157,22 @@ test('five deliverables use three task rows across suggestions and direct entry'
   ]);
   assert.equal(c.getDuplicateTimesheetProjectIds(rows).length, 0);
   assert.equal(c.getDuplicateTimesheetProjectIds([...rows, rows[0]]).length, 1);
+});
+
+test('adding a project splits its open deliverables into task rows', () => {
+  const c = setup();
+  const date = new Date(2026, 11, 14, 12);
+  Object.assign(c, { currentTimesheetWeek: date, TIMESHEET_SUMMARY_DELIVERABLE_ID: 'summary', toast() {},
+    isFinished: d => d.status === 'Delivered' });
+  c.addTimesheetEntry({ id: '251406', name: 'Peppertree', deliverables: [
+    { name: 'Permit Set' }, { name: 'Lighting Submittal' }, { name: 'RFI 3' },
+    { name: 'Site Survey' }, { name: 'Punch List' }, { name: 'DD90', status: 'Delivered' },
+  ] });
+  const rows = c.getWeekEntries(c.formatWeekKey(date));
+  assert.deepEqual(Array.from(rows, r => [r.projectId, r.taskNumber, r.serviceDescription]), [
+    ['251406', '0.00', 'Permit Set'], ['251406', '0.CA', 'Lighting Submittal, RFI 3'],
+    ['251406', '0.SV', 'Site Survey'], ['251406', '0.PL', 'Punch List'],
+  ]);
+  c.addTimesheetEntry({ id: '999', name: 'Empty', deliverables: [{ name: 'Old', status: 'Delivered' }] });
+  assert.deepEqual([rows.at(-1).projectId, rows.at(-1).taskNumber, rows.at(-1).serviceDescription], ['999', '0.00', '']);
 });

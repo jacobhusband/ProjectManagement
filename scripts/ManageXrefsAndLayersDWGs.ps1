@@ -112,11 +112,19 @@ function Test-XrefSavedPathFound {
   if ([string]::IsNullOrWhiteSpace($SavedPath)) { return $false }
   try {
     $expandedPath = [Environment]::ExpandEnvironmentVariables($SavedPath.Trim())
-    if ([IO.Path]::IsPathRooted($expandedPath)) {
-      return Test-Path -LiteralPath $expandedPath -PathType Leaf
+    $candidate = if ([IO.Path]::IsPathRooted($expandedPath)) {
+      $expandedPath
     }
-    $hostFolder = Get-ParentDirectory -Path $SourceDwg
-    return Test-Path -LiteralPath (Join-Path $hostFolder $expandedPath) -PathType Leaf
+    else {
+      $hostFolder = Get-ParentDirectory -Path $SourceDwg
+      Join-Path $hostFolder $expandedPath
+    }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $true }
+    if ([string]::IsNullOrEmpty([IO.Path]::GetExtension($candidate)) -and
+      (Test-Path -LiteralPath ($candidate + ".dwg") -PathType Leaf)) {
+      return $true
+    }
+    return $false
   }
   catch {
     return $false
@@ -124,7 +132,8 @@ function Test-XrefSavedPathFound {
 }
 
 # The DWG an XREF's saved path points at, or "" when it is not on disk. AutoCAD
-# also finds a moved XREF sitting beside the host drawing, so that is checked too.
+# also finds a moved XREF sitting beside the host drawing (and appends .dwg when
+# the saved path omits the extension), so both are checked.
 function Resolve-XrefFilePath {
   param(
     [string]$SourceDwg,
@@ -143,6 +152,10 @@ function Resolve-XrefFilePath {
     foreach ($candidate in $candidates) {
       if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         return [IO.Path]::GetFullPath($candidate)
+      }
+      if ([string]::IsNullOrEmpty([IO.Path]::GetExtension($candidate)) -and
+        (Test-Path -LiteralPath ($candidate + ".dwg") -PathType Leaf)) {
+        return [IO.Path]::GetFullPath($candidate + ".dwg")
       }
     }
   }
@@ -225,7 +238,14 @@ function Get-XrefIdentityKey {
   if ([string]::IsNullOrWhiteSpace($leafName)) {
     $leafName = [string]$Occurrence.Name
   }
-  return $leafName.Trim().ToLowerInvariant()
+  $leafKey = $leafName.Trim().ToLowerInvariant()
+  try {
+    if ($leafKey -and [string]::IsNullOrEmpty([IO.Path]::GetExtension($leafKey))) {
+      $leafKey += ".dwg"
+    }
+  }
+  catch {}
+  return $leafKey
 }
 
 function Join-ShortList {
@@ -329,7 +349,7 @@ function Test-UnifiedUpdateAttempt {
       continue
     }
     $row = $matches[-1]
-    if ($row.Exists -eq "T" -and $row.Action -ne "CONFLICT_DELETE_WINS" -and $row.Result -ne "T") {
+    if ($row.Exists -eq "T" -and $row.Action -notin @("CONFLICT_DELETE_WINS", "SKIP_CANNOT_FREEZE_CURRENT") -and $row.Result -ne "T") {
       $mismatched.Add("FREEZE:$layerName->$($row.Result)")
     }
   }
@@ -412,8 +432,9 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   if ($PSBoundParameters.ContainsKey('InitialTab') -and -not [string]::IsNullOrWhiteSpace($InitialTab)) {
     $argsList += @("-InitialTab", $InitialTab)
   }
-  $child = Start-Process -FilePath $ps -ArgumentList $argsList -Wait -PassThru
-  exit $child.ExitCode
+  # Invoke directly so arguments with spaces stay intact and PROGRESS lines stay on stdout.
+  & $ps @argsList
+  exit $LASTEXITCODE
 }
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -719,7 +740,7 @@ try {
       "ACIESXLSFASTSCAN",
       "_.QUIT", "_Y"
     )
-    Set-Content -LiteralPath $fastScanScrPath -Value ($fastScanScript -join "`r`n") -Encoding ASCII
+    Set-Content -LiteralPath $fastScanScrPath -Value ($fastScanScript -join "`r`n") -Encoding Default
 
     $env:ACIES_XLS_SCAN_LIST = $fastScanListPath
     $env:ACIES_XLS_SCAN_OUT = $fastScanOutPath
@@ -1151,17 +1172,8 @@ try {
   $mutedColor = [System.Drawing.Color]::FromArgb(96, 96, 96)
   $dangerColor = [System.Drawing.Color]::FromArgb(168, 20, 36)
   $borderColor = [System.Drawing.Color]::FromArgb(218, 218, 218)
-  $accentColor = [System.Drawing.Color]::FromArgb(0, 95, 184)
+  $accentColor = [System.Drawing.Color]::FromArgb(5, 117, 88)
   $accentDisabledColor = [System.Drawing.Color]::FromArgb(196, 204, 214)
-  $themeAvailable = @{ HeaderBack = [System.Drawing.Color]::FromArgb(238, 238, 238); HeaderFore = [System.Drawing.Color]::FromArgb(40, 40, 40); ListBack = [System.Drawing.Color]::White }
-  $themeFreeze = @{ HeaderBack = [System.Drawing.Color]::FromArgb(222, 235, 252); HeaderFore = [System.Drawing.Color]::FromArgb(14, 64, 132); ListBack = [System.Drawing.Color]::White }
-  $themeThaw = @{ HeaderBack = [System.Drawing.Color]::FromArgb(222, 243, 228); HeaderFore = [System.Drawing.Color]::FromArgb(22, 96, 46); ListBack = [System.Drawing.Color]::White }
-  $themeDelete = @{ HeaderBack = [System.Drawing.Color]::FromArgb(252, 226, 226); HeaderFore = $dangerColor; ListBack = [System.Drawing.Color]::FromArgb(255, 248, 248) }
-  $chevronRight = [string][char]0x203A
-  $chevronRightDouble = [string][char]0x00BB
-  $chevronLeft = [string][char]0x2039
-  $chevronLeftDouble = [string][char]0x00AB
-
   $toolTips = New-Object System.Windows.Forms.ToolTip
   $toolTips.AutoPopDelay = 12000
   $toolTips.InitialDelay = 400
@@ -1281,15 +1293,9 @@ try {
 
   # --- TAB 1: XREF PATHS ---
   $tabXrefs = New-Object System.Windows.Forms.TabPage
-  $tabXrefs.Text = if ($notFoundRowCount -gt 0) {
-    "XREF Paths ($($sortedRows.Count), $notFoundRowCount missing)"
-  }
-  else {
-    "XREF Paths ($($sortedRows.Count))"
-  }
+  $tabXrefs.Text = "XREF paths ($($sortedRows.Count))"
   $tabXrefs.Padding = New-Object System.Windows.Forms.Padding(12)
   $tabXrefs.BackColor = [System.Drawing.Color]::White
-  $tabs.TabPages.Add($tabXrefs)
 
   $xrefLayout = New-Object System.Windows.Forms.TableLayoutPanel
   $xrefLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -1319,32 +1325,43 @@ try {
   $xrefSummary = New-TextLabel $xrefSummaryText $uiFontSemibold $xrefSummaryColor
   $xrefLayout.Controls.Add($xrefSummary, 0, 0)
 
-  $xrefIntro = New-TextLabel "Each row is one XREF saved in one drawing (nested XREFs appear under their parent DWG). Click Choose... or type into New Saved Path to repath it." $null $mutedColor
+  $xrefIntro = New-TextLabel "Choose or enter a DWG path. Uncheck a drawing to exclude it and clear its pending path." $null $mutedColor
   $xrefIntro.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
   $xrefLayout.Controls.Add($xrefIntro, 0, 1)
 
   $xrefToolbar = New-FlowRow
-  $xrefToolbar.Controls.Add((New-InlineLabel "Filter:"))
+  $xrefToolbar.Controls.Add((New-InlineLabel "Search XREFs"))
+  $groupFilter = New-Object System.Windows.Forms.ComboBox
+  $groupFilter.DropDownStyle = 'DropDownList'
+  $groupFilter.AccessibleName = "Reference group"
+  $groupFilter.Width = 210
+  $groupFilter.Margin = [System.Windows.Forms.Padding]::new(0,4,12,0)
+  $groups = @($sortedRows | Group-Object IdentityKey)
+  [void]$groupFilter.Items.Add("All references ($($groups.Count))")
+  foreach ($group in $groups) { [void]$groupFilter.Items.Add("$($group.Name) ($($group.Count))") }
+  $groupFilter.SelectedIndex = 0
   $filterBox = New-Object System.Windows.Forms.TextBox
-  $filterBox.Width = 280
+  $filterBox.Width = 230
+  $filterBox.AccessibleName = "Search XREFs"
   $filterBox.Margin = New-Object System.Windows.Forms.Padding(0, 4, 18, 0)
   $xrefToolbar.Controls.Add($filterBox)
+  $xrefToolbar.Controls.Add($groupFilter)
 
   $notFoundCheck = New-Object System.Windows.Forms.CheckBox
-  $notFoundCheck.Text = "Only show XREFs that are not found"
+  $notFoundCheck.Text = "Missing only"
   $notFoundCheck.AutoSize = $true
   $notFoundCheck.Margin = New-Object System.Windows.Forms.Padding(0, 6, 18, 0)
   $xrefToolbar.Controls.Add($notFoundCheck)
 
   $sameXrefCheck = New-Object System.Windows.Forms.CheckBox
-  $sameXrefCheck.Text = "Apply a new path to the same XREF in every drawing"
+  $sameXrefCheck.Text = "Share edits across checked matches"
   $sameXrefCheck.Checked = $true
   $sameXrefCheck.AutoSize = $true
   $sameXrefCheck.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
   $xrefToolbar.Controls.Add($sameXrefCheck)
   $xrefLayout.Controls.Add($xrefToolbar, 0, 2)
   $toolTips.SetToolTip($filterBox, "Matches XREF name, drawing, current path, or new path.")
-  $toolTips.SetToolTip($sameXrefCheck, "When on, choosing or typing a path for one row also fills every other editable row for the same XREF.")
+  $toolTips.SetToolTip($sameXrefCheck, "Choosing or typing a path updates all checked drawings for the same XREF, including filtered matches.")
 
   $grid = New-Object System.Windows.Forms.DataGridView
   $grid.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -1383,6 +1400,12 @@ try {
   $grid.SelectionMode = [System.Windows.Forms.DataGridViewSelectionMode]::FullRowSelect
   $grid.ShowCellToolTips = $true
 
+  $scopeColumn = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
+  $scopeColumn.Name = "Include"
+  $scopeColumn.HeaderText = "Apply to"
+  $scopeColumn.AutoSizeMode = 'None'
+  $scopeColumn.Width = 78
+  [void]$grid.Columns.Add($scopeColumn)
   $columnSpecs = @(
     @{ Name = "Status"; Header = "Status"; Weight = 8 },
     @{ Name = "Xref"; Header = "XREF"; Weight = 15 },
@@ -1418,6 +1441,7 @@ try {
     if ($occurrence.IsOverlay) { $xrefLabel += " (overlay)" }
     $savedPathLabel = if ([string]::IsNullOrWhiteSpace($occurrence.SavedPath)) { "<empty>" } else { [string]$occurrence.SavedPath }
     $rowIndex = $grid.Rows.Add(
+      [bool]$occurrence.Editable,
       $occurrence.Status,
       $xrefLabel,
       $drawingLabel,
@@ -1435,6 +1459,7 @@ try {
       $row.Cells["Status"].Style.BackColor = [System.Drawing.Color]::FromArgb(253, 236, 236)
     }
     if (-not $occurrence.Editable) {
+      $row.Cells["Include"].ReadOnly = $true
       $row.DefaultCellStyle.ForeColor = [System.Drawing.SystemColors]::GrayText
       $row.Cells["Choose"] = New-Object System.Windows.Forms.DataGridViewTextBoxCell
       $row.Cells["Choose"].Value = "Read only"
@@ -1456,177 +1481,148 @@ try {
   $xrefActions.Controls[$xrefActions.Controls.Count - 1].ForeColor = $mutedColor
   $xrefLayout.Controls.Add($xrefActions, 0, 4)
 
-  # --- TAB 2: LAYERS (FREEZE / THAW / DELETE) ---
+  # Layers: browse and check on the left, keep all pending actions visible on the right.
   $tabLayers = New-Object System.Windows.Forms.TabPage
-  $tabLayers.Text = "Layers: Freeze / Thaw / Delete ($($allSortedLayers.Count))"
-  $tabLayers.Padding = New-Object System.Windows.Forms.Padding(12)
+  $tabLayers.Text = "Layers ($($allSortedLayers.Count))"
+  $tabLayers.Padding = New-Object System.Windows.Forms.Padding(14)
   $tabLayers.BackColor = [System.Drawing.Color]::White
   $tabs.TabPages.Add($tabLayers)
+  $tabs.TabPages.Add($tabXrefs)
 
-  $layersOuter = New-Object System.Windows.Forms.TableLayoutPanel
-  $layersOuter.Dock = [System.Windows.Forms.DockStyle]::Fill
-  $layersOuter.ColumnCount = 1
-  $layersOuter.RowCount = 4
-  [void]$layersOuter.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-  [void]$layersOuter.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-  [void]$layersOuter.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-  [void]$layersOuter.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
-  [void]$layersOuter.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
-  $tabLayers.Controls.Add($layersOuter)
-
-  $layersIntroText = "Sort layers into Freeze, Thaw, or Delete. Changes apply only to the $($files.Count) selected discipline DWG(s) " + [char]0x2014 + " never to referenced XREF DWGs."
-  $lblLayersIntro = New-TextLabel $layersIntroText $uiFontSemibold ([System.Drawing.Color]::Empty)
-  $layersOuter.Controls.Add($lblLayersIntro, 0, 0)
-
-  $layerNoticeDefaultText = "Protected: 0, Defpoints, and XREF-dependent layers (names containing |) can be frozen or thawed but never deleted."
-  $lblLayerNotice = New-TextLabel $layerNoticeDefaultText $null $mutedColor
-  $lblLayerNotice.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 10)
-  $layersOuter.Controls.Add($lblLayerNotice, 0, 1)
-
-  $layerToolbar = New-FlowRow
-  $layerToolbar.Controls.Add((New-InlineLabel "Filter layers:"))
-  $txtLayerFilter = New-Object System.Windows.Forms.TextBox
-  $txtLayerFilter.Width = 280
-  $txtLayerFilter.Margin = New-Object System.Windows.Forms.Padding(0, 4, 6, 0)
-  $layerToolbar.Controls.Add($txtLayerFilter)
-  $btnClearLayerFilter = New-ToolbarButton "Clear" 70
-  $btnClearLayerFilter.Margin = New-Object System.Windows.Forms.Padding(0, 2, 18, 2)
-  $layerToolbar.Controls.Add($btnClearLayerFilter)
-  $chkHideXrefLayers = New-Object System.Windows.Forms.CheckBox
-  $chkHideXrefLayers.Text = "Hide XREF-dependent layers (|)"
-  $chkHideXrefLayers.AutoSize = $true
-  $chkHideXrefLayers.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
-  $layerToolbar.Controls.Add($chkHideXrefLayers)
-  $layersOuter.Controls.Add($layerToolbar, 0, 2)
-  $toolTips.SetToolTip($txtLayerFilter, "Filters the Available list. Freeze All / Thaw All / Delete All move only the layers currently shown.")
-  $toolTips.SetToolTip($chkHideXrefLayers, "Hide layers that come from attached XREFs (Xref|Layer) so this drawing's own layers are easier to find.")
-
-  # Main grid: Available (spans 3 rows) | move buttons | Freeze / Thaw / Delete buckets
   $layerLayout = New-Object System.Windows.Forms.TableLayoutPanel
-  $layerLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
-  $layerLayout.Margin = New-Object System.Windows.Forms.Padding(0)
-  $layerLayout.ColumnCount = 3
-  $layerLayout.RowCount = 3
-  [void]$layerLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 45)))
-  [void]$layerLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Absolute, 222)))
-  [void]$layerLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 55)))
-  [void]$layerLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.33)))
-  [void]$layerLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.33)))
-  [void]$layerLayout.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 33.34)))
-  $layersOuter.Controls.Add($layerLayout, 0, 3)
+  $layerLayout.Dock = 'Fill'
+  $layerLayout.ColumnCount = 2
+  $layerLayout.RowCount = 1
+  [void]$layerLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 54))
+  [void]$layerLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent', 46))
+  $tabLayers.Controls.Add($layerLayout)
 
-  function New-LayerBucket {
-    param([hashtable]$Theme, [System.Windows.Forms.Padding]$Margin)
-    $frame = New-Object System.Windows.Forms.Panel
-    $frame.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $frame.Margin = $Margin
-    $frame.Padding = New-Object System.Windows.Forms.Padding(1)
-    $frame.BackColor = $borderColor
+  $browser = New-Object System.Windows.Forms.TableLayoutPanel
+  $browser.Dock = 'Fill'
+  $browser.ColumnCount = 1
+  $browser.RowCount = 6
+  $browser.Margin = [System.Windows.Forms.Padding]::new(0,0,12,0)
+  [void]$browser.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent',100))
+  1..5 | ForEach-Object { [void]$browser.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize')) }
+  [void]$browser.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent',100))
+  $layerLayout.Controls.Add($browser,0,0)
+  $browser.Controls.Add((New-TextLabel "Search layers" $uiFontSemibold ([System.Drawing.Color]::Empty)),0,0)
+  $searchRow = New-Object System.Windows.Forms.TableLayoutPanel
+  $searchRow.Dock = 'Fill'
+  $searchRow.AutoSize = $true
+  $searchRow.ColumnCount = 2
+  $searchRow.RowCount = 1
+  [void]$searchRow.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent',100))
+  [void]$searchRow.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('AutoSize'))
+  $txtLayerFilter = New-Object System.Windows.Forms.TextBox
+  $txtLayerFilter.AccessibleName = "Search layers"
+  $txtLayerFilter.Font = [System.Drawing.Font]::new("Segoe UI",11)
+  $txtLayerFilter.Dock = 'Fill'
+  $txtLayerFilter.Margin = [System.Windows.Forms.Padding]::new(0,3,10,0)
+  $btnClearLayerFilter = New-ToolbarButton "Clear" 72
+  $searchRow.Controls.Add($txtLayerFilter,0,0)
+  $searchRow.Controls.Add($btnClearLayerFilter,1,0)
+  $browser.Controls.Add($searchRow,0,1)
+  $chkHideXrefLayers = New-Object System.Windows.Forms.CheckBox
+  $chkHideXrefLayers.Text = "Hide XREF layers (|)"
+  $chkHideXrefLayers.AutoSize = $true
+  $chkHideXrefLayers.Margin = [System.Windows.Forms.Padding]::new(3,5,0,10)
+  $browser.Controls.Add($chkHideXrefLayers,0,2)
 
-    $header = New-Object System.Windows.Forms.Label
-    $header.Dock = [System.Windows.Forms.DockStyle]::Top
-    $header.Height = 30
-    $header.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-    $header.Padding = New-Object System.Windows.Forms.Padding(8, 0, 8, 0)
-    $header.Font = $uiFontBold
-    $header.BackColor = $Theme.HeaderBack
-    $header.ForeColor = $Theme.HeaderFore
-    $header.AutoEllipsis = $true
-
-    $list = New-Object System.Windows.Forms.ListBox
-    $list.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $list.BorderStyle = [System.Windows.Forms.BorderStyle]::None
-    $list.SelectionMode = "MultiExtended"
-    $list.IntegralHeight = $false
-    $list.HorizontalScrollbar = $true
-    $list.BackColor = $Theme.ListBack
-
-    $listHost = New-Object System.Windows.Forms.Panel
-    $listHost.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $listHost.Padding = New-Object System.Windows.Forms.Padding(6, 4, 2, 2)
-    $listHost.BackColor = $Theme.ListBack
-    $listHost.Controls.Add($list)
-
-    $frame.Controls.Add($header)
-    $frame.Controls.Add($listHost)
-    $listHost.BringToFront()
-    return [pscustomobject]@{ Frame = $frame; Header = $header; List = $list }
+  $tools = New-FlowRow
+  $browser.Controls.Add($tools,0,3)
+  $layerNoticeDefaultText = "0, Defpoints and XREF layers cannot be deleted."
+  $layerNoticeDefaultColor = $mutedColor
+  if ($scanFailures.Count -gt 0) {
+    $layerNoticeDefaultText = "$($scanFailures.Count) scan(s) failed, so this layer list may be incomplete. " + $layerNoticeDefaultText
+    $layerNoticeDefaultColor = $dangerColor
   }
+  $noticeRow = New-FlowRow
+  $lblLayerNotice = New-TextLabel $layerNoticeDefaultText $null $layerNoticeDefaultColor
+  $lblLayerNotice.MaximumSize = [System.Drawing.Size]::new(420,0)
+  $noticeRow.Controls.Add($lblLayerNotice)
+  $master = New-Object System.Windows.Forms.CheckBox
+  $master.AutoSize = $true
+  $master.AutoCheck = $false
+  $master.Font = $uiFontBold
+  $master.Margin = [System.Windows.Forms.Padding]::new(2,3,14,0)
+  $noticeRow.SetFlowBreak($lblLayerNotice,$true)
+  $noticeRow.Controls.Add($master)
+  $selectionCount = New-TextLabel "" $uiFontBold $accentColor
+  $selectionCount.Margin = [System.Windows.Forms.Padding]::new(0,4,0,0)
+  $noticeRow.Controls.Add($selectionCount)
+  $browser.Controls.Add($noticeRow,0,4)
+  $listAvailable = New-Object System.Windows.Forms.CheckedListBox
+  $listAvailable.Dock = 'Fill'
+  $listAvailable.AccessibleName = "Available layers"
+  $listAvailable.CheckOnClick = $true
+  $listAvailable.IntegralHeight = $false
+  $listAvailable.HorizontalScrollbar = $true
+  $listAvailable.BorderStyle = 'FixedSingle'
+  $listAvailable.Font = [System.Drawing.Font]::new("Segoe UI",10.5)
+  $browser.Controls.Add($listAvailable,0,5)
 
-  function New-MoveButtonGroup {
-    param([string]$Verb, [System.Drawing.Color]$Accent)
-    # 2 x 2 grid: [Verb >] [Verb All >>] over [< Remove] [<< Remove All], centered in its row.
-    $flow = New-Object System.Windows.Forms.TableLayoutPanel
-    $flow.ColumnCount = 2
-    $flow.RowCount = 2
-    $flow.AutoSize = $true
-    $flow.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
-    $flow.Anchor = [System.Windows.Forms.AnchorStyles]::None
-    $flow.Margin = New-Object System.Windows.Forms.Padding(0)
-
-    $makeButton = {
-      param([string]$Text, [bool]$Emphasis, [int]$Column, [int]$Row)
-      $b = New-Object System.Windows.Forms.Button
-      $b.Text = $Text
-      $b.Size = New-Object System.Drawing.Size(98, 28)
-      $b.Margin = New-Object System.Windows.Forms.Padding(2)
-      $b.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
-      if ($Emphasis) {
-        $b.Font = $uiFontBold
-        $b.ForeColor = $Accent
-      }
-      $flow.Controls.Add($b, $Column, $Row)
-      return $b
-    }
-
-    $btnAdd = & $makeButton "$Verb $chevronRight" $true 0 0
-    $btnAddAll = & $makeButton "$Verb All $chevronRightDouble" $false 1 0
-    $btnRem = & $makeButton "$chevronLeft Remove" $false 0 1
-    $btnRemAll = & $makeButton "$chevronLeftDouble Remove All" $false 1 1
-
-    $toolTips.SetToolTip($btnAdd, "Move the selected Available layers to $Verb.")
-    $toolTips.SetToolTip($btnAddAll, "Move every layer currently shown in Available to $Verb.")
-    $toolTips.SetToolTip($btnRem, "Return the selected $Verb layers to Available (or double-click / press Delete).")
-    $toolTips.SetToolTip($btnRemAll, "Return all $Verb layers to Available.")
-
-    return [pscustomobject]@{
-      Panel     = $flow
-      Add       = $btnAdd
-      AddAll    = $btnAddAll
-      Remove    = $btnRem
-      RemoveAll = $btnRemAll
-    }
+  $queued = New-Object System.Windows.Forms.TableLayoutPanel
+  $queued.Dock = 'Fill'
+  $queued.BackColor = [System.Drawing.Color]::FromArgb(244,247,250)
+  $queued.Padding = [System.Windows.Forms.Padding]::new(10)
+  $queued.ColumnCount = 1
+  $queued.RowCount = 7
+  [void]$queued.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new('Percent',100))
+  [void]$queued.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+  $layerLayout.Controls.Add($queued,1,0)
+  $queueTitle = New-FlowRow
+  $queueTitle.Margin = [System.Windows.Forms.Padding]::new(0)
+  $queueTitle.Controls.Add((New-InlineLabel "Queued layers in $($files.Count) selected DWG(s)"))
+  $undo = New-ToolbarButton "Undo" 74
+  $queueTitle.Controls.Add($undo)
+  $queued.Controls.Add($queueTitle,0,0)
+  $buckets = [ordered]@{
+    Freeze = @{ Set = $layersToFreezeSet; Color = [System.Drawing.Color]::FromArgb(14,87,152) }
+    Thaw = @{ Set = $layersToThawSet; Color = [System.Drawing.Color]::FromArgb(151,88,5) }
+    Delete = @{ Set = $layersToDeleteSet; Color = $dangerColor }
   }
-
-  $bucketGap = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
-  $bucketLast = New-Object System.Windows.Forms.Padding(0)
-
-  $availableBucket = New-LayerBucket $themeAvailable $bucketLast
-  $lblAvailable = $availableBucket.Header
-  $listAvailable = $availableBucket.List
-  $layerLayout.Controls.Add($availableBucket.Frame, 0, 0)
-  $layerLayout.SetRowSpan($availableBucket.Frame, 3)
-
-  $freezeBucket = New-LayerBucket $themeFreeze $bucketGap
-  $lblFreeze = $freezeBucket.Header
-  $listToFreeze = $freezeBucket.List
-  $thawBucket = New-LayerBucket $themeThaw $bucketGap
-  $lblThaw = $thawBucket.Header
-  $listToThaw = $thawBucket.List
-  $deleteBucket = New-LayerBucket $themeDelete $bucketLast
-  $lblDelete = $deleteBucket.Header
-  $listToDelete = $deleteBucket.List
-  $layerLayout.Controls.Add($freezeBucket.Frame, 2, 0)
-  $layerLayout.Controls.Add($thawBucket.Frame, 2, 1)
-  $layerLayout.Controls.Add($deleteBucket.Frame, 2, 2)
-
-  $freezeBtns = New-MoveButtonGroup "Freeze" $themeFreeze.HeaderFore
-  $thawBtns = New-MoveButtonGroup "Thaw" $themeThaw.HeaderFore
-  $deleteBtns = New-MoveButtonGroup "Delete" $dangerColor
-  $layerLayout.Controls.Add($freezeBtns.Panel, 1, 0)
-  $layerLayout.Controls.Add($thawBtns.Panel, 1, 1)
-  $layerLayout.Controls.Add($deleteBtns.Panel, 1, 2)
-  $toolTips.SetToolTip($deleteBtns.Add, "Move the selected Available layers to Delete. The layer AND every object on it will be erased. Protected layers are skipped.")
+  $layerHistory = New-Object System.Collections.Stack
+  $checkedLayers = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $layerState = @{ Busy = $false; Protected = 0 }
+  $rowIndex = 1
+  foreach ($op in $buckets.Keys) {
+    $bucket = $buckets[$op]
+    $bucket.AddButton = New-ToolbarButton $op 115
+    $bucket.AddButton.Tag = $op
+    $bucket.AddButton.ForeColor = $bucket.Color
+    $bucket.AddButton.Font = $uiFontBold
+    $tools.Controls.Add($bucket.AddButton)
+    [void]$queued.RowStyles.Add([System.Windows.Forms.RowStyle]::new('AutoSize'))
+    [void]$queued.RowStyles.Add([System.Windows.Forms.RowStyle]::new('Percent',33.33))
+    $bar = New-FlowRow
+    $bar.Margin = [System.Windows.Forms.Padding]::new(0,3,0,0)
+    $bucket.Title = New-InlineLabel $op
+    $bucket.Title.ForeColor = $bucket.Color
+    $bucket.Title.Font = $uiFontBold
+    $bar.Controls.Add($bucket.Title)
+    $bucket.RemoveButton = New-ToolbarButton "Remove" 82
+    $bucket.ClearButton = New-ToolbarButton "Clear all" 78
+    foreach ($btn in @($bucket.RemoveButton,$bucket.ClearButton)) {
+      $btn.Tag = $op
+      $btn.AccessibleName = "$($btn.Text) from $op"
+      $bar.Controls.Add($btn)
+    }
+    $queued.Controls.Add($bar,0,$rowIndex)
+    $bucket.List = New-Object System.Windows.Forms.ListBox
+    $bucket.List.AccessibleName = "$op layers"
+    $bucket.List.Tag = $op
+    $bucket.List.Dock = 'Fill'
+    $bucket.List.SelectionMode = 'MultiExtended'
+    $bucket.List.BorderStyle = 'FixedSingle'
+    $bucket.List.HorizontalScrollbar = $true
+    $bucket.List.IntegralHeight = $false
+    $bucket.List.Font = $listAvailable.Font
+    $toolTips.SetToolTip($bucket.List, "Double-click or press Delete to return selected layers to Available.")
+    $queued.Controls.Add($bucket.List,0,($rowIndex+1))
+    $rowIndex += 2
+  }
+  $toolTips.SetToolTip($buckets.Delete.AddButton, "Delete selected layers and their objects. Protected layers are skipped.")
 
   # --- STATE REFRESH HELPERS ---
   $refreshApplyState = {
@@ -1665,6 +1661,7 @@ try {
     param($row, [string]$newPath)
     $occurrence = $row.Tag
     if ($null -eq $occurrence -or -not $occurrence.Editable) { return }
+    if ($newPath -and -not $row.Cells["Include"].Value) { return }
     $newPath = ConvertTo-XrefRelativePath -SourceDwg ([string]$occurrence.SourceDwg) -TargetPath $newPath
     $occurrence.NewPath = $newPath
     $cell = $row.Cells["NewPath"]
@@ -1686,7 +1683,7 @@ try {
     if ($sameXrefCheck.Checked -and $null -ne $row.Tag) {
       foreach ($otherRow in $grid.Rows) {
         if ($otherRow.Index -eq $row.Index -or $null -eq $otherRow.Tag) { continue }
-        if ($otherRow.Tag.Editable -and $otherRow.Tag.IdentityKey -eq $row.Tag.IdentityKey) {
+        if ($otherRow.Tag.Editable -and $otherRow.Cells["Include"].Value -and $otherRow.Tag.IdentityKey -eq $row.Tag.IdentityKey) {
           $targets.Add($otherRow)
         }
       }
@@ -1721,6 +1718,25 @@ try {
     return ""
   }
 
+  $grid.add_CurrentCellDirtyStateChanged({
+      if ($grid.IsCurrentCellDirty -and $grid.CurrentCell.OwningColumn.Name -eq 'Include') {
+        [void]$grid.CommitEdit([System.Windows.Forms.DataGridViewDataErrorContexts]::Commit)
+      }
+    })
+  $grid.add_CellValueChanged({
+      param($sender,$eventArgs)
+      if ($eventArgs.RowIndex -lt 0 -or $eventArgs.ColumnIndex -ne $scopeColumn.Index) { return }
+      $row = $grid.Rows[$eventArgs.RowIndex]
+      if (-not $row.Tag.Editable) { return }
+      $included = [bool]$row.Cells['Include'].Value
+      $row.Cells['NewPath'].ReadOnly = -not $included
+      $row.DefaultCellStyle.ForeColor = if ($included) { [System.Drawing.Color]::Empty } else { $mutedColor }
+      if (-not $included) {
+        & $setRowNewPath $row ""
+        & $refreshApplyState
+      }
+    })
+
   $grid.add_CellContentClick({
       param($sender, $eventArgs)
       if ($eventArgs.RowIndex -lt 0 -or $eventArgs.ColumnIndex -lt 0) { return }
@@ -1729,6 +1745,7 @@ try {
       $occurrence = $row.Tag
       if ($null -eq $occurrence -or -not $occurrence.Editable) { return }
 
+      if (-not $row.Cells['Include'].Value) { return }
       $chosenPath = & $pickReplacementPath $occurrence "Choose replacement DWG for $($occurrence.Name)"
       if ($chosenPath) {
         foreach ($targetRow in (& $getRowsSharingPath $row)) { & $setRowNewPath $targetRow $chosenPath }
@@ -1736,10 +1753,10 @@ try {
       }
     })
 
-  $activeEditTextBox = $null
+  $script:activeEditTextBox = $null
   $onEditTextChanged = {
     if ($null -eq $grid.CurrentCell -or $grid.Columns[$grid.CurrentCell.ColumnIndex].Name -ne "NewPath") { return }
-    $liveText = if ($null -ne $activeEditTextBox) { ([string]$activeEditTextBox.Text).Trim() } else { "" }
+    $liveText = if ($null -ne $script:activeEditTextBox) { ([string]$script:activeEditTextBox.Text).Trim() } else { "" }
     if ($liveText) {
       $applyButton.Enabled = $true
       $applyButton.BackColor = if ($layersToDeleteSet.Count -gt 0) { $dangerColor } else { $accentColor }
@@ -1751,13 +1768,13 @@ try {
 
   $grid.add_EditingControlShowing({
       param($sender, $eventArgs)
-      if ($null -ne $activeEditTextBox) {
-        $activeEditTextBox.remove_TextChanged($onEditTextChanged)
-        $activeEditTextBox = $null
+      if ($null -ne $script:activeEditTextBox) {
+        $script:activeEditTextBox.remove_TextChanged($onEditTextChanged)
+        $script:activeEditTextBox = $null
       }
       if ($eventArgs.Control -is [System.Windows.Forms.TextBox]) {
-        $activeEditTextBox = $eventArgs.Control
-        $activeEditTextBox.add_TextChanged($onEditTextChanged)
+        $script:activeEditTextBox = $eventArgs.Control
+        $script:activeEditTextBox.add_TextChanged($onEditTextChanged)
       }
     })
 
@@ -1774,11 +1791,15 @@ try {
         & $setRowNewPath $row $typedPath
         return
       }
-      if ($typedPath -and $typedPath -notmatch '\.dwg$') {
+      $typedExt = ""
+      if ($typedPath) {
+        try { $typedExt = [IO.Path]::GetExtension($typedPath) } catch { $typedExt = ".invalid" }
+      }
+      if ($typedPath -and -not [string]::IsNullOrEmpty($typedExt) -and $typedExt -ine ".dwg") {
         & $setRowNewPath $row ([string]$occurrence.NewPath)
         [System.Windows.Forms.MessageBox]::Show(
           $form,
-          "An XREF path has to end in .dwg.",
+          "An XREF path has to end in .dwg (or have no extension).",
           "Modify XREFs & Layers",
           [System.Windows.Forms.MessageBoxButtons]::OK,
           [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -1793,7 +1814,7 @@ try {
     })
 
   $chooseSelectedButton.add_Click({
-      $targetRows = @($grid.SelectedRows | Where-Object { $_.Visible -and $null -ne $_.Tag -and $_.Tag.Editable })
+      $targetRows = @($grid.SelectedRows | Where-Object { $_.Visible -and $_.Tag.Editable -and $_.Cells['Include'].Value })
       if ($targetRows.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
           $form,
@@ -1812,7 +1833,7 @@ try {
     })
 
   $clearXrefButton.add_Click({
-      foreach ($row in @($grid.SelectedRows)) { & $setRowNewPath $row "" }
+      foreach ($row in @($grid.SelectedRows | Where-Object { $_.Visible -and $null -ne $_.Tag -and $_.Tag.Editable })) { & $setRowNewPath $row "" }
       & $refreshApplyState
     })
 
@@ -1824,6 +1845,7 @@ try {
       $occurrence = $row.Tag
       if ($null -eq $occurrence) { continue }
       $visible = -not ($notFoundCheck.Checked -and $occurrence.Status -eq "Found")
+      if ($groupFilter.SelectedIndex -gt 0 -and $occurrence.IdentityKey -ne $groups[$groupFilter.SelectedIndex-1].Name) { $visible = $false }
       if ($visible -and $needle) {
         $haystack = "$($occurrence.Name) $($occurrence.SavedPath) $($occurrence.SourceDwg) $($occurrence.NewPath)".ToLowerInvariant()
         $visible = $haystack.Contains($needle)
@@ -1831,274 +1853,183 @@ try {
       $row.Visible = $visible
     }
   }
+  $groupFilter.add_SelectedIndexChanged({ & $applyXrefFilter })
   $filterBox.add_TextChanged({ & $applyXrefFilter })
   $notFoundCheck.add_CheckedChanged({ & $applyXrefFilter })
 
-  # --- LAYERS TAB HANDLERS ---
+  # ItemCheck fires before CheckedItems changes. Keep the pending selection in a
+  # set so that filtering, Ctrl+A and bulk operations all use visible names only.
   $updateLayerButtons = {
-    $hasAvailSel = $listAvailable.SelectedItems.Count -gt 0
-    $hasAvailItems = $listAvailable.Items.Count -gt 0
-
-    $freezeBtns.Add.Enabled = $hasAvailSel
-    $freezeBtns.AddAll.Enabled = $hasAvailItems
-    $freezeBtns.Remove.Enabled = $listToFreeze.SelectedItems.Count -gt 0
-    $freezeBtns.RemoveAll.Enabled = $listToFreeze.Items.Count -gt 0
-
-    $thawBtns.Add.Enabled = $hasAvailSel
-    $thawBtns.AddAll.Enabled = $hasAvailItems
-    $thawBtns.Remove.Enabled = $listToThaw.SelectedItems.Count -gt 0
-    $thawBtns.RemoveAll.Enabled = $listToThaw.Items.Count -gt 0
-
-    $deleteBtns.Add.Enabled = $hasAvailSel
-    $deleteBtns.AddAll.Enabled = $hasAvailItems
-    $deleteBtns.Remove.Enabled = $listToDelete.SelectedItems.Count -gt 0
-    $deleteBtns.RemoveAll.Enabled = $listToDelete.Items.Count -gt 0
+    $total = $listAvailable.Items.Count
+    $count = $checkedLayers.Count
+    $master.Text = "Select all $total shown"
+    $master.Enabled = $total -gt 0
+    $master.CheckState = if (-not $count) { 'Unchecked' } elseif ($count -eq $total) { 'Checked' } else { 'Indeterminate' }
+    $selectionCount.Text = "$count selected"
+    foreach ($op in $buckets.Keys) {
+      $eligible = if ($op -eq 'Delete') { $count - $layerState.Protected } else { $count }
+      $buckets[$op].AddButton.Enabled = $eligible -gt 0
+      $buckets[$op].AddButton.Text = if ($eligible) { "$op ($eligible)" } else { $op }
+    }
+    $lblLayerNotice.ForeColor = $layerNoticeDefaultColor
+    $lblLayerNotice.Text = if ($layerState.Protected -and -not $scanFailures.Count) {
+      "$($layerState.Protected) protected layer(s) excluded from Delete."
+    } else { $layerNoticeDefaultText }
   }
-
-  $refreshLayerLists = {
-    $filterText = if ($null -eq $txtLayerFilter.Text) { "" } else { $txtLayerFilter.Text.Trim() }
-
-    $selAvail = @($listAvailable.SelectedItems | ForEach-Object { $_.ToString() })
-    $selFreeze = @($listToFreeze.SelectedItems | ForEach-Object { $_.ToString() })
-    $selThaw = @($listToThaw.SelectedItems | ForEach-Object { $_.ToString() })
-    $selDelete = @($listToDelete.SelectedItems | ForEach-Object { $_.ToString() })
-
-    $availableLayers = @($allSortedLayers | Where-Object {
-        -not $layersToFreezeSet.Contains($_) -and
-        -not $layersToThawSet.Contains($_) -and
-        -not $layersToDeleteSet.Contains($_)
-      })
-    $unsortedAvailableCount = $availableLayers.Count
-    if ($chkHideXrefLayers.Checked) {
-      $availableLayers = @($availableLayers | Where-Object { -not $_.Contains('|') })
-    }
-    if (-not [string]::IsNullOrWhiteSpace($filterText)) {
-      $availableLayers = @($availableLayers | Where-Object { $_.IndexOf($filterText, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 })
-    }
-
-    $freezeSorted = @($layersToFreezeSet | Sort-Object)
-    $thawSorted = @($layersToThawSet | Sort-Object)
-    $deleteSorted = @($layersToDeleteSet | Sort-Object)
-
+  $refreshAvailable = {
+    $filterText = $txtLayerFilter.Text.Trim()
+    $layerState.Busy = $true
     $listAvailable.BeginUpdate()
-    $listAvailable.Items.Clear()
-    if ($availableLayers.Count -gt 0) { $listAvailable.Items.AddRange([object[]]$availableLayers) }
-    $listAvailable.EndUpdate()
-
-    $listToFreeze.BeginUpdate()
-    $listToFreeze.Items.Clear()
-    if ($freezeSorted.Count -gt 0) { $listToFreeze.Items.AddRange([object[]]$freezeSorted) }
-    $listToFreeze.EndUpdate()
-
-    $listToThaw.BeginUpdate()
-    $listToThaw.Items.Clear()
-    if ($thawSorted.Count -gt 0) { $listToThaw.Items.AddRange([object[]]$thawSorted) }
-    $listToThaw.EndUpdate()
-
-    $listToDelete.BeginUpdate()
-    $listToDelete.Items.Clear()
-    if ($deleteSorted.Count -gt 0) { $listToDelete.Items.AddRange([object[]]$deleteSorted) }
-    $listToDelete.EndUpdate()
-
-    foreach ($item in $selAvail) { $i = $listAvailable.Items.IndexOf($item); if ($i -ge 0) { $listAvailable.SetSelected($i, $true) } }
-    foreach ($item in $selFreeze) { $i = $listToFreeze.Items.IndexOf($item); if ($i -ge 0) { $listToFreeze.SetSelected($i, $true) } }
-    foreach ($item in $selThaw) { $i = $listToThaw.Items.IndexOf($item); if ($i -ge 0) { $listToThaw.SetSelected($i, $true) } }
-    foreach ($item in $selDelete) { $i = $listToDelete.Items.IndexOf($item); if ($i -ge 0) { $listToDelete.SetSelected($i, $true) } }
-
-    $lblAvailable.Text = if ($availableLayers.Count -eq $unsortedAvailableCount) {
-      "Available layers  ($unsortedAvailableCount)"
+    try {
+      $listAvailable.Items.Clear()
+      $visible = [System.Collections.Generic.List[string]]::new()
+      foreach ($name in $allSortedLayers) {
+        if ($layersToFreezeSet.Contains($name) -or $layersToThawSet.Contains($name) -or $layersToDeleteSet.Contains($name)) { continue }
+        if ($chkHideXrefLayers.Checked -and $name.Contains('|')) { continue }
+        if ($filterText -and $name.IndexOf($filterText,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        $visible.Add($name)
+      }
+      $checkedLayers.IntersectWith($visible)
+      $layerState.Protected = 0
+      $listAvailable.Items.AddRange($visible.ToArray())
+      # Use the visible positions directly. Looking up each checked name with
+      # IndexOf would make typing after Select All quadratic on large scans.
+      if ($checkedLayers.Count) {
+        for ($i=0; $i -lt $visible.Count; $i++) {
+          $name = $visible[$i]
+          if (-not $checkedLayers.Contains($name)) { continue }
+          $listAvailable.SetItemChecked($i,$true)
+          if (Test-IsProtectedDeleteLayer $name) { $layerState.Protected++ }
+        }
+      }
+    } finally {
+      $listAvailable.EndUpdate()
+      $layerState.Busy = $false
     }
-    else {
-      "Available layers  ($($availableLayers.Count) shown of $unsortedAvailableCount)"
-    }
-    $lblFreeze.Text = "Freeze  ($($freezeSorted.Count))"
-    $lblThaw.Text = "Thaw  ($($thawSorted.Count))"
-    $lblDelete.Text = "Delete layer + all objects on it  ($($deleteSorted.Count))"
     & $updateLayerButtons
+  }
+  $refreshLayerLists = {
+    & $refreshAvailable
+    foreach ($op in $buckets.Keys) {
+      $bucket = $buckets[$op]
+      $bucket.List.BeginUpdate()
+      $bucket.List.Items.Clear()
+      if ($bucket.Set.Count) { $bucket.List.Items.AddRange([object[]]@($bucket.Set | Sort-Object)) }
+      $bucket.List.EndUpdate()
+      $bucket.Title.Text = "$op ($($bucket.Set.Count))"
+      $bucket.RemoveButton.Enabled = $false
+      $bucket.ClearButton.Enabled = $bucket.Set.Count -gt 0
+    }
+    $undo.Enabled = $layerHistory.Count -gt 0
     & $refreshApplyState
   }
-
-  $moveToDeleteBucket = {
-    param([string[]]$CandidateLayers)
-    $skippedProtected = New-Object 'System.Collections.Generic.List[string]'
-    $addedCount = 0
-    foreach ($layerName in $CandidateLayers) {
-      if (Test-IsProtectedDeleteLayer $layerName) {
-        $skippedProtected.Add($layerName)
-        continue
+  $txtLayerFilter.add_TextChanged({ & $refreshAvailable })
+  $chkHideXrefLayers.add_CheckedChanged({ & $refreshAvailable })
+  $btnClearLayerFilter.add_Click({ $txtLayerFilter.Clear(); $txtLayerFilter.Focus() })
+  $listAvailable.add_ItemCheck({
+      param($sender,$eventArgs)
+      if ($layerState.Busy) { return }
+      $name = [string]$sender.Items[$eventArgs.Index]
+      if ($eventArgs.NewValue -eq 'Checked') {
+        if ($checkedLayers.Add($name) -and (Test-IsProtectedDeleteLayer $name)) { $layerState.Protected++ }
+      } elseif ($checkedLayers.Remove($name) -and (Test-IsProtectedDeleteLayer $name)) {
+        $layerState.Protected--
       }
-      [void]$layersToFreezeSet.Remove($layerName)
-      [void]$layersToThawSet.Remove($layerName)
-      [void]$layersToDeleteSet.Add($layerName)
-      $addedCount++
-    }
-    if ($skippedProtected.Count -gt 0) {
-      $lblLayerNotice.ForeColor = $dangerColor
-      $lblLayerNotice.Text = "Skipped $($skippedProtected.Count) protected layer(s) " + [char]0x2014 + " 0, Defpoints, and XREF-dependent (|) layers can be frozen or thawed but never deleted."
-      if ($addedCount -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show(
-          $form,
-          "Protected layers (0, Defpoints, and XREF-dependent layers containing '|') cannot be deleted. You can still freeze or thaw them.",
-          "Modify XREFs & Layers",
-          [System.Windows.Forms.MessageBoxButtons]::OK,
-          [System.Windows.Forms.MessageBoxIcon]::Information
-        ) | Out-Null
-      }
-    }
-    else {
-      $lblLayerNotice.ForeColor = $mutedColor
-      $lblLayerNotice.Text = $layerNoticeDefaultText
-    }
-    & $refreshLayerLists
-    $listAvailable.Focus()
-  }
-
-  $txtLayerFilter.add_TextChanged({ & $refreshLayerLists })
-  $chkHideXrefLayers.add_CheckedChanged({ & $refreshLayerLists })
-  $btnClearLayerFilter.add_Click({
-      $txtLayerFilter.Text = ""
-      $txtLayerFilter.Focus()
-    })
-
-  $listAvailable.add_SelectedIndexChanged({ & $updateLayerButtons })
-  $listToFreeze.add_SelectedIndexChanged({ & $updateLayerButtons })
-  $listToThaw.add_SelectedIndexChanged({ & $updateLayerButtons })
-  $listToDelete.add_SelectedIndexChanged({ & $updateLayerButtons })
-
-  # Freeze buttons
-  $freezeBtns.Add.add_Click({
-      foreach ($item in @($listAvailable.SelectedItems | ForEach-Object { $_.ToString() })) {
-        [void]$layersToThawSet.Remove($item)
-        [void]$layersToDeleteSet.Remove($item)
-        [void]$layersToFreezeSet.Add($item)
-      }
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-  $freezeBtns.AddAll.add_Click({
-      foreach ($item in @($listAvailable.Items | ForEach-Object { $_.ToString() })) {
-        [void]$layersToThawSet.Remove($item)
-        [void]$layersToDeleteSet.Remove($item)
-        [void]$layersToFreezeSet.Add($item)
-      }
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-  $freezeBtns.Remove.add_Click({
-      foreach ($item in @($listToFreeze.SelectedItems | ForEach-Object { $_.ToString() })) {
-        [void]$layersToFreezeSet.Remove($item)
-      }
-      & $refreshLayerLists
-      $listToFreeze.Focus()
-    })
-  $freezeBtns.RemoveAll.add_Click({
-      $layersToFreezeSet.Clear()
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-
-  # Thaw buttons
-  $thawBtns.Add.add_Click({
-      foreach ($item in @($listAvailable.SelectedItems | ForEach-Object { $_.ToString() })) {
-        [void]$layersToFreezeSet.Remove($item)
-        [void]$layersToDeleteSet.Remove($item)
-        [void]$layersToThawSet.Add($item)
-      }
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-  $thawBtns.AddAll.add_Click({
-      foreach ($item in @($listAvailable.Items | ForEach-Object { $_.ToString() })) {
-        [void]$layersToFreezeSet.Remove($item)
-        [void]$layersToDeleteSet.Remove($item)
-        [void]$layersToThawSet.Add($item)
-      }
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-  $thawBtns.Remove.add_Click({
-      foreach ($item in @($listToThaw.SelectedItems | ForEach-Object { $_.ToString() })) {
-        [void]$layersToThawSet.Remove($item)
-      }
-      & $refreshLayerLists
-      $listToThaw.Focus()
-    })
-  $thawBtns.RemoveAll.add_Click({
-      $layersToThawSet.Clear()
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-
-  # Delete buttons
-  $deleteBtns.Add.add_Click({
-      $selected = @($listAvailable.SelectedItems | ForEach-Object { $_.ToString() })
-      & $moveToDeleteBucket $selected
-    })
-  $deleteBtns.AddAll.add_Click({
-      $visible = @($listAvailable.Items | ForEach-Object { $_.ToString() })
-      & $moveToDeleteBucket $visible
-    })
-  $deleteBtns.Remove.add_Click({
-      foreach ($item in @($listToDelete.SelectedItems | ForEach-Object { $_.ToString() })) {
-        [void]$layersToDeleteSet.Remove($item)
-      }
-      & $refreshLayerLists
-      $listToDelete.Focus()
-    })
-  $deleteBtns.RemoveAll.add_Click({
-      $layersToDeleteSet.Clear()
-      & $refreshLayerLists
-      $listAvailable.Focus()
-    })
-
-  # Ctrl+A selects every item in any layer list.
-  $selectAllInList = {
-    param($sender, $e)
-    if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::A) {
-      $sender.BeginUpdate()
-      for ($i = 0; $i -lt $sender.Items.Count; $i++) { $sender.SetSelected($i, $true) }
-      $sender.EndUpdate()
       & $updateLayerButtons
-      $e.Handled = $true
-      $e.SuppressKeyPress = $true
+    })
+  $checkShown = {
+    param([bool]$value)
+    $layerState.Busy = $true
+    $listAvailable.BeginUpdate()
+    try {
+      $checkedLayers.Clear()
+      $layerState.Protected = 0
+      for ($i = 0; $i -lt $listAvailable.Items.Count; $i++) {
+        $listAvailable.SetItemChecked($i,$value)
+        if ($value) {
+          $name = [string]$listAvailable.Items[$i]
+          [void]$checkedLayers.Add($name)
+          if (Test-IsProtectedDeleteLayer $name) { $layerState.Protected++ }
+        }
+      }
+    } finally {
+      $listAvailable.EndUpdate()
+      $layerState.Busy = $false
+    }
+    & $updateLayerButtons
+  }
+  $master.add_Click({ & $checkShown ($master.CheckState -ne 'Checked') })
+  $listAvailable.add_KeyDown({
+      param($sender,$eventArgs)
+      if ($eventArgs.Control -and $eventArgs.KeyCode -eq 'A') {
+        & $checkShown $true
+        $eventArgs.SuppressKeyPress = $true
+      }
+    })
+
+  # Store one reversible delta per action, including a multi-layer add or removal.
+  $changeQueue = {
+    param([string]$Action, [string[]]$Names, [bool]$Add)
+    $set = $buckets[$Action].Set
+    $changed = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in $Names) {
+      if ($Add) {
+        if ($Action -eq 'Delete' -and (Test-IsProtectedDeleteLayer $name)) { continue }
+        if ($set.Add($name)) { $changed.Add($name) }
+      } elseif ($set.Remove($name)) {
+        $changed.Add($name)
+      }
+    }
+    if ($changed.Count) {
+      $layerHistory.Push(@{ Action=$Action; Names=$changed; Added=$Add })
+      if ($Add) { $checkedLayers.Clear() }
+      & $refreshLayerLists
     }
   }
-  foreach ($layerList in @($listAvailable, $listToFreeze, $listToThaw, $listToDelete)) {
-    $layerList.add_KeyDown($selectAllInList)
+  $undo.add_Click({
+      if (-not $layerHistory.Count) { return }
+      $last = $layerHistory.Pop()
+      $set = $buckets[$last.Action].Set
+      if ($last.Added) { $set.ExceptWith($last.Names) } else { $set.UnionWith($last.Names) }
+      & $refreshLayerLists
+    })
+  foreach ($bucket in $buckets.Values) {
+    $bucket.AddButton.add_Click({
+        param($sender,$eventArgs)
+        & $changeQueue $sender.Tag @($checkedLayers) $true
+      })
+    $bucket.RemoveButton.add_Click({
+        param($sender,$eventArgs)
+        & $changeQueue $sender.Tag @($buckets[$sender.Tag].List.SelectedItems) $false
+      })
+    $bucket.ClearButton.add_Click({
+        param($sender,$eventArgs)
+        & $changeQueue $sender.Tag @($buckets[$sender.Tag].Set) $false
+      })
+    $bucket.List.add_SelectedIndexChanged({
+        param($sender,$eventArgs)
+        $buckets[$sender.Tag].RemoveButton.Enabled = $sender.SelectedItems.Count -gt 0
+      })
+    $bucket.List.add_DoubleClick({
+        param($sender,$eventArgs)
+        $buckets[$sender.Tag].RemoveButton.PerformClick()
+      })
+    $bucket.List.add_KeyDown({
+        param($sender,$eventArgs)
+        if ($eventArgs.Control -and $eventArgs.KeyCode -eq 'A') {
+          for ($i=0; $i -lt $sender.Items.Count; $i++) { $sender.SetSelected($i,$true) }
+          $eventArgs.SuppressKeyPress = $true
+        } elseif ($eventArgs.KeyCode -eq 'Delete' -or $eventArgs.KeyCode -eq 'Back') {
+          $buckets[$sender.Tag].RemoveButton.PerformClick()
+          $eventArgs.SuppressKeyPress = $true
+        }
+      })
   }
 
-  # Double-click & keyboard Delete/Backspace to remove from buckets
-  $listToFreeze.add_DoubleClick({ $freezeBtns.Remove.PerformClick() })
-  $listToThaw.add_DoubleClick({ $thawBtns.Remove.PerformClick() })
-  $listToDelete.add_DoubleClick({ $deleteBtns.Remove.PerformClick() })
-
-  $listToFreeze.add_KeyDown({
-      param($sender, $e)
-      if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Delete -or $e.KeyCode -eq [System.Windows.Forms.Keys]::Back) {
-        $freezeBtns.Remove.PerformClick()
-        $e.Handled = $true
-      }
-    })
-  $listToThaw.add_KeyDown({
-      param($sender, $e)
-      if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Delete -or $e.KeyCode -eq [System.Windows.Forms.Keys]::Back) {
-        $thawBtns.Remove.PerformClick()
-        $e.Handled = $true
-      }
-    })
-  $listToDelete.add_KeyDown({
-      param($sender, $e)
-      if ($e.KeyCode -eq [System.Windows.Forms.Keys]::Delete -or $e.KeyCode -eq [System.Windows.Forms.Keys]::Back) {
-        $deleteBtns.Remove.PerformClick()
-        $e.Handled = $true
-      }
-    })
-
-  # Choose sensible starting tab
-  if ($InitialTab -ieq "layers" -or $sortedRows.Count -eq 0 -or ($notFoundRowCount -eq 0 -and ($layersToFreezeSet.Count + $layersToThawSet.Count + $layersToDeleteSet.Count) -gt 0)) {
+  # Land on the searchable layers list unless path repair needs attention.
+  if ($InitialTab -ieq 'layers' -or -not $sortedRows.Count -or ($InitialTab -ine 'xrefs' -and -not $notFoundRowCount)) {
     $tabs.SelectedTab = $tabLayers
-  }
-  else {
+  } else {
     $tabs.SelectedTab = $tabXrefs
   }
 
@@ -2142,12 +2073,13 @@ try {
 
   $form.add_Shown({
       Set-TextBoxCueBanner $filterBox "Search XREF name, drawing, or path"
-      Set-TextBoxCueBanner $txtLayerFilter "Type part of a layer name"
+      Set-TextBoxCueBanner $txtLayerFilter "Search by layer name, e.g. cloud, demo or E-LIGHT"
       $grid.ClearSelection()
       Show-FormWindow $form
       $form.Activate()
       $form.BringToFront()
       $form.TopMost = $false
+      if ($tabs.SelectedTab -eq $tabLayers) { [void]$txtLayerFilter.Focus() } else { [void]$filterBox.Focus() }
     })
 
   & $refreshLayerLists
@@ -2236,7 +2168,8 @@ try {
     if (Test-DwgOpenInAutoCad -DwgPath $candidatePath) {
       $openName = [IO.Path]::GetFileName($candidatePath)
       $openReason = "Drawing is open in AutoCAD. Close it in AutoCAD and run Modify XREFs & Layers again."
-      Write-Host "PROGRESS: ERROR: $openName - $openReason"
+      Write-Host "PROGRESS: Skipping $openName - $openReason"
+      Write-Host "PROGRESS: TRACE open_in_autocad=$openName"
       $failedDrawings.Add($openName)
       $failedDetails.Add([pscustomobject]@{ Name = $openName; Reason = $openReason })
     }
@@ -2274,7 +2207,7 @@ try {
       "ACIESXLSFASTUPDATE",
       "_.QUIT", "_Y"
     )
-    Set-Content -LiteralPath $fastUpdateScrPath -Value ($fastUpdateScript -join "`r`n") -Encoding ASCII
+    Set-Content -LiteralPath $fastUpdateScrPath -Value ($fastUpdateScript -join "`r`n") -Encoding Default
 
     $env:ACIES_XLS_UPDATE_MANIFEST = $manifestPath
     $env:ACIES_XLS_UPDATE_OUT = $fastUpdateOutPath
@@ -2310,6 +2243,16 @@ try {
         $planThaw = if ($plan.IsSelected) { $layersToThaw } else { @() }
         $planDelete = if ($plan.IsSelected) { $layersToDelete } else { @() }
         $dwgRows = if ($rowsByDwg.ContainsKey($key)) { @($rowsByDwg[$key] | ForEach-Object { $_ }) } else { @() }
+        $lockedRows = @($dwgRows | Where-Object { $_.OpType -eq "SAVE" -and $_.Name -eq "<DWG_SAVE>" -and $_.Action -eq "LOCKED_IN_AUTOCAD" })
+        if ($lockedRows.Count -gt 0) {
+          $openName = [IO.Path]::GetFileName([string]$plan.SourceDwg)
+          $openReason = "Drawing is open in AutoCAD. Close it in AutoCAD and run Modify XREFs & Layers again."
+          Write-Host "PROGRESS: Skipping $openName - $openReason"
+          Write-Host "PROGRESS: TRACE open_in_autocad=$openName"
+          $failedDrawings.Add($openName)
+          $failedDetails.Add([pscustomobject]@{ Name = $openName; Reason = $openReason })
+          continue
+        }
         $verification = Test-UnifiedUpdateAttempt `
           -Rows $dwgRows `
           -ExpectedXrefUpdates $planXrefs `
@@ -2318,6 +2261,12 @@ try {
           -DeleteLayers $planDelete
         if ($verification.Success) {
           $updatedXrefCount += $planXrefs.Count
+          $skippedFreezeCurrent = @($dwgRows | Where-Object { $_.OpType -eq "FREEZE" -and $_.Action -eq "SKIP_CANNOT_FREEZE_CURRENT" })
+          if ($skippedFreezeCurrent.Count -gt 0) {
+            $skipName = [IO.Path]::GetFileName([string]$plan.SourceDwg)
+            $skipLayers = ($skippedFreezeCurrent | ForEach-Object { $_.Name }) -join ", "
+            Write-Host "PROGRESS: Skipped freezing current layer(s) in ${skipName}: $skipLayers (AutoCAD cannot freeze the current layer)."
+          }
         }
         else {
           $fallbackPlans.Add($plan)
@@ -2567,6 +2516,10 @@ try {
           (setq action "SKIP_ALREADY_FROZEN")
           (setq resFroz "T")
         )
+        ((and wasCur (= (strcase layName) "0"))
+          (setq action "SKIP_CANNOT_FREEZE_CURRENT")
+          (setq resFroz "F")
+        )
         (T
           (if wasCur
             (progn
@@ -2732,6 +2685,11 @@ try {
       else {
         $fileSucceeded = $true
         $updatedXrefCount += $planXrefs.Count
+        $skippedFreezeCurrent = @($attemptRows | Where-Object { $_.OpType -eq "FREEZE" -and $_.Action -eq "SKIP_CANNOT_FREEZE_CURRENT" })
+        if ($skippedFreezeCurrent.Count -gt 0) {
+          $skipLayers = ($skippedFreezeCurrent | ForEach-Object { $_.Name }) -join ", "
+          Write-Host "PROGRESS: Skipped freezing current layer(s) in ${dwgName}: $skipLayers (AutoCAD cannot freeze the current layer)."
+        }
       }
 
       if ($fileSucceeded) { continue }
@@ -2751,7 +2709,11 @@ try {
 
   if ($failedDrawings.Count -gt 0) {
     $first = $failedDetails[0]
-    $failedSummary = "$($failedDrawings.Count) of $($allPlans.Count) drawing(s) could not be fully verified. First failure: $($first.Name) :: $($first.Reason)"
+    $failedList = if ($failedDrawings.Count -gt 1) {
+      " (" + (Join-ShortList -Values @($failedDrawings | ForEach-Object { $_ })) + ")"
+    }
+    else { "" }
+    $failedSummary = "$($failedDrawings.Count) of $($allPlans.Count) drawing(s) could not be fully verified$failedList. First failure: $($first.Name) :: $($first.Reason)"
     Write-Host "PROGRESS: ERROR: $failedSummary"
     exit 1
   }

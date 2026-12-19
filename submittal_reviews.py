@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -44,12 +45,26 @@ SUBMITTAL_PRESETS = {
 
 def editor_path():
     override = os.environ.get("ACIES_PDF_EDITOR")
+    if override:
+        path = Path(override)
+        if path.is_file():
+            return path
+        raise FileNotFoundError("Build ACIES PDF Editor in Release mode or set ACIES_PDF_EDITOR to its executable.")
+
+    bundled_candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        bundled_candidates.append(Path(meipass) / "AciesPdfEditor" / "AciesPdfEditor.App.exe")
+    if getattr(sys, "frozen", False):
+        bundled_candidates.append(Path(sys.executable).resolve().parent / "_internal" / "AciesPdfEditor" / "AciesPdfEditor.App.exe")
+    bundled_candidates.append(Path(__file__).resolve().parent / "AciesPdfEditor" / "AciesPdfEditor.App.exe")
+
     roots = [Path(__file__).resolve().parent.parent, Path.home() / "Documents" / "ACIES development"]
-    candidates = [Path(override)] if override else [
+    dev_candidates = [
         root / "AciesPDFEditor" / "src" / "AciesPdfEditor.App" / "bin" / "Release"
         / "net8.0-windows10.0.19041.0" / "AciesPdfEditor.App.exe" for root in roots
     ]
-    for path in candidates:
+    for path in [*bundled_candidates, *dev_candidates]:
         if path.is_file():
             return path
     raise FileNotFoundError("Build ACIES PDF Editor in Release mode or set ACIES_PDF_EDITOR to its executable.")
@@ -185,7 +200,7 @@ class ReviewQueue:
             return self._list()
 
     def start(self, project, deliverable, pdf, root, focus, agent, review_type="Submittal", selection=None,
-              key="", url="", approved=None, preset=""):
+              key="", url="", approved=None, preset="", discipline="Electrical"):
         if review_type not in ("Submittal", "RFI"):
             raise ValueError("Unknown review type.")
         if not project or not deliverable or agent not in ("codex", "claude", "antigravity"):
@@ -196,7 +211,7 @@ class ReviewQueue:
             rows = checked_references(approved, sources)
             references = dict(files=rows, message=f"{len(rows)} selected references · MCP")
         else:
-            references = review_context.select(root, review_type, focus, sources, key, url)
+            references = review_context.select(root, review_type, focus, sources, key, url, discipline=discipline)
             references["files"] = checked_references(references["files"], sources)
             references["message"] += " · MCP"
         user_focus = focus or ""

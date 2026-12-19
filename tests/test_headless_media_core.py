@@ -35,7 +35,7 @@ class HeadlessMediaTests(unittest.TestCase):
             def worker(path, **job):
                 return clean.run_worker(os.environ['ACIES_TEST_CORE'], os.environ['ACIES_TEST_CLEAN_DLL'], path, job, root)
             framework = Path(os.environ['ACIES_TEST_CLEAN_DLL']).parent.name
-            probe = Path(__file__).resolve().parents[2] / 'ElectricalCommands/tests/HeadlessEmbeddingProbe/bin/Release' / framework / 'Acies.HeadlessEmbeddingProbe.dll'
+            probe = Path(__file__).resolve().parents[2] / 'AciesRibbon/tests/HeadlessEmbeddingProbe/bin/Release' / framework / 'Acies.HeadlessEmbeddingProbe.dll'
             self.assertTrue(probe.is_file(), 'Build the HeadlessEmbeddingProbe test project first.')
             core(f'''(setq savedSecure (getvar "SECURELOAD"))
 (setvar "SECURELOAD" 0)

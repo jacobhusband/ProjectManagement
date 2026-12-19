@@ -6,6 +6,7 @@ param(
   [int]$ShrinkPercent = 100,
   $StripPdfLayers = "true",
   $RefreshExcelOleLinks = "true",
+  $PlotModelExtents = "false",
   [string]$FilesListPath = "",
   [string]$DefaultDirectory = ""
 )
@@ -31,6 +32,7 @@ $AutoDetectPaperSize = Convert-ToBool $AutoDetectPaperSize $true
 $AutoAcceptDetectedPaperSize = Convert-ToBool $AutoAcceptDetectedPaperSize $false
 $StripPdfLayers = Convert-ToBool $StripPdfLayers $true
 $RefreshExcelOleLinks = Convert-ToBool $RefreshExcelOleLinks $true
+$PlotModelExtents = Convert-ToBool $PlotModelExtents $false
 
 function Ensure-WinFormsAssemblies {
   Add-Type -AssemblyName System.Windows.Forms
@@ -419,6 +421,16 @@ if (-not $pythonAvailable) {
   Write-Host "PROGRESS: ERROR: Python executable ('$pythonExecutable') not found in PATH. Reinstall ACIES Scheduler, which includes the PDF tools this step needs."
   exit 1
 }
+function Format-WindowsCommandLineArgument {
+  param([string]$Value)
+
+  if ($null -eq $Value -or $Value.Length -eq 0) { return '""' }
+  if ($Value -notmatch '[\s"]') { return $Value }
+  $escaped = $Value -replace '(\\*)"', '$1$1\"'
+  $escaped = $escaped -replace '(\\+)$', '$1$1'
+  return '"' + $escaped + '"'
+}
+
 # Relaunch in STA mode for the file picker dialog to work correctly
 if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   $ps = (Get-Process -Id $PID).Path
@@ -442,13 +454,17 @@ if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
   if ($PSBoundParameters.ContainsKey('RefreshExcelOleLinks')) {
     $argsList += @("-RefreshExcelOleLinks", $RefreshExcelOleLinks)
   }
+  if ($PSBoundParameters.ContainsKey('PlotModelExtents')) {
+    $argsList += @("-PlotModelExtents", $PlotModelExtents)
+  }
   if ($PSBoundParameters.ContainsKey('FilesListPath') -and -not [string]::IsNullOrWhiteSpace($FilesListPath)) {
     $argsList += @("-FilesListPath", $FilesListPath)
   }
   if ($PSBoundParameters.ContainsKey('DefaultDirectory') -and -not [string]::IsNullOrWhiteSpace($DefaultDirectory)) {
     $argsList += @("-DefaultDirectory", $DefaultDirectory)
   }
-  $child = Start-Process -FilePath $ps -ArgumentList $argsList -Wait -PassThru
+  $argumentString = ($argsList | ForEach-Object { Format-WindowsCommandLineArgument ([string]$_) }) -join ' '
+  $child = Start-Process -FilePath $ps -ArgumentList $argumentString -Wait -PassThru
   exit $child.ExitCode
 }
 # Validate that accoreconsole.exe exists
@@ -588,27 +604,29 @@ function Get-ExcelLinkFreshness {
   $result.Workbook = $workbooks | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 
   # Excel keeps "~$<name>" beside an open workbook (Word-style names drop the
-  # first two characters). An open workbook may hold unsaved schedule edits.
+  # first two characters). Full AutoCAD only reads the saved file on disk, so an
+  # open workbook still follows the on-disk timestamps (while noting it is open).
   $lockNames = @($folderItems | Where-Object { $_.Name.StartsWith('~$') } | ForEach-Object { $_.Name.Substring(2) })
   $openWorkbooks = @($workbooks | Where-Object {
       ($lockNames -contains $_.Name) -or ($_.Name.Length -gt 2 -and $lockNames -contains $_.Name.Substring(2))
     })
-  if ($openWorkbooks.Count -gt 0) {
-    $result.Reason = "$($openWorkbooks[0].Name) appears to be open in Excel, so it may have unsaved changes."
-    return $result
+  $openNote = if ($openWorkbooks.Count -gt 0) {
+    "$($openWorkbooks[0].Name) appears to be open in Excel (save it first if you made edits). "
+  } else {
+    ""
   }
 
   $workbookLeadSeconds = ($result.Workbook.LastWriteTime - $dwgItem.LastWriteTime).TotalSeconds
   if ($workbookLeadSeconds -gt 0) {
     $result.Decision = "refresh"
-    $result.Reason = "$($result.Workbook.Name) was saved after the drawing."
+    $result.Reason = "${openNote}$($result.Workbook.Name) was saved after the drawing."
   }
   elseif (-$workbookLeadSeconds -lt $excelLinkCloseCallSeconds) {
-    $result.Reason = "$($result.Workbook.Name) was saved less than two minutes before the drawing, so it is unclear whether the drawing picked up the change."
+    $result.Reason = "${openNote}$($result.Workbook.Name) was saved less than two minutes before the drawing, so it is unclear whether the drawing picked up the change."
   }
   else {
     $result.Decision = "skip"
-    $result.Reason = "$($result.Workbook.Name) has not changed since the drawing was last saved."
+    $result.Reason = "${openNote}$($result.Workbook.Name) has not changed since the drawing was last saved."
   }
   return $result
 }
@@ -658,8 +676,8 @@ function Invoke-FullAutoCadOleRefresh {
   # both are registry-backed, and a timeout can terminate this hidden session.
   $scriptContent = @"
 (setq aciesLinkedOle (ssget "_X" '((0 . "OLE2FRAME") (71 . 1))))
-(if aciesLinkedOle (progn (command "_.DELAY" $refreshWaitMilliseconds) (command "_.REGENALL") (command "_.DELAY" 2000) (command "_.QSAVE")))
-(progn (setq aciesOleRefreshMarker (open "$refreshCompleteMarkerForLisp" "w")) (if aciesOleRefreshMarker (progn (write-line "ACIES_OLE_REFRESH:COMPLETE" aciesOleRefreshMarker) (write-line (strcat "LINKED=" (itoa (if aciesLinkedOle (sslength aciesLinkedOle) 0))) aciesOleRefreshMarker) (close aciesOleRefreshMarker))))
+(setq aciesOleSaved (if aciesLinkedOle (progn (command "_.DELAY" $refreshWaitMilliseconds) (command "_.REGENALL") (command "_.DELAY" 2000) (command "_.QSAVE") (= 0 (getvar "DBMOD"))) T))
+(progn (setq aciesOleRefreshMarker (open "$refreshCompleteMarkerForLisp" "w")) (if aciesOleRefreshMarker (progn (write-line "ACIES_OLE_REFRESH:COMPLETE" aciesOleRefreshMarker) (write-line (strcat "LINKED=" (itoa (if aciesLinkedOle (sslength aciesLinkedOle) 0))) aciesOleRefreshMarker) (write-line (strcat "SAVED=" (if aciesOleSaved "1" "0")) aciesOleRefreshMarker) (close aciesOleRefreshMarker))))
 (if (/= 0 (getvar "DBMOD")) (command "_.QUIT" "_Y") (command "_.QUIT"))
 "@
 
@@ -699,12 +717,20 @@ function Invoke-FullAutoCadOleRefresh {
     }
 
     $linkedCount = 0
+    $oleSaved = $true
     $markerText = Get-Content -LiteralPath $refreshCompleteMarker -Raw -ErrorAction SilentlyContinue
     if ($markerText -match 'LINKED=(\d+)') { $linkedCount = [int]$Matches[1] }
+    if ($markerText -match 'SAVED=([01])') { $oleSaved = ($Matches[1] -eq '1') }
     if ($linkedCount -eq 0) {
       return [pscustomobject]@{
         Status = "success"
         Message = "Full AutoCAD found no linked Excel objects (only embedded or static ones), so the drawing was left unchanged."
+      }
+    }
+    if (-not $oleSaved) {
+      return [pscustomobject]@{
+        Status = "save_failed"
+        Message = "Full AutoCAD refreshed $linkedCount linked Excel object(s), but QSAVE did not save the drawing (unsaved changes remained)."
       }
     }
     return [pscustomobject]@{
@@ -998,10 +1024,10 @@ if ([string]::IsNullOrWhiteSpace($selectedPaperSize)) {
 Write-Host "PROGRESS: Preparing to plot $($files.Count) file(s)..."
 $basePlotDir = Join-Path -Path ([Environment]::GetFolderPath("MyDocuments")) -ChildPath "AutoCAD Plots"
 $timestamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
-$firstDwgItem = Get-Item -LiteralPath ([string]$files[0])
-$candidateParentDir = if ($firstDwgItem.Directory -and $firstDwgItem.Directory.Parent -and $firstDwgItem.Directory.Parent.Parent) {
+$firstDwgItem = Get-Item -LiteralPath ([string]$files[0]) -ErrorAction SilentlyContinue
+$candidateParentDir = if ($firstDwgItem -and $firstDwgItem.Directory -and $firstDwgItem.Directory.Parent -and $firstDwgItem.Directory.Parent.Parent) {
   $firstDwgItem.Directory.Parent.Name
-} elseif ($firstDwgItem.Directory -and $firstDwgItem.Directory.Parent) {
+} elseif ($firstDwgItem -and $firstDwgItem.Directory -and $firstDwgItem.Directory.Parent) {
   $firstDwgItem.Directory.Name
 } else {
   "Plots"
@@ -1011,6 +1037,9 @@ if ([string]::IsNullOrWhiteSpace($firstFileParentDirName)) {
   $firstFileParentDirName = "Plots"
 }
 $batchOutputDir = Join-Path -Path (Join-Path -Path $basePlotDir -ChildPath $firstFileParentDirName) -ChildPath $timestamp
+if (Test-Path -LiteralPath $batchOutputDir) {
+  $batchOutputDir = "${batchOutputDir}_$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+}
 New-Item -ItemType Directory -Force -Path $batchOutputDir | Out-Null
 $combinedPdfName = Resolve-CombinedPdfName -DwgPath ([string]$files[0]) -OutputDirectory $batchOutputDir -MaxFullPathLength $MaxCombinedPdfFullPathLength
 
@@ -1022,6 +1051,7 @@ $logFile = Join-Path $batchOutputDir "_BatchPlotLog.txt"
 "ARCALIGNEDTEXT module candidates: $($arcAlignedTextSupportCandidates -join '; ')" | Out-File -LiteralPath $logFile -Append
 "Strip PDF Layers: $StripPdfLayers" | Out-File -LiteralPath $logFile -Append
 "Refresh Excel OLE Links: $RefreshExcelOleLinks" | Out-File -LiteralPath $logFile -Append
+"Plot Modelspace Extents: $PlotModelExtents" | Out-File -LiteralPath $logFile -Append
 "Full AutoCAD Executable: $fullAcadExe" | Out-File -LiteralPath $logFile -Append
 "Output Folder: $batchOutputDir" | Out-File -LiteralPath $logFile -Append
 "Combined PDF Name: $combinedPdfName" | Out-File -LiteralPath $logFile -Append
@@ -1055,11 +1085,11 @@ function Get-LayoutPdfPathsInTabOrder {
   $positionByFileName = @{}
   $pattern = [regex]::Escape($Marker) + '(\d+):([^|]+)\|'
   foreach ($line in @($OutputLines)) {
-    $match = [regex]::Match(("$line" -replace ([char]0), ''), $pattern)
-    if (-not $match.Success) { continue }
-    $fileName = ("$DwgNameWithoutExt-$($match.Groups[2].Value).pdf").ToUpperInvariant()
-    # A drawing re-plotted after an OLE refresh reports its layouts again; keep the last run.
-    $positionByFileName[$fileName] = [int]$match.Groups[1].Value
+    foreach ($match in [regex]::Matches(("$line" -replace ([char]0), ''), $pattern)) {
+      $fileName = ("$DwgNameWithoutExt-$($match.Groups[2].Value).pdf").ToUpperInvariant()
+      # A drawing re-plotted after an OLE refresh reports its layouts again; keep the last run.
+      $positionByFileName[$fileName] = [int]$match.Groups[1].Value
+    }
   }
 
   $unordered = [int]::MaxValue
@@ -1085,6 +1115,7 @@ function Invoke-CorePlotAttempt {
     [string]$LogFile,
     [bool]$OleRefreshAlreadyAttempted,
     [bool]$RefreshOleLinks = $RefreshExcelOleLinks,
+    [bool]$PlotModelExtentsMode = $PlotModelExtents,
     [switch]$PrepareOnly,
     [int]$TimeoutSeconds = 300
   )
@@ -1096,10 +1127,12 @@ function Invoke-CorePlotAttempt {
   $lispPaperSize = ($PaperSize -replace '\\', '\\') -replace '"', '\"'
   $oleRefreshEnabledLiteral = if ($RefreshOleLinks) { "T" } else { "nil" }
   $oleRefreshAttemptedLiteral = if ($OleRefreshAlreadyAttempted) { "T" } else { "nil" }
+  $plotModelExtentsLiteral = if ($PlotModelExtentsMode) { "T" } else { "nil" }
 
   $lispContent = @"
 (setq *acies-refresh-excel-ole-links* $oleRefreshEnabledLiteral)
 (setq *acies-ole-refresh-attempted* $oleRefreshAttemptedLiteral)
+(setq *acies-plot-model-extents* $plotModelExtentsLiteral)
 
 (defun InspectLinkedOLEs (/ selection count index sourceApp)
   ;; DXF group 71 is the OLE item type (1=linked, 2=embedded, 3=static), but
@@ -1287,13 +1320,25 @@ function Invoke-CorePlotAttempt {
     )
     (if preflightResult
       (progn
-        (setq layout-index 0)
-        (foreach layout-name (AciesLayoutsInTabOrder)
-          (setq layout-index (1+ layout-index))
-          (AciesLog (strcat "$layoutOrderMarker" (itoa layout-index) ":" layout-name "|"))
-          (setvar "CTAB" layout-name)
-          (setq pdfName (strcat "$lispOutputDir\\" "$DwgNameWithoutExt" "-" layout-name ".pdf"))
-          (command "-PLOT" "Y" "" "DWG to PDF.pc3" "$lispPaperSize" "I" "L" "N" "L" "1:1" "0.00,0.00" "Y" "510-monochrome.ctb" "Y" "N" "N" "N" pdfName "N" "Y")
+        (if *acies-plot-model-extents*
+          (progn
+            (AciesLog (strcat "${layoutOrderMarker}1:Model|"))
+            (setvar "CTAB" "Model")
+            (setq pdfName (strcat "$lispOutputDir\\" "$DwgNameWithoutExt" "-Model.pdf"))
+            ;; Model space -PLOT prompts for Extents/Fit/Center and Shade Plot ("A")
+            ;; instead of Paper space's Layout/1:1/scale/PS-first/hide-PS prompts.
+            (command "-PLOT" "Y" "Model" "DWG to PDF.pc3" "$lispPaperSize" "I" "L" "N" "E" "F" "C" "Y" "510-monochrome.ctb" "Y" "A" pdfName "N" "Y")
+          )
+          (progn
+            (setq layout-index 0)
+            (foreach layout-name (AciesLayoutsInTabOrder)
+              (setq layout-index (1+ layout-index))
+              (AciesLog (strcat "$layoutOrderMarker" (itoa layout-index) ":" layout-name "|"))
+              (setvar "CTAB" layout-name)
+              (setq pdfName (strcat "$lispOutputDir\\" "$DwgNameWithoutExt" "-" layout-name ".pdf"))
+              (command "-PLOT" "Y" "" "DWG to PDF.pc3" "$lispPaperSize" "I" "L" "N" "L" "1:1" "0.00,0.00" "Y" "510-monochrome.ctb" "Y" "N" "N" "N" pdfName "N" "Y")
+            )
+          )
         )
         (AciesRestorePlotSettings)
         (command "_.QUIT")
@@ -1464,8 +1509,27 @@ function Resolve-FastPlotWorkerDll {
   return ""
 }
 
+function Read-ProcessStreamTaskSafely {
+  param(
+    $Task,
+    [int]$WaitMilliseconds = 2000
+  )
+
+  if ($null -eq $Task) { return "" }
+  try {
+    if ($Task.Wait($WaitMilliseconds)) {
+      return [string]$Task.GetAwaiter().GetResult()
+    }
+  }
+  catch {}
+  return ""
+}
+
 function Invoke-FastOlePreflightBatch {
-  param([string[]]$DwgPaths)
+  param(
+    [string[]]$DwgPaths,
+    [int]$TimeoutSeconds = 120
+  )
 
   $counts = @{}
   $list = @($DwgPaths | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) })
@@ -1490,12 +1554,39 @@ function Invoke-FastOlePreflightBatch {
       "ACIESXLSFASTPLOTPREFLIGHT",
       "_.QUIT", "_Y"
     )
-    Set-Content -LiteralPath $scrFile -Value ($scrLines -join "`r`n") -Encoding ASCII
+    [System.IO.File]::WriteAllText($scrFile, ($scrLines -join "`r`n") + "`r`n", $utf8NoBom)
 
     $env:ACIES_XLS_PREFLIGHT_FILES = $listFile
     $env:ACIES_XLS_PREFLIGHT_OUT = $outFile
     Invoke-WithAcadIsolation { param($profileName, $profileDir)
-      & $acadCore /s "$scrFile" /isolate $profileName $profileDir 2>&1 | Out-Null
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $acadCore
+      $psi.Arguments = ('/s "{0}" /isolate "{1}" "{2}"' -f $scrFile, $profileName, $profileDir)
+      $psi.WorkingDirectory = $env:TEMP
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.CreateNoWindow = $true
+      $proc = New-Object System.Diagnostics.Process
+      $proc.StartInfo = $psi
+      try {
+        [void]$proc.Start()
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $timeoutMs = [Math]::Max(1000, $TimeoutSeconds * 1000)
+        if (-not $proc.WaitForExit($timeoutMs)) {
+          try { $proc.Kill() } catch {}
+          try { [void]$proc.WaitForExit(5000) } catch {}
+          Write-Host "PROGRESS: Fast OLE preflight timed out after ${TimeoutSeconds}s; falling back to per-drawing checks."
+        }
+        else {
+          [void](Read-ProcessStreamTaskSafely -Task $stdoutTask)
+          [void](Read-ProcessStreamTaskSafely -Task $stderrTask)
+        }
+      }
+      finally {
+        try { $proc.Dispose() } catch {}
+      }
     }
     Remove-Item Env:\ACIES_XLS_PREFLIGHT_FILES,Env:\ACIES_XLS_PREFLIGHT_OUT -ErrorAction SilentlyContinue
 
@@ -1542,26 +1633,52 @@ function Invoke-CorePlotBatchParallel {
       while ($nextIndex -lt $jobs.Count -and $active.Count -lt $MaxConcurrency) {
         $job = $jobs[$nextIndex]
         $nextIndex++
-        $isolation = New-AcadIsolationProfile
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $acadCore
-        $psi.Arguments = ('/i "{0}" /s "{1}" /isolate {2} "{3}"' -f $job.DwgPath, $job.ScriptFile, $isolation.Name, $isolation.Folder)
-        $psi.WorkingDirectory = $env:TEMP
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.CreateNoWindow = $true
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $active.Add([pscustomobject]@{
-          Job        = $job
-          Proc       = $proc
-          StdoutTask = $proc.StandardOutput.ReadToEndAsync()
-          StderrTask = $proc.StandardError.ReadToEndAsync()
-          StartedAt  = [DateTime]::UtcNow
-          Isolation  = $isolation.Folder
-        })
+        $isolation = $null
+        $proc = $null
+        try {
+          $isolation = New-AcadIsolationProfile
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $acadCore
+          $psi.Arguments = ('/i "{0}" /s "{1}" /isolate {2} "{3}"' -f $job.DwgPath, $job.ScriptFile, $isolation.Name, $isolation.Folder)
+          $psi.WorkingDirectory = $env:TEMP
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.CreateNoWindow = $true
+          $proc = [System.Diagnostics.Process]::Start($psi)
+          $active.Add([pscustomobject]@{
+            Job        = $job
+            Proc       = $proc
+            StdoutTask = $proc.StandardOutput.ReadToEndAsync()
+            StderrTask = $proc.StandardError.ReadToEndAsync()
+            StartedAt  = [DateTime]::UtcNow
+            Isolation  = $isolation.Folder
+          })
+        }
+        catch {
+          $startErr = $_.Exception.Message
+          if ($proc) {
+            try { if (-not $proc.HasExited) { $proc.Kill(); [void]$proc.WaitForExit(5000) } } catch {}
+            try { $proc.Dispose() } catch {}
+          }
+          if ($isolation -and $isolation.Folder) {
+            Remove-AcadIsolationProfile -Folder $isolation.Folder
+          }
+          foreach ($tp in @($job.LispFile, $job.ScriptFile)) {
+            if ($tp -and (Test-Path -LiteralPath $tp -PathType Leaf)) {
+              Remove-Item -LiteralPath $tp -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $results[$job.Key] = [pscustomobject]@{
+            Output   = @("Failed to start accoreconsole.exe: $startErr")
+            ExitCode = -1
+          }
+          $completedCount++
+          Write-Host "PROGRESS: Plotting $completedCount of $($jobs.Count): $([IO.Path]::GetFileName($job.DwgPath))"
+        }
       }
 
+      if ($active.Count -eq 0) { continue }
       Start-Sleep -Milliseconds 120
       for ($idx = $active.Count - 1; $idx -ge 0; $idx--) {
         $slot = $active[$idx]
@@ -1571,18 +1688,27 @@ function Invoke-CorePlotBatchParallel {
           if ($elapsed -ge $TimeoutSeconds) {
             $timedOut = $true
             try { $slot.Proc.Kill() } catch {}
-            try { $slot.Proc.WaitForExit() } catch {}
+            try { [void]$slot.Proc.WaitForExit(5000) } catch {}
           }
           else {
             continue
           }
         }
         else {
-          try { $slot.Proc.WaitForExit() } catch {}
+          try { [void]$slot.Proc.WaitForExit(5000) } catch {}
         }
 
-        $raw = ($slot.StdoutTask.Result + "`n" + $slot.StderrTask.Result)
-        $lines = @($raw -split "`r?`n")
+        $stdoutText = Read-ProcessStreamTaskSafely -Task $slot.StdoutTask
+        $stderrText = Read-ProcessStreamTaskSafely -Task $slot.StderrTask
+        $lines = @()
+        foreach ($chunk in @($stdoutText, $stderrText)) {
+          if (-not [string]::IsNullOrEmpty($chunk)) {
+            $lines += @($chunk -split "`r?`n")
+          }
+        }
+        if ($timedOut) {
+          $lines += "Timed out after ${TimeoutSeconds}s waiting for accoreconsole.exe."
+        }
         $exitCode = if ($timedOut) { -1 } else { $slot.Proc.ExitCode }
         $results[$slot.Job.Key] = [pscustomobject]@{
           Output   = $lines
@@ -1603,7 +1729,7 @@ function Invoke-CorePlotBatchParallel {
   }
   finally {
     foreach ($slot in @($active | ForEach-Object { $_ })) {
-      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill(); $slot.Proc.WaitForExit() } } catch {}
+      try { if (-not $slot.Proc.HasExited) { $slot.Proc.Kill(); [void]$slot.Proc.WaitForExit(5000) } } catch {}
       try { $slot.Proc.Dispose() } catch {}
       Remove-AcadIsolationProfile -Folder $slot.Isolation
       foreach ($tp in @($slot.Job.LispFile, $slot.Job.ScriptFile)) {
@@ -1691,7 +1817,17 @@ if ($useParallelPlotting) {
   for ($fi = 0; $fi -lt $files.Count; $fi++) {
     $fp = $files[$fi]
     if ($precheckFailedDwgs.Contains($fp)) { continue }
-    $dwgItemTmp = Get-Item -LiteralPath $fp
+    try {
+      $dwgItemTmp = Get-Item -LiteralPath $fp -ErrorAction Stop
+    }
+    catch {
+      $missingMsg = "Could not access drawing: $($_.Exception.Message)"
+      Write-Host "PROGRESS: ERROR: $([IO.Path]::GetFileName($fp)) - $missingMsg"
+      "$fp - $missingMsg" | Out-File -LiteralPath $logFile -Append
+      if (-not ($failed -contains $fp)) { $failed += $fp }
+      [void]$precheckFailedDwgs.Add($fp)
+      continue
+    }
     $key = "dwg_$fi"
     $isolatedDir = Join-Path $batchOutputDir ("_dwg_$fi")
     New-Item -Path $isolatedDir -ItemType Directory -Force | Out-Null
@@ -1723,13 +1859,23 @@ if ($useParallelPlotting) {
 # --- Collect Results & Handle Single-File / Fallback Runs (Preserving Exact Sheet Order) ---
 foreach ($dwgPath in $files) {
   $i++
-  $dwgItem = Get-Item -LiteralPath $dwgPath
-  $dwgNameWithoutExt = $dwgItem.BaseName
   $parallelKey = "dwg_$($i - 1)"
 
   if ($useParallelPlotting -and $precheckFailedDwgs.Contains($dwgPath)) {
     continue
   }
+
+  try {
+    $dwgItem = Get-Item -LiteralPath $dwgPath -ErrorAction Stop
+  }
+  catch {
+    $missingMsg = "Could not access drawing: $($_.Exception.Message)"
+    Write-Host "PROGRESS: ERROR: $([IO.Path]::GetFileName($dwgPath)) - $missingMsg"
+    "$dwgPath - $missingMsg" | Out-File -LiteralPath $logFile -Append
+    if (-not ($failed -contains $dwgPath)) { $failed += $dwgPath }
+    continue
+  }
+  $dwgNameWithoutExt = $dwgItem.BaseName
 
   if (-not $useParallelPlotting) {
     Write-Host "PROGRESS: Plotting $i of $($files.Count): $($dwgItem.Name)"
@@ -1935,8 +2081,13 @@ foreach ($dwgPath in $files) {
     if (-not ($noPdfOutputFailures -contains $dwgPath)) {
       $noPdfOutputFailures += $dwgPath
     }
-    Write-Host "PROGRESS: ERROR: $($dwgItem.Name) - No PDFs were generated from layouts."
-    "No PDFs were generated from layouts for this DWG." | Out-File -LiteralPath $logFile -Append
+    $noPdfMsg = if ($PlotModelExtents) {
+      "No PDF was generated from modelspace extents."
+    } else {
+      "No PDFs were generated from layouts."
+    }
+    Write-Host "PROGRESS: ERROR: $($dwgItem.Name) - $noPdfMsg"
+    "$noPdfMsg" | Out-File -LiteralPath $logFile -Append
   }
 
   if ($code -ne 0) {
@@ -1994,14 +2145,48 @@ if ($allGeneratedPdfs.Count -eq 1) {
   $singlePdfName = [IO.Path]::GetFileName($combinedPdfPath)
   Write-Host "PROGRESS: Single sheet published ($singlePdfName); skipping PDF combine."
   "Single PDF generated ($singlePdfName); skipped PDF merge." | Out-File -LiteralPath $logFile -Append
+  if ($PlotModelExtents) {
+    Write-Host "PROGRESS: Adding modelspace sheet label to $singlePdfName..."
+    $labelOutput = & $pythonExecutable $pythonScriptPath --label-only $combinedPdfPath 2>&1
+    if ($LASTEXITCODE -eq 0) {
+      "Modelspace PDF labeling completed." | Out-File -LiteralPath $logFile -Append
+      $labelOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
+    }
+    else {
+      Write-Host "PROGRESS: WARNING: Could not add modelspace sheet label to $singlePdfName."
+      "Modelspace PDF labeling failed:" | Out-File -LiteralPath $logFile -Append
+      $labelOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
+    }
+  }
 }
 elseif ($allGeneratedPdfs.Count -gt 1) {
   Write-Host "PROGRESS: Combining $($allGeneratedPdfs.Count) generated PDFs..."
   $combinedPdfPath = Join-Path $batchOutputDir $combinedPdfName
    
-  $pythonArgs = @($combinedPdfPath) + @($allGeneratedPdfs | ForEach-Object { [string]$_ })
-    
-  $mergeOutput = & $pythonExecutable $pythonScriptPath @pythonArgs 2>&1
+  $mergeManifestPath = ""
+  try {
+    $pdfPathsList = @($allGeneratedPdfs | ForEach-Object { [string]$_ })
+    $estimatedArgLen = $combinedPdfPath.Length + (($pdfPathsList | Measure-Object -Property Length -Sum).Sum) + ($pdfPathsList.Count * 3)
+    if ($estimatedArgLen -gt 24000) {
+      $mergeManifestPath = Join-Path $env:TEMP ("acies_merge_list_" + [guid]::NewGuid().ToString("N") + ".txt")
+      $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+      [System.IO.File]::WriteAllLines($mergeManifestPath, [string[]]$pdfPathsList, $utf8NoBom)
+      $pythonArgs = @($combinedPdfPath, "@$mergeManifestPath")
+    }
+    else {
+      $pythonArgs = @($combinedPdfPath) + $pdfPathsList
+    }
+    if ($PlotModelExtents) {
+      $pythonArgs = @("--label-modelspace") + $pythonArgs
+    }
+
+    $mergeOutput = & $pythonExecutable $pythonScriptPath @pythonArgs 2>&1
+  }
+  finally {
+    if ($mergeManifestPath -and (Test-Path -LiteralPath $mergeManifestPath -PathType Leaf)) {
+      Remove-Item -LiteralPath $mergeManifestPath -Force -ErrorAction SilentlyContinue
+    }
+  }
    
   if ($LASTEXITCODE -eq 0) {
     "Python script executed successfully." | Out-File -LiteralPath $logFile -Append
@@ -2033,14 +2218,14 @@ if (-not [string]::IsNullOrWhiteSpace($finalCombinedPdfPath)) {
     $stripOutput = & $pythonExecutable $stripPdfLayersScriptPath $combinedPdfPath 2>&1
     if ($LASTEXITCODE -eq 0) {
       "PDF layer cleanup completed." | Out-File -LiteralPath $logFile -Append
-      "$stripOutput" | Out-File -LiteralPath $logFile -Append
+      $stripOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
     }
     else {
       $pdfLayerCleanupFailed = $true
       $finalCombinedPdfPath = ""
       Write-Host "PROGRESS: ERROR: PDF layer cleanup failed."
       "PDF layer cleanup failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
-      "$stripOutput" | Out-File -LiteralPath $logFile -Append
+      $stripOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
     }
   }
 
@@ -2069,16 +2254,27 @@ if (-not [string]::IsNullOrWhiteSpace($finalCombinedPdfPath)) {
         else {
           "Shrunk PDF applied to final output: $combinedPdfName" | Out-File -LiteralPath $logFile -Append
         }
-        "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
+        $shrinkOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
+        $shrinkSummaryLine = $shrinkOutput | ForEach-Object { [string]$_ } | Where-Object { $_ -match '^Optimized PDF:' } | Select-Object -First 1
+        if ($shrinkSummaryLine) {
+          $shrinkSummary = ($shrinkSummaryLine -replace ';.*$', ')').Trim()
+          if ($shrinkSummaryLine -notmatch ';') { $shrinkSummary = $shrinkSummaryLine.Trim() }
+          Write-Host "PROGRESS: $shrinkSummary"
+        }
         $finalCombinedPdfPath = $combinedPdfPath
       } else {
         $pdfShrinkFailed = $true
+        $finalCombinedPdfPath = ""
+        if (Test-Path -LiteralPath $shrunkPath -PathType Leaf) {
+          Remove-Item -LiteralPath $shrunkPath -Force -ErrorAction SilentlyContinue
+        }
         Write-Host "PROGRESS: ERROR: PDF shrinking failed."
         "PDF shrinking failed. Output from Python script:" | Out-File -LiteralPath $logFile -Append
-        "$shrinkOutput" | Out-File -LiteralPath $logFile -Append
+        $shrinkOutput | ForEach-Object { [string]$_ } | Out-File -LiteralPath $logFile -Append
       }
     } else {
       $pdfShrinkFailed = $true
+      $finalCombinedPdfPath = ""
       Write-Host "PROGRESS: ERROR: 'shrink_pdf.py' not found."
       "'shrink_pdf.py' not found; skipped shrinking." | Out-File -LiteralPath $logFile -Append
     }

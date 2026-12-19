@@ -1074,7 +1074,19 @@
 
   // ------------------------------------------------------------ open
 
+  // Only Electrical CAD templates exist, so Start Project is Electrical-only.
+  function getStartProjectBlockedMessage() {
+    const discipline = typeof getActiveDiscipline === "function" ? String(getActiveDiscipline() || "") : "";
+    if (!discipline || discipline === "Electrical") return "";
+    return `Start Project only sets up Electrical drawings. There are no ${discipline} CAD templates yet. Switch to Electrical (E) in the header to use it.`;
+  }
+
   function openStartProject(launchContext = null) {
+    const blocked = getStartProjectBlockedMessage();
+    if (blocked) {
+      if (typeof toast === "function") toast(blocked, 6000);
+      return;
+    }
     const context =
       launchContext || (typeof resolveCadLaunchContextForTool === "function" ? resolveCadLaunchContextForTool() : null);
     state.context = context;

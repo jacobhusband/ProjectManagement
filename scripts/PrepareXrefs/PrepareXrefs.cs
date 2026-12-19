@@ -142,6 +142,16 @@ namespace Acies.PrepareXrefs
             return null;
         }
 
+        private static bool IsXrefOrOverlay(BlockTableRecord block) =>
+            block != null && (block.IsFromExternalReference || block.IsFromOverlayReference);
+
+        private static bool HasSpatialClip(Transaction tr, BlockReference insert)
+        {
+            if (insert == null || insert.ExtensionDictionary.IsNull) return false;
+            var dict = tr.GetObject(insert.ExtensionDictionary, OpenMode.ForRead) as DBDictionary;
+            return dict != null && dict.Contains("ACAD_FILTER");
+        }
+
         private void DetachMissing(Database db, string source)
         {
             var missingXrefs = new List<ObjectId>();
@@ -151,9 +161,9 @@ namespace Acies.PrepareXrefs
                 foreach (ObjectId id in (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead))
                 {
                     var block = (BlockTableRecord)tr.GetObject(id, OpenMode.ForRead);
-                    if (block.IsFromExternalReference)
+                    if (IsXrefOrOverlay(block))
                     {
-                        if (block.GetBlockReferenceIds(true, false).Count > 0 && Resolve(source, block.PathName) == null)
+                        if (!block.IsDependent && block.GetBlockReferenceIds(true, false).Count > 0 && Resolve(source, block.PathName) == null)
                         {
                             missingXrefs.Add(id);
                             ReportDetached("XREF", block.PathName, source);
@@ -216,6 +226,7 @@ namespace Acies.PrepareXrefs
                 {
                     HostApplicationServices.WorkingDatabase = db;
                     DetachMissing(db, source);
+                    Ole2FrameSanitizer.EraseDegenerate(db, Application.DocumentManager.MdiActiveDocument?.Editor);
                     var refs = new Dictionary<ObjectId, string>();
                     var media = new HashSet<ObjectId>();
                     using (var tr = db.TransactionManager.StartTransaction())
@@ -225,13 +236,13 @@ namespace Acies.PrepareXrefs
                             var block = (BlockTableRecord)tr.GetObject(id, OpenMode.ForRead);
                             // Cached nested definitions can report IsDependent=false before reload.
                             // Only definitions with inserts in this database are direct dependencies.
-                            if (block.IsFromExternalReference && block.GetBlockReferenceIds(true, false).Count > 0)
+                            if (IsXrefOrOverlay(block) && !block.IsDependent && block.GetBlockReferenceIds(true, false).Count > 0)
                             {
                                 if (block.IsUnloaded) throw new InvalidOperationException("Unloaded XREF '" + block.Name + "' in " + source + ". Load it before preparation.");
                                 refs.Add(id, Resolve(source, block.PathName) ??
                                     throw new FileNotFoundException("Reference disappeared during preparation: " + block.PathName));
                             }
-                            if (!block.IsFromExternalReference && !block.IsDependent)
+                            if (!IsXrefOrOverlay(block) && !block.IsDependent)
                                 foreach (ObjectId entityId in block)
                                 {
                                     var entity = tr.GetObject(entityId, OpenMode.ForRead);
@@ -247,13 +258,6 @@ namespace Acies.PrepareXrefs
                                     // AutoCAD refuses to bind an XREF holding proxy (e.g. AEC) objects.
                                     if (nested && entity is ProxyEntity)
                                         throw new UnbindableException("Proxy objects in " + source + " cannot be bound.");
-                                    if (entity is BlockReference insert && !insert.ExtensionDictionary.IsNull)
-                                    {
-                                        var dict = (DBDictionary)tr.GetObject(insert.ExtensionDictionary, OpenMode.ForRead);
-                                        var definition = (BlockTableRecord)tr.GetObject(insert.BlockTableRecord, OpenMode.ForRead);
-                                        if (definition.IsFromExternalReference && dict.Contains("ACAD_FILTER"))
-                                            throw new UnbindableException("Clipped XREF in " + source + ". Prepare this reference manually to preserve its clipping.");
-                                    }
                                 }
                         }
                         // Drop the saved folder so each image resolves by file name beside the delivered DWG.
@@ -327,34 +331,65 @@ namespace Acies.PrepareXrefs
                             foreach (var id in refs.Keys)
                             {
                                 var block = (BlockTableRecord)tr.GetObject(id, OpenMode.ForRead);
-                                if (block.IsFromExternalReference) throw new InvalidOperationException("XREF failed to bind: " + block.Name);
+                                if (IsXrefOrOverlay(block)) throw new InvalidOperationException("XREF failed to bind: " + block.Name);
                             }
                             var table = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
                             var model = (BlockTableRecord)tr.GetObject(table[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                            var console = Application.DocumentManager.MdiActiveDocument?.Editor;
                             foreach (ObjectId id in model.Cast<ObjectId>().ToArray())
                             {
                                 var insert = tr.GetObject(id, OpenMode.ForRead) as BlockReference;
                                 if (insert == null || !refs.ContainsKey(insert.BlockTableRecord)) continue;
-                                insert.UpgradeOpen();
-                                using (var pieces = new DBObjectCollection())
+                                var definition = (BlockTableRecord)tr.GetObject(insert.BlockTableRecord, OpenMode.ForRead);
+                                // Exploding a clipped block drops its ACAD_FILTER SpatialFilter boundary and exposes
+                                // geometry outside the clip region. Leave it bound as a block so clipping is preserved.
+                                if (HasSpatialClip(tr, insert))
                                 {
-                                    insert.Explode(pieces);
-                                    try
+                                    console?.WriteMessage(
+                                        "\nPROGRESS: Kept bound clipped XREF '" + definition.Name + "' as a block to preserve its clip boundary.\n");
+                                    continue;
+                                }
+                                LayerTableRecord lockedLayer = null;
+                                try
+                                {
+                                    if (!insert.LayerId.IsNull)
                                     {
-                                        var definition = (BlockTableRecord)tr.GetObject(insert.BlockTableRecord, OpenMode.ForRead);
-                                        if (pieces.Count == 0 && definition.Cast<ObjectId>().Any())
-                                            throw new InvalidOperationException("Explosion produced no geometry in " + source);
-                                        foreach (DBObject piece in pieces)
+                                        var layer = tr.GetObject(insert.LayerId, OpenMode.ForRead) as LayerTableRecord;
+                                        if (layer != null && layer.IsLocked)
                                         {
-                                            if (!(piece is Entity entity)) throw new InvalidOperationException("Unsupported exploded object in " + source);
-                                            model.AppendEntity(entity);
-                                            tr.AddNewlyCreatedDBObject(entity, true);
+                                            layer.UpgradeOpen();
+                                            layer.IsLocked = false;
+                                            lockedLayer = layer;
                                         }
                                     }
-                                    finally { foreach (DBObject piece in pieces) if (piece.ObjectId.IsNull) piece.Dispose(); }
+                                    insert.UpgradeOpen();
+                                    using (var pieces = new DBObjectCollection())
+                                    {
+                                        insert.Explode(pieces);
+                                        try
+                                        {
+                                            if (pieces.Count == 0 && definition.Cast<ObjectId>().Any())
+                                                throw new InvalidOperationException("Explosion produced no geometry in " + source);
+                                            foreach (DBObject piece in pieces)
+                                            {
+                                                if (!(piece is Entity entity)) throw new InvalidOperationException("Unsupported exploded object in " + source);
+                                                model.AppendEntity(entity);
+                                                tr.AddNewlyCreatedDBObject(entity, true);
+                                            }
+                                        }
+                                        finally { foreach (DBObject piece in pieces) if (piece.ObjectId.IsNull) piece.Dispose(); }
+                                    }
+                                    insert.Erase();
+                                    Exploded++;
                                 }
-                                insert.Erase();
-                                Exploded++;
+                                finally
+                                {
+                                    if (lockedLayer != null)
+                                    {
+                                        try { lockedLayer.IsLocked = true; }
+                                        catch (System.Exception) { }
+                                    }
+                                }
                             }
                             tr.Commit();
                         }

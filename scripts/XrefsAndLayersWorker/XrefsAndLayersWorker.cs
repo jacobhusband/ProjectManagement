@@ -86,6 +86,10 @@ namespace Acies.XrefsAndLayersWorker
                         {
                             return Path.GetFullPath(candidate);
                         }
+                        if (string.IsNullOrEmpty(Path.GetExtension(candidate)) && File.Exists(candidate + ".dwg"))
+                        {
+                            return Path.GetFullPath(candidate + ".dwg");
+                        }
                     }
                     catch { }
                 }
@@ -603,6 +607,11 @@ namespace Acies.XrefsAndLayersWorker
                                 var action = "";
                                 if (db.Clayer == layId)
                                 {
+                                    if (layName.Equals("0", StringComparison.OrdinalIgnoreCase) || !lt.Has("0"))
+                                    {
+                                        dwgRows.Add(("FREEZE", layName, "T", "SKIP_CANNOT_FREEZE_CURRENT", "F", "Layer is current and cannot be frozen."));
+                                        continue;
+                                    }
                                     EnsureZeroCurrent(db, tr, lt);
                                     action += "SWITCH_CLAYER;";
                                 }
@@ -671,8 +680,16 @@ namespace Acies.XrefsAndLayersWorker
                         }
                         else
                         {
-                            File.Copy(tempSavePath, dwgPath, true);
-                            try { File.Delete(tempSavePath); } catch { }
+                            var dir = Path.GetDirectoryName(dwgPath) ?? Path.GetTempPath();
+                            var backupPath = Path.Combine(dir, ".acies-bak-" + Guid.NewGuid().ToString("N") + ".dwg");
+                            try
+                            {
+                                File.Replace(tempSavePath, dwgPath, backupPath, ignoreMetadataErrors: true);
+                            }
+                            finally
+                            {
+                                try { if (File.Exists(backupPath)) File.Delete(backupPath); } catch { }
+                            }
                             tempSavePath = null;
                             foreach (var r in dwgRows)
                             {
@@ -749,7 +766,7 @@ namespace Acies.XrefsAndLayersWorker
                             foreach (ObjectId btrId in bt)
                             {
                                 var btr = (BlockTableRecord)tr.GetObject(btrId, OpenMode.ForRead);
-                                if (!btr.IsFromExternalReference && !btr.IsFromOverlayReference)
+                                if ((!btr.IsFromExternalReference && !btr.IsFromOverlayReference) || btr.IsDependent)
                                     continue;
                                 var refPath = (btr.PathName ?? "").Trim();
                                 if (string.IsNullOrEmpty(refPath))
@@ -757,6 +774,7 @@ namespace Acies.XrefsAndLayersWorker
 
                                 bool hasModel = false;
                                 bool hasPaper = false;
+                                bool hasBlock = false;
                                 var refIds = btr.GetBlockReferenceIds(true, false);
                                 foreach (ObjectId refId in refIds)
                                 {
@@ -776,8 +794,9 @@ namespace Acies.XrefsAndLayersWorker
                                         }
                                         else
                                         {
-                                            // Nested inside a user block: treat as non-model (same as ssget "_X" minus Model)
-                                            hasPaper = true;
+                                            // Nested inside a user block: report separately so callers don't
+                                            // misclassify a modelspace block-wrapped background as Paper Space.
+                                            hasBlock = true;
                                         }
                                     }
                                 }
@@ -785,6 +804,7 @@ namespace Acies.XrefsAndLayersWorker
                                 string spaceTag = (hasModel && hasPaper) ? "both"
                                     : hasModel ? "model"
                                     : hasPaper ? "paper"
+                                    : hasBlock ? "block"
                                     : "uninserted";
 
                                 lines.Add($"REF\t{SafeField(dwgPath)}\t{SafeField(btr.Name)}\t{SafeField(refPath)}\t{spaceTag}");

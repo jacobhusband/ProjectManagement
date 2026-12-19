@@ -6,6 +6,8 @@ const { chromium } = require('playwright');
 const root = path.join(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'script.js'), 'utf8');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const shell = fs.readFileSync(path.join(root, 'industry-shell.js'), 'utf8');
+const settingsLayout = shell.slice(shell.indexOf('function installModernWorkspaceDialogs()'), shell.indexOf('document.addEventListener("DOMContentLoaded", installShellIndustryLayer)'));
 const extract = name => {
   const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}\\r?$`, 'm'));
   assert.ok(match, name);
@@ -35,7 +37,7 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
         let saves = [], keyTests = [], renders = [], toasts = [], failSave = false, deferSave = false, releaseSave;
         const toast = message => toasts.push(message);
         const val = id => document.getElementById(id).value;
-        let pluginBundles = [{ bundle_name: 'ElectricalCommands.bundle', state: 'not_installed', asset: { name: 'ACIES.zip' } }],
+        let pluginBundles = [{ bundle_name: 'AciesRibbon.bundle', state: 'not_installed', asset: { name: 'ACIES.zip' } }],
           autocadVersions = [{ year: 2026 }], failPluginList = false, installFailure = null, installs = [],
           deferInstall = false, releaseInstall, commandDialogs = 0;
         const fetchBundleStatuses = async () => failPluginList ? null : pluginBundles;
@@ -52,7 +54,35 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
         const render = () => { renders.push('projects'); document.getElementById('emptyState').style.display = 'block'; };
         const updateTimesheetsDuplicateIndicator = () => renders.push('timesheetIndicator');
         const getWeekEntries = () => [], formatWeekKey = () => '';
+        let setupActions = [], chosenAgent = '', setupFailure = false, signedIn = false;
+        window.aciesAiAssistant = {
+          detectAgents: async () => {},
+          selectSetupAgent: async kind => { chosenAgent = kind; }
+        };
         window.pywebview = { api: {
+          get_environment_readiness: async () => ({
+            status: 'success', autocadVersions: [{ year: 2026, path: 'cad.exe' }],
+            items: [
+              { id: 'autocad', label: 'AutoCAD Core Console', status: 'missing' },
+              { id: 'plugins', label: 'ACIES Ribbon', status: 'warn' },
+              { id: 'pdfEditor', label: 'ACIES PDF Editor (Reviews)', status: 'ok', detail: 'Installed for submittal and RFI markups.' },
+              { id: 'dotnet8', label: '.NET 8 Desktop Runtime', status: 'warn', detail: 'Required to open the ACIES PDF Editor.', action: 'install', target: 'dotnet8', actionLabel: 'Install' },
+              { id: 'outlook', label: 'Classic Outlook', status: 'info', detail: 'Ask IT for Classic Outlook to enable desktop email access.' },
+              { id: 'excel', label: 'Excel', status: 'ok', detail: 'Installed for spreadsheet automation.' }
+            ]
+          }),
+          get_ai_setup_readiness: async () => {
+            if (setupFailure) throw new Error('offline');
+            return { status: 'success', items: [
+              { id: 'codex', label: 'ChatGPT via Codex', status: 'info', detail: 'Install Node.js with npm first, then refresh to install Codex.', action: 'install', target: 'node', actionLabel: 'Install Node.js' },
+              { id: 'claude', label: 'Claude Code', status: 'info', detail: 'Not installed.', action: 'install', target: 'claude', actionLabel: 'Install' },
+              { id: 'antigravity', label: 'Gemini via Antigravity', status: signedIn ? 'ok' : 'info', detail: signedIn ? 'Signed in.' : 'Installed. Sign in to use chat.', action: signedIn ? 'choose' : 'sign_in', actionLabel: signedIn ? 'Use in chat' : 'Sign in' }
+            ] };
+          },
+          ai_agent_run_integration_action: async (action, data) => {
+            setupActions.push([action, data.agentKind]);
+            return data.agentKind === 'claude' ? { status: 'error', message: 'Install failed.' } : { status: 'ok' };
+          },
           get_installed_autocad_versions: async () => ({ status: 'success', versions: autocadVersions }),
           install_single_bundle: async asset => {
             installs.push(asset.name);
@@ -112,6 +142,26 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
     assert.deepEqual(await page.evaluate(() => renders), ['discipline', 'projects']);
     console.log('PASS: Escape saves partial progress and initializes the app.');
 
+    await page.addScriptTag({ content: `
+      ${extract('el')}
+      ${extract('refreshEnvironmentReadiness')}
+      ${settingsLayout}
+      const debouncedSaveUserSettings = () => {};
+      installModernWorkspaceDialogs();
+      bindSettingsApiKey();
+      document.getElementById('settingsDlg').showModal();
+      void refreshEnvironmentReadiness();
+    ` });
+    await page.locator('#settingsDlg [aria-controls="settings-page-tools"]').click();
+    await page.locator('#settingsAiList [data-check="antigravity"] button').click();
+    await page.locator('#envReadinessList [data-check="dotnet8"] button').click();
+    assert.deepEqual(await page.evaluate(() => setupActions), [['sign_in', 'antigravity'], ['install_agent', 'dotnet8']]);
+    await page.locator('#settingsDlg [aria-controls="settings-page-account"]').click();
+    await page.locator('#settings_apiKey').fill('valid-test-key');
+    await page.locator('#settings_testApiKey').click();
+    assert.match(await page.locator('#settingsApiKeyStatus').textContent(), /accepted/);
+    console.log('PASS: Settings provides setup actions and key testing after skipping first run.');
+
     await boot();
     await skip().focus();
     await page.keyboard.press('Enter');
@@ -132,6 +182,36 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
     await page.locator('#onboarding_userName').press('Enter');
     assert.equal(await page.evaluate(() => currentOnboardingStep), 3);
     console.log('PASS: Enter respects Previous and still advances from text fields.');
+
+    await boot();
+    await toPlugins();
+    const check = id => page.locator('#onboardingDlg [data-check="' + id + '"]');
+    assert.deepEqual(await page.evaluate(() => setupActions), []);
+    await check('autocad').locator('select').selectOption('cad.exe');
+    await page.locator('#onboardingToolsRefresh').click();
+    assert.equal(await check('autocad').locator('select').inputValue(), 'cad.exe');
+    await check('dotnet8').locator('button').click();
+    assert.match(await check('dotnet8').textContent(), /terminal/);
+    await next();
+    await check('codex').locator('button').click();
+    await check('claude').locator('button').click();
+    assert.match(await check('claude').textContent(), /Install failed/);
+    await check('antigravity').locator('button').click();
+    assert.match(await check('antigravity').textContent(), /Complete sign-in/);
+    assert.deepEqual(await page.evaluate(() => setupActions), [
+      ['install_agent', 'dotnet8'], ['install_agent', 'node'], ['install_agent', 'claude'], ['sign_in', 'antigravity']
+    ]);
+    await page.evaluate(() => signedIn = true);
+    await page.locator('#onboardingAiRefresh').click();
+    await check('antigravity').locator('button').click();
+    assert.equal(await page.evaluate(() => chosenAgent), 'antigravity');
+    await page.evaluate(() => setupFailure = true);
+    await page.locator('#onboardingAiRefresh').click();
+    assert.match(await page.locator('#onboardingAiSummary').textContent(), /unavailable/);
+    await next();
+    await page.waitForFunction(() => !document.getElementById('onboardingDlg').open);
+    assert.equal(await page.evaluate(() => saves[0].autocadPath), 'cad.exe');
+    console.log('PASS: setup actions require clicks, refresh verifies login, and a failed check does not block setup.');
 
     await boot();
     await toAi();
@@ -213,7 +293,7 @@ const pluginBlock = source.slice(pluginStart, source.indexOf('// ===============
     await page.evaluate(() => deferInstall = true);
     await install().click();
     await page.waitForFunction(() => installs.length === 1);
-    assert.match(await pluginStatus(), /Installing ACIES Commands/);
+    assert.match(await pluginStatus(), /Installing ACIES Ribbon/);
     assert.equal(await install().isDisabled(), true);
     assert.equal(await page.locator('#onboardingNextBtn').isDisabled(), true);
     assert.equal(await skip().isDisabled(), true);

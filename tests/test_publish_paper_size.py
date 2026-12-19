@@ -49,23 +49,6 @@ class PublishPaperSizeTests(unittest.TestCase):
             sanitized["publishDwgOptions"]["paperSize"],
         )
 
-    def test_workflow_descriptor_exposes_publish_paper_size_select(self):
-        descriptors = {
-            d["toolId"]: d for d in main_module.get_workflow_tool_descriptors()
-        }
-        publish_params = {
-            param["key"]: param for param in descriptors["publishDwgs"]["params"]
-        }
-        self.assertIn("paperSize", publish_params)
-        paper_param = publish_params["paperSize"]
-        self.assertEqual("select", paper_param["type"])
-        self.assertEqual("", paper_param["default"])
-        option_values = [opt["value"] for opt in paper_param["options"]]
-        self.assertEqual("", option_values[0])
-        self.assertIn("ARCH full bleed D (24.00 x 36.00 Inches)", option_values)
-        self.assertIn("ARCH full bleed E1 (30.00 x 42.00 Inches)", option_values)
-        self.assertIn("ANSI full bleed B (11.00 x 17.00 Inches)", option_values)
-
     def test_run_publish_script_forwards_and_overrides_paper_size(self):
         with tempfile.TemporaryDirectory(prefix="acies-publish-paper-size-") as temp_dir:
             sheet = Path(temp_dir) / "E01.dwg"
@@ -268,10 +251,7 @@ class PublishPaperSizeTests(unittest.TestCase):
         self.assertIn(f"SUMMARY:1|1|0|{expected_combined}|{expected_combined}", out2)
 
     def test_detect_publish_paper_size_reads_project_pdf(self):
-        try:
-            import pymupdf as fitz
-        except ImportError:
-            import fitz
+        import pypdf
 
         with tempfile.TemporaryDirectory(prefix="acies-detect-paper-") as temp_dir:
             project_root = Path(temp_dir) / "250999 Demo Project"
@@ -290,10 +270,10 @@ class PublishPaperSizeTests(unittest.TestCase):
             self.assertEqual("", empty_result["paperSize"])
 
             # Create a real 24x36 PDF (ARCH D) in PDF/
-            doc = fitz.open()
-            doc.new_page(width=36 * 72, height=24 * 72)
-            doc.save(str(pdf_dir / "E-Set.pdf"))
-            doc.close()
+            writer = pypdf.PdfWriter()
+            writer.add_blank_page(width=36 * 72, height=24 * 72)
+            with open(pdf_dir / "E-Set.pdf", "wb") as fh:
+                writer.write(fh)
 
             detected = self.api.detect_publish_paper_size(
                 {"projectPath": str(project_root)}, str(dwg)
@@ -390,7 +370,6 @@ class PublishPaperSizeTests(unittest.TestCase):
             "autoAcceptDetectedPaperSize: !resolvedPaperSize && autoDetectEnabled,",
             "publishParams.paperSize = excelChoice.paperSize;",
             "publishParams.autoAcceptDetectedPaperSize = true;",
-            "else if (spec.type === \"select\") {",
             "const defaultToNew = !folders.length || (Boolean(suggestedFolder) && !todaysFolderExists);",
             "(status !== ACTIVITY_STATUS.SUCCESS && status !== ACTIVITY_STATUS.WARNING)",
             'rawMessage.startsWith("SINGLE_SHEET_PDF:")',
@@ -399,17 +378,14 @@ class PublishPaperSizeTests(unittest.TestCase):
             self.assertIn(expected, script)
 
     def test_merge_pdfs_fails_when_any_input_sheet_is_missing_or_corrupt(self):
-        try:
-            import pymupdf as fitz
-        except ImportError:
-            import fitz
+        import pypdf
 
         with tempfile.TemporaryDirectory(prefix="acies-merge-strict-") as temp_dir:
             good = Path(temp_dir) / "E01.pdf"
-            doc = fitz.open()
-            doc.new_page(width=2592, height=1728)
-            doc.save(str(good))
-            doc.close()
+            writer = pypdf.PdfWriter()
+            writer.add_blank_page(width=2592, height=1728)
+            with open(good, "wb") as fh:
+                writer.write(fh)
 
             bad = Path(temp_dir) / "E02.pdf"
             bad.write_bytes(b"not a valid pdf")
@@ -425,10 +401,7 @@ class PublishPaperSizeTests(unittest.TestCase):
             self.assertFalse(out.exists(), "Incomplete combined PDF must not be created when a sheet fails")
 
     def test_detect_pdf_size_supports_c_and_b_and_other_disciplines_and_ignores_letter(self):
-        try:
-            import pymupdf as fitz
-        except ImportError:
-            import fitz
+        import pypdf
 
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
         try:
@@ -444,18 +417,18 @@ class PublishPaperSizeTests(unittest.TestCase):
 
                 # 8.5x11 Letter permit application must NOT be mistaken for a drawing sheet size.
                 letter = mech_pdf / "PermitForm.pdf"
-                doc = fitz.open()
-                doc.new_page(width=8.5 * 72, height=11 * 72)
-                doc.save(str(letter))
-                doc.close()
+                w1 = pypdf.PdfWriter()
+                w1.add_blank_page(width=8.5 * 72, height=11 * 72)
+                with open(letter, "wb") as fh:
+                    w1.write(fh)
                 self.assertEqual("", detect_pdf_size.detect_paper_size(str(dwg)))
 
                 # 11x17 ANSI B drawing IS detected.
                 b_pdf = mech_pdf / "M-Set-11x17.pdf"
-                doc = fitz.open()
-                doc.new_page(width=17 * 72, height=11 * 72)
-                doc.save(str(b_pdf))
-                doc.close()
+                w2 = pypdf.PdfWriter()
+                w2.add_blank_page(width=17 * 72, height=11 * 72)
+                with open(b_pdf, "wb") as fh:
+                    w2.write(fh)
                 self.assertEqual(
                     "ANSI full bleed B (11.00 x 17.00 Inches)",
                     detect_pdf_size.detect_paper_size(str(dwg)),
@@ -517,6 +490,448 @@ class PublishPaperSizeTests(unittest.TestCase):
         self.assertEqual(2, result["returnCode"])
         self.assertFalse(any(msg == "DONE" for _tool, msg in notified))
         self.assertTrue(any(msg.startswith("CANCELLED:") for _tool, msg in notified))
+
+    def test_publish_shrink_percent_sanitized(self):
+        for raw, expected in (
+            (50, 50),
+            ("75.6", 76),
+            (1, 5),
+            (200, 100),
+            ("", 100),
+            (None, 100),
+            (True, 100),
+            ("bad", 100),
+            (float("nan"), 100),
+        ):
+            payload = main_module.build_default_user_settings()
+            payload["publishDwgOptions"]["shrinkPercent"] = raw
+            sanitized, _ = main_module._sanitize_user_settings_payload(payload)
+            self.assertEqual(expected, sanitized["publishDwgOptions"]["shrinkPercent"], f"raw={raw!r}")
+
+    def test_merge_pdfs_supports_utf8_manifest_and_exits_nonzero_when_empty(self):
+        import pypdf
+
+        with tempfile.TemporaryDirectory(prefix="acies-merge-manifest-") as temp_dir:
+            first = Path(temp_dir) / "sheet-1.pdf"
+            second = Path(temp_dir) / "sheet-é-2.pdf"
+            for pdf_file in (first, second):
+                writer = pypdf.PdfWriter()
+                writer.add_blank_page(width=612, height=792)
+                with open(pdf_file, "wb") as fh:
+                    writer.write(fh)
+
+            manifest = Path(temp_dir) / "list.txt"
+            manifest.write_text(f"{first}\n{second}\n", encoding="utf-8")
+            out_pdf = Path(temp_dir) / "merged.pdf"
+            result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "merge_pdfs.py"), str(out_pdf), f"@{manifest}"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(2, len(pypdf.PdfReader(str(out_pdf)).pages))
+
+            empty_manifest = Path(temp_dir) / "empty.txt"
+            empty_manifest.write_text("\n\n", encoding="utf-8")
+            empty_out = Path(temp_dir) / "empty.pdf"
+            empty_result = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "merge_pdfs.py"), str(empty_out), f"@{empty_manifest}"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertNotEqual(0, empty_result.returncode)
+            self.assertFalse(empty_out.exists())
+
+    def test_shrink_pdf_preserves_vectors_and_compresses_images_intelligently(self):
+        import importlib.util
+        import random
+        import zlib
+        from PIL import Image
+        import pypdf
+        from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject, NumberObject, StreamObject, TextStringObject
+        import pdf_engine
+
+        spec = importlib.util.spec_from_file_location(
+            "shrink_pdf_test_mod", REPO_ROOT / "scripts" / "shrink_pdf.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        low = mod.build_compression_profile(5)
+        mid = mod.build_compression_profile(50)
+        high = mod.build_compression_profile(95)
+        self.assertLess(low.photo_dpi_target, mid.photo_dpi_target)
+        self.assertLess(mid.photo_dpi_target, high.photo_dpi_target)
+        self.assertLess(low.photo_quality, mid.photo_quality)
+        self.assertLess(mid.photo_quality, high.photo_quality)
+        self.assertGreater(mid.graphic_dpi_target, mid.photo_dpi_target)
+        self.assertGreater(mid.graphic_quality, mid.photo_quality)
+        self.assertGreater(mid.bitonal_dpi_target, mid.graphic_dpi_target)
+
+        with tempfile.TemporaryDirectory(prefix="acies-shrink-smart-") as temp_dir:
+            src_pdf = Path(temp_dir) / "mixed.pdf"
+            out_pdf = Path(temp_dir) / "mixed-opt.pdf"
+            rng = random.Random(7)
+            photo_raw = bytes(rng.randrange(256) for _ in range(400 * 400 * 3))
+            gray_img = Image.new("RGB", (300, 300), (240, 240, 240))
+            self.assertTrue(mod._is_grayscale_image(gray_img))
+            red_stamp = gray_img.copy()
+            for y in range(100, 200):
+                for x in range(100, 200):
+                    red_stamp.putpixel((x, y), (220, 20, 20))
+            self.assertFalse(mod._is_grayscale_image(red_stamp))
+
+            writer = pypdf.PdfWriter()
+            page = pypdf.PageObject.create_blank_page(width=612, height=792)
+            font = writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }))
+            ocg = writer._add_object(DictionaryObject({
+                NameObject("/Type"): NameObject("/OCG"),
+                NameObject("/Name"): TextStringObject("E-LITE"),
+            }))
+            writer._root_object[NameObject("/OCProperties")] = DictionaryObject({
+                NameObject("/OCGs"): ArrayObject([ocg]),
+                NameObject("/D"): DictionaryObject({NameObject("/Order"): ArrayObject([ocg])}),
+            })
+            img_obj = StreamObject()
+            img_obj._data = zlib.compress(photo_raw, 1)
+            img_obj[NameObject("/Type")] = NameObject("/XObject")
+            img_obj[NameObject("/Subtype")] = NameObject("/Image")
+            img_obj[NameObject("/Width")] = NumberObject(400)
+            img_obj[NameObject("/Height")] = NumberObject(400)
+            img_obj[NameObject("/ColorSpace")] = NameObject("/DeviceRGB")
+            img_obj[NameObject("/BitsPerComponent")] = NumberObject(8)
+            img_obj[NameObject("/Filter")] = NameObject("/FlateDecode")
+            img_ref = writer._add_object(img_obj)
+
+            thumb = StreamObject()
+            thumb._data = b"\x80"
+            thumb[NameObject("/Type")] = NameObject("/XObject")
+            thumb[NameObject("/Subtype")] = NameObject("/Image")
+            thumb[NameObject("/Width")] = NumberObject(1)
+            thumb[NameObject("/Height")] = NumberObject(1)
+            thumb[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+            thumb[NameObject("/BitsPerComponent")] = NumberObject(8)
+            page[NameObject("/Thumb")] = writer._add_object(thumb)
+
+            page[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+                NameObject("/Properties"): DictionaryObject({NameObject("/OC1"): ocg}),
+                NameObject("/XObject"): DictionaryObject({NameObject("/Im1"): img_ref}),
+            })
+            stream = DecodedStreamObject()
+            stream.set_data(
+                b"q /OC /OC1 BDC 0 0 0 RG 1.5 w 36 36 540 720 re S "
+                b"BT /F1 12 Tf 50 720 Td (PANEL LP-1 SCHEDULE) Tj ET EMC "
+                b"q 200 0 0 200 50 400 cm /Im1 Do Q Q"
+            )
+            page[NameObject("/Contents")] = writer._add_object(stream)
+            writer.add_page(page)
+            with open(src_pdf, "wb") as fh:
+                writer.write(fh)
+
+            orig_size = src_pdf.stat().st_size
+            result = mod.shrink_pdf(str(src_pdf), str(out_pdf), 50)
+            self.assertIsNotNone(result)
+            self.assertFalse(result["kept_original"])
+            self.assertLess(out_pdf.stat().st_size, orig_size * 0.5)
+            self.assertEqual(1, result["stats"]["photos"])
+            self.assertEqual(1, result["stats"]["thumbs_removed"])
+
+            out_reader = pypdf.PdfReader(str(out_pdf))
+            self.assertNotIn("/Thumb", out_reader.pages[0])
+            self.assertIn("/OCProperties", out_reader.trailer["/Root"])
+            self.assertIn("PANEL LP-1 SCHEDULE", pdf_engine.extract_page_text(out_pdf, 0))
+
+            missing = Path(temp_dir) / "missing.pdf"
+            err_out = Path(temp_dir) / "err.pdf"
+            with self.assertRaises(Exception):
+                mod.shrink_pdf(str(missing), str(err_out), 50)
+            self.assertEqual([], list(Path(temp_dir).glob(".s-*.pdf")))
+
+    def test_shrink_pdf_intelligent_classification_ccitt_per_axis_and_hygiene(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "shrink_pdf_adv_test_mod", REPO_ROOT / "scripts" / "shrink_pdf.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        # Pure-pypdf optimizer stays concise and preserves a small text-only PDF.
+        import pdf_engine
+        with tempfile.TemporaryDirectory(prefix="acies-shrink-noop-") as temp_dir:
+            src_pdf = Path(temp_dir) / "text.pdf"
+            out_pdf = Path(temp_dir) / "text-opt.pdf"
+            src_pdf.write_bytes(pdf_engine.text_to_pdf_bytes("Pure vector text"))
+            res = mod.shrink_pdf(str(src_pdf), str(out_pdf), 50)
+            self.assertTrue(out_pdf.is_file())
+            self.assertIn("Pure vector text", pdf_engine.extract_page_text(out_pdf, 0))
+            self.assertIsInstance(res["kept_original"], bool)
+
+    def test_detect_pdf_size_does_not_cache_partial_scan(self):
+        import importlib.util
+        import json
+
+        spec = importlib.util.spec_from_file_location(
+            "detect_pdf_size_partial_test", REPO_ROOT / "scripts" / "detect_pdf_size.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory(prefix="acies-detect-partial-") as temp_dir:
+            project_root = Path(temp_dir) / "250001 Test"
+            pdf_dir = project_root / "PDF"
+            pdf_dir.mkdir(parents=True)
+            pdf_file = pdf_dir / "set.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4")
+            dwg_file = project_root / "Electrical" / "E01.dwg"
+            dwg_file.parent.mkdir(parents=True)
+            dwg_file.write_bytes(b"")
+
+            with patch.object(
+                mod,
+                "get_recent_pdfs",
+                return_value=([str(pdf_file)], 1700000000.0, False),
+            ), patch.object(
+                mod,
+                "detect_pdf_page_size",
+                return_value=(24 * 72, 36 * 72),
+            ):
+                detected = mod.detect_paper_size(str(dwg_file))
+
+            self.assertEqual("ARCH full bleed D (24.00 x 36.00 Inches)", detected)
+            cache_path = project_root / ".pdf_size_cache.json"
+            self.assertTrue(cache_path.is_file())
+            cache_data = json.loads(cache_path.read_text(encoding="ascii"))
+            self.assertNotIn("max_mtime", cache_data)
+            self.assertNotIn("paper_size", cache_data)
+
+    def test_get_publish_excel_workbook_reports_older_open_workbook(self):
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="acies-open-wb-") as temp_dir:
+            electrical = Path(temp_dir) / "Electrical"
+            electrical.mkdir()
+            dwg = electrical / "E01.dwg"
+            dwg.write_text("", encoding="utf-8")
+            older = electrical / "Older.xls"
+            newer = electrical / "Newer.xls"
+            older.write_text("", encoding="utf-8")
+            newer.write_text("", encoding="utf-8")
+            now = time.time()
+            os.utime(older, (now - 3600, now - 3600))
+            os.utime(newer, (now - 60, now - 60))
+            (electrical / "~$Older.xls").write_text("", encoding="utf-8")
+
+            result = self.api.get_publish_excel_workbook({"cadFilePaths": [str(dwg)]})
+            self.assertEqual("success", result["status"])
+            self.assertEqual("Newer.xls", result["name"])
+            self.assertTrue(result["openInExcel"])
+            self.assertEqual("Older.xls", result["openWorkbookName"])
+
+    def test_plot_script_hardening_and_script_js_publish_fixes(self):
+        ps_text = PLOT_SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn("function Format-WindowsCommandLineArgument", ps_text)
+        self.assertIn("SAVED=", ps_text)
+        self.assertIn('Status = "save_failed"', ps_text)
+        self.assertIn("function Read-ProcessStreamTaskSafely", ps_text)
+        self.assertIn("[int]$TimeoutSeconds = 120", ps_text)
+        self.assertIn("[regex]::Matches", ps_text)
+        self.assertIn("acies_merge_list_", ps_text)
+        # Shrink failure must clear $finalCombinedPdfPath so COMBINED_PDF is not emitted on exit 1.
+        self.assertGreaterEqual(ps_text.count("$pdfShrinkFailed = $true\n        $finalCombinedPdfPath = \"\""), 1)
+
+        js_text = SCRIPT_JS_PATH.read_text(encoding="utf-8")
+        self.assertIn("const uncheckedKeys = new Set();", js_text)
+        self.assertIn("const hasExplicitInitialPaperSize = launchContext?.publishPaperSize !== undefined;", js_text)
+        self.assertNotIn("partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false", js_text)
+        self.assertIn("const allowExcelRefresh =\n        userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;", js_text)
+
+    @unittest.skipUnless(sys.platform == "win32", "Publish runs in Windows PowerShell")
+    def test_plot_script_shrink_failure_clears_final_pdf_and_removes_partial_output(self):
+        powershell = shutil.which("powershell.exe") or shutil.which("powershell")
+        self.assertIsNotNone(powershell)
+        script = PLOT_SCRIPT_PATH.read_text(encoding="utf-8")
+        final_merge_block = script.split(
+            "# --- FINAL MERGE (After the loop) ---", 1
+        )[1].split("# --- CLEANUP & NOTIFICATION ---", 1)[0]
+
+        with tempfile.TemporaryDirectory(prefix="acies-plot-shrink-fail-") as temp_dir:
+            batch_dir = Path(temp_dir) / "out"
+            batch_dir.mkdir()
+            pdf_file = batch_dir / "E01-Layout1.pdf"
+            pdf_file.write_bytes(b"%PDF-1.4\nfixture")
+            log_file = batch_dir / "_BatchPlotLog.txt"
+            log_file.write_text("", encoding="utf-8")
+            shrink_stub = Path(temp_dir) / "shrink_pdf.py"
+            shrink_stub.write_text("# stub", encoding="utf-8")
+            harness = Path(temp_dir) / "ShrinkFailHarness.ps1"
+            harness.write_text(
+                textwrap.dedent(f'''
+                    function Invoke-TestPython {{
+                      param([string]$ScriptPath, [Parameter(ValueFromRemainingArguments=$true)]$Rest)
+                      if ($ScriptPath -like "*shrink_pdf.py") {{
+                        Set-Content -LiteralPath ([string]$Rest[1]) -Value "partial"
+                        $global:LASTEXITCODE = 1
+                        Write-Output "shrink boom"
+                      }} else {{
+                        $global:LASTEXITCODE = 0
+                      }}
+                    }}
+                    function Get-ToolOutputSummary {{ param($Output) return "err" }}
+                    $pythonExecutable = "Invoke-TestPython"
+                    $pythonScriptPath = "merge_pdfs.py"
+                    $stripPdfLayersScriptPath = "strip_pdf_layers.py"
+                    $shrinkScriptPath = "{shrink_stub}"
+                    $batchOutputDir = "{batch_dir}"
+                    $combinedPdfName = "Project - Electrical.pdf"
+                    $logFile = "{log_file}"
+                    $StripPdfLayers = $false
+                    $ShrinkPercent = 50
+                    $pdfMergeFailed = $false
+                    $pdfLayerCleanupFailed = $false
+                    $pdfShrinkFailed = $false
+                    $allGeneratedPdfs = [System.Collections.ArrayList]::new()
+                    [void]$allGeneratedPdfs.Add("{pdf_file}")
+                ''')
+                + final_merge_block
+                + textwrap.dedent('''
+                    $leftovers = @(Get-ChildItem -LiteralPath $batchOutputDir -Filter "_shrink_*.pdf").Count
+                    Write-Output "RESULT:$pdfShrinkFailed|$finalCombinedPdfPath|$leftovers"
+                '''),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertIn("RESULT:True||0", result.stdout)
+
+    def test_get_publish_excel_workbook_computes_smart_auto_decision_per_sheet(self):
+        import time
+
+        with tempfile.TemporaryDirectory(prefix="acies-smart-excel-") as temp_dir:
+            electrical = Path(temp_dir) / "Electrical"
+            electrical.mkdir()
+            fresh_dwg = electrical / "E01.dwg"
+            stale_dwg = electrical / "E07.dwg"
+            wb = electrical / "Panels.xlsx"
+            fresh_dwg.write_text("", encoding="utf-8")
+            stale_dwg.write_text("", encoding="utf-8")
+            wb.write_text("", encoding="utf-8")
+            now = time.time()
+            os.utime(stale_dwg, (now - 3600, now - 3600))
+            os.utime(wb, (now - 1800, now - 1800))
+            os.utime(fresh_dwg, (now - 60, now - 60))
+
+            with patch.object(self.api, "_is_dwg_open_in_autocad", side_effect=lambda p: p.endswith("E07.dwg")):
+                mixed = self.api.get_publish_excel_workbook(
+                    None, [str(fresh_dwg), str(stale_dwg)]
+                )
+                fresh_only = self.api.get_publish_excel_workbook(None, [str(fresh_dwg)])
+
+            self.assertEqual("refresh", mixed["autoDecision"])
+            self.assertEqual(["E07.dwg"], mixed["staleFiles"])
+            self.assertEqual(["E07.dwg"], mixed["openStaleFiles"])
+            self.assertEqual("skip", fresh_only["autoDecision"])
+            self.assertEqual([], fresh_only["staleFiles"])
+
+    def test_run_publish_script_forwards_plot_model_extents_only_when_enabled(self):
+        with tempfile.TemporaryDirectory(prefix="acies-model-extents-") as temp_dir:
+            sheet = Path(temp_dir) / "A-101.dwg"
+            sheet.write_text("", encoding="utf-8")
+            settings = main_module.build_default_user_settings()
+            settings["autocadPath"] = r"C:\Program Files\Autodesk\AutoCAD 2025\accoreconsole.exe"
+            launch_context = {
+                "source": "workroom",
+                "projectPath": temp_dir,
+                "cadFilePaths": [str(sheet)],
+                "workflowPreselectedDwgFiles": True,
+                "publishPrintList": True,
+            }
+
+            def run_with(override=None):
+                captured = []
+                with patch.object(self.api, "get_user_settings", return_value=settings), patch.object(
+                    self.api,
+                    "_run_script_with_progress",
+                    side_effect=lambda cmd, tool_id, **kwargs: captured.append(cmd),
+                ):
+                    result = self.api.run_publish_script(launch_context, params_override=override)
+                self.assertEqual("success", result["status"])
+                cmd = captured[0]
+                Path(cmd[cmd.index("-FilesListPath") + 1]).unlink(missing_ok=True)
+                return cmd
+
+            cmd_default = run_with()
+            self.assertNotIn("-PlotModelExtents", cmd_default)
+
+            cmd_off = run_with({"plotModelExtents": False})
+            self.assertNotIn("-PlotModelExtents", cmd_off)
+
+            cmd_on = run_with({"plotModelExtents": True})
+            self.assertIn("-PlotModelExtents", cmd_on)
+            self.assertEqual("1", cmd_on[cmd_on.index("-PlotModelExtents") + 1])
+
+        ps_text = PLOT_SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('$PlotModelExtents = "false"', ps_text)
+        self.assertIn('if ($PSBoundParameters.ContainsKey(\'PlotModelExtents\'))', ps_text)
+        self.assertIn(
+            '(command "-PLOT" "Y" "Model" "DWG to PDF.pc3" "$lispPaperSize" "I" "L" "N" "E" "F" "C" "Y" "510-monochrome.ctb" "Y" "A" pdfName "N" "Y")',
+            ps_text,
+        )
+        self.assertIn("--label-modelspace", ps_text)
+        self.assertIn("--label-only", ps_text)
+
+    def test_merge_pdfs_labels_modelspace_pages_and_survives_layer_strip(self):
+        import pypdf
+        import pdf_engine
+
+        with tempfile.TemporaryDirectory(prefix="acies-ms-labels-") as temp_dir:
+            first = Path(temp_dir) / "X-SMHS-AQ_ER-Model.pdf"
+            second = Path(temp_dir) / "X-SMHS-AQ_SP-Model.pdf"
+            w1 = pypdf.PdfWriter()
+            w1.add_blank_page(width=2592, height=1728)
+            with open(first, "wb") as fh:
+                w1.write(fh)
+            w2 = pypdf.PdfWriter()
+            p2 = w2.add_blank_page(width=1728, height=2592)
+            p2[pypdf.generic.NameObject("/Rotate")] = pypdf.generic.NumberObject(90)
+            with open(second, "wb") as fh:
+                w2.write(fh)
+
+            merged_pdf = Path(temp_dir) / "combined.pdf"
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "merge_pdfs.py"), "--label-modelspace", str(merged_pdf), str(first), str(second)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, res.returncode, res.stderr)
+
+            # Layer stripping must preserve page labels, bookmarks, and stamped text.
+            strip_res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "strip_pdf_layers.py"), str(merged_pdf)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, strip_res.returncode, strip_res.stderr)
+
+            reader = pypdf.PdfReader(str(merged_pdf))
+            self.assertEqual(2, len(reader.pages))
+            self.assertEqual(["X-SMHS-AQ_ER", "X-SMHS-AQ_SP"], list(reader.page_labels))
+            self.assertEqual(["X-SMHS-AQ_ER", "X-SMHS-AQ_SP"], [o.title for o in reader.outline])
+            self.assertIn("X-SMHS-AQ_ER", pdf_engine.extract_page_text(merged_pdf, 0))
+            self.assertIn("X-SMHS-AQ_SP", pdf_engine.extract_page_text(merged_pdf, 1))
+
+            # Single-sheet --label-only mode.
+            solo_res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "merge_pdfs.py"), "--label-only", str(first)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, solo_res.returncode, solo_res.stderr)
+            solo_reader = pypdf.PdfReader(str(first))
+            self.assertEqual(["X-SMHS-AQ_ER"], list(solo_reader.page_labels))
+            self.assertEqual(["X-SMHS-AQ_ER"], [o.title for o in solo_reader.outline])
+            self.assertIn("X-SMHS-AQ_ER", pdf_engine.extract_page_text(first, 0))
 
 
 if __name__ == "__main__":

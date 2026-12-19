@@ -23,7 +23,7 @@ def classify(text, prefix):
 
 
 def evidence(paths, base):
-    import pymupdf
+    import pdf_engine
     xrefs = Path(paths["xrefsFolder"])
     arch = Path(paths.get("archFolder") or xrefs.parent / "Arch")
     prefix = base[2:base.lower().rindex("_bs")]
@@ -36,11 +36,11 @@ def evidence(paths, base):
         if re.search(r"landlord|record drawings|\bLL\b", str(pdf.relative_to(arch)), re.I):
             continue
         try:
-            with pymupdf.open(pdf) as doc:
-                for index in range(min(len(doc), 60)):
-                    kind = classify(doc[index].get_text(), prefix)
-                    if kind:
-                        matches.append((kind, str(pdf), index + 1))
+            texts = pdf_engine.extract_all_pages_text(pdf)
+            for index in range(min(len(texts), 60)):
+                kind = classify(texts[index], prefix)
+                if kind:
+                    matches.append((kind, str(pdf), index + 1))
         except (OSError, ValueError, RuntimeError):
             continue
     if len({entry[0] for entry in matches}) != 1:

@@ -149,9 +149,8 @@ def _first_meaningful_line(text: str) -> str:
 def page_count(path: Path) -> int:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        import pymupdf
-        with pymupdf.open(path) as doc:
-            return len(doc)
+        import pdf_engine
+        return pdf_engine.page_count(path)
     if suffix == ".xlsx":
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -235,37 +234,51 @@ def _read_docx_full(path: Path) -> str:
 def get_document_index(path: Path) -> dict:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        import pymupdf
-        with pymupdf.open(path) as doc:
-            toc = []
-            try:
-                for level, title, pno in doc.get_toc()[:80]:
-                    toc.append({"level": level, "title": str(title)[:120], "page": pno})
-            except Exception:
-                pass
-            pages = []
-            max_index_pages = 250
-            for idx in range(min(len(doc), max_index_pages)):
-                text = doc[idx].get_text() or ""
-                sheet = _detect_sheet_id(text)
-                preview = _first_meaningful_line(text)
-                entry = {
-                    "page": idx + 1,
-                    "sheet": sheet,
-                    "preview": preview,
-                    "scanned": not bool(text.strip()),
-                }
-                pages.append(entry)
-            result = {
-                "file": path.name,
-                "type": "pdf",
-                "pageCount": len(doc),
-                "toc": toc,
-                "pages": pages,
-            }
-            if len(doc) > max_index_pages:
-                result["note"] = f"Indexed first {max_index_pages} of {len(doc)} pages. Use search_text to search all pages."
-            return result
+        from pypdf import PdfReader
+        import pdf_engine
+        reader = PdfReader(str(path))
+        toc = []
+        try:
+            def _walk_outline(items, level=1):
+                for item in items:
+                    if len(toc) >= 80:
+                        return
+                    if isinstance(item, list):
+                        _walk_outline(item, level + 1)
+                    else:
+                        title = str(getattr(item, "title", "") or "")[:120]
+                        try:
+                            pno = reader.get_destination_page_number(item) + 1
+                        except Exception:
+                            pno = 1
+                        toc.append({"level": level, "title": title, "page": pno})
+            _walk_outline(reader.outline or [])
+        except Exception:
+            pass
+        all_texts = pdf_engine.extract_all_pages_text(path)
+        total = len(all_texts)
+        pages = []
+        max_index_pages = 250
+        for idx in range(min(total, max_index_pages)):
+            text = all_texts[idx] or ""
+            sheet = _detect_sheet_id(text)
+            preview = _first_meaningful_line(text)
+            pages.append({
+                "page": idx + 1,
+                "sheet": sheet,
+                "preview": preview,
+                "scanned": not bool(text.strip()),
+            })
+        result = {
+            "file": path.name,
+            "type": "pdf",
+            "pageCount": total,
+            "toc": toc,
+            "pages": pages,
+        }
+        if total > max_index_pages:
+            result["note"] = f"Indexed first {max_index_pages} of {total} pages. Use search_text to search all pages."
+        return result
     if suffix == ".xlsx":
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -311,27 +324,25 @@ def search_text(path: Path, query: str, max_matches: int = 25) -> dict:
     total = 0
     suffix = path.suffix.lower()
     if suffix == ".pdf":
-        import pymupdf
-        with pymupdf.open(path) as doc:
-            for idx, page in enumerate(doc, 1):
-                text = page.get_text() or ""
-                if not text:
-                    continue
-                found = list(pattern.finditer(text))
-                if not found:
-                    continue
-                total += len(found)
-                sheet = _detect_sheet_id(text)
-                for m in found[:3]:
-                    if len(matches) >= max_matches:
-                        break
-                    start = max(0, m.start() - 80)
-                    end = min(len(text), m.end() + 120)
-                    snippet = " ".join(text[start:end].split())
-                    matches.append({"page": idx, "sheet": sheet, "snippet": snippet})
+        import pdf_engine
+        for idx, text in enumerate(pdf_engine.extract_all_pages_text(path), 1):
+            if not text:
+                continue
+            found = list(pattern.finditer(text))
+            if not found:
+                continue
+            total += len(found)
+            sheet = _detect_sheet_id(text)
+            for m in found[:3]:
                 if len(matches) >= max_matches:
                     break
-            return {"file": path.name, "query": needle, "totalMatches": total, "matches": matches}
+                start = max(0, m.start() - 80)
+                end = min(len(text), m.end() + 120)
+                snippet = " ".join(text[start:end].split())
+                matches.append({"page": idx, "sheet": sheet, "snippet": snippet})
+            if len(matches) >= max_matches:
+                break
+        return {"file": path.name, "query": needle, "totalMatches": total, "matches": matches}
     if suffix == ".xlsx":
         import openpyxl
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -386,30 +397,30 @@ def read_page(path, page, image=False, include_text=True):
             raise ValueError()
         text = path.read_text(encoding="utf-8-sig", errors="replace")[:50000]
     else:
-        import pymupdf
-        with pymupdf.open(path) as doc:
-            if not 1 <= page <= len(doc):
-                raise ValueError()
-            sheet = doc[page - 1]
-            text = sheet.get_text() or ""
-            heading = f"Page {page} of {len(doc)}"
-            if image or not text.strip():
-                max_dim = max(sheet.rect.width, sheet.rect.height) or 1.0
-                zoom = 2400 / max_dim
-                data = sheet.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False).tobytes("jpeg", jpg_quality=86)
-                page_info = heading
-                if include_text and text.strip():
-                    trimmed = text.strip()
-                    if len(trimmed) > 12000:
-                        trimmed = trimmed[:12000] + "\n[Text truncated; use read_region or read_page(image=false) for full text]"
-                    page_info = heading + "\n" + trimmed
-                return {
-                    "type": "image",
-                    "mimeType": "image/jpeg",
-                    "data": base64.b64encode(data).decode(),
-                    "pageInfo": page_info,
-                }
-            text = heading + "\n" + text
+        import pdf_engine
+        total = pdf_engine.page_count(path)
+        if not 1 <= page <= total:
+            raise ValueError()
+        text = pdf_engine.extract_page_text(path, page - 1) or ""
+        heading = f"Page {page} of {total}"
+        if image or not text.strip():
+            rw, rh = pdf_engine.get_page_dimensions(path, page - 1)
+            max_dim = max(rw, rh) or 1.0
+            zoom = 2400 / max_dim
+            data = pdf_engine.render_page_jpeg(path, page - 1, scale=zoom, quality=86)
+            page_info = heading
+            if include_text and text.strip():
+                trimmed = text.strip()
+                if len(trimmed) > 12000:
+                    trimmed = trimmed[:12000] + "\n[Text truncated; use read_region or read_page(image=false) for full text]"
+                page_info = heading + "\n" + trimmed
+            return {
+                "type": "image",
+                "mimeType": "image/jpeg",
+                "data": base64.b64encode(data).decode(),
+                "pageInfo": page_info,
+            }
+        text = heading + "\n" + text
     return {"type": "text", "text": text or "[No readable text]"}
 
 
@@ -424,34 +435,27 @@ def read_region(path, page, x0, y0, x1, y1, dpi=220):
     if x1 <= x0 or y1 <= y0:
         raise ValueError("Invalid region bounds.")
     dpi = max(100, min(int(dpi or 220), 360))
-    import pymupdf
-    with pymupdf.open(path) as doc:
-        if not 1 <= page <= len(doc):
-            raise ValueError("Page out of range.")
-        sheet = doc[page - 1]
-        rect = sheet.rect
-        clip = pymupdf.Rect(
-            rect.x0 + x0 * rect.width,
-            rect.y0 + y0 * rect.height,
-            rect.x0 + x1 * rect.width,
-            rect.y0 + y1 * rect.height,
-        )
-        zoom = dpi / 72.0
-        max_clip_dim = max(clip.width, clip.height) or 1.0
-        if max_clip_dim * zoom > 2400:
-            zoom = 2400 / max_clip_dim
-        pix = sheet.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
-        data = pix.tobytes("jpeg", jpg_quality=88)
-        region_text = (sheet.get_text("text", clip=clip) or "").strip()
-        heading = f"Page {page} of {len(doc)} · Region ({x0:.2f},{y0:.2f})-({x1:.2f},{y1:.2f})"
-        if region_text:
-            heading += "\n" + region_text[:10000]
-        return {
-            "type": "image",
-            "mimeType": "image/jpeg",
-            "data": base64.b64encode(data).decode(),
-            "pageInfo": heading,
-        }
+    import pdf_engine
+    total = pdf_engine.page_count(path)
+    if not 1 <= page <= total:
+        raise ValueError("Page out of range.")
+    rw, rh = pdf_engine.get_page_dimensions(path, page - 1)
+    clip = (x0 * rw, y0 * rh, x1 * rw, y1 * rh)
+    zoom = dpi / 72.0
+    max_clip_dim = max(clip[2] - clip[0], clip[3] - clip[1]) or 1.0
+    if max_clip_dim * zoom > 2400:
+        zoom = 2400 / max_clip_dim
+    data = pdf_engine.render_page_jpeg(path, page - 1, scale=zoom, clip_box=clip, quality=88)
+    region_text = (pdf_engine.extract_page_text(path, page - 1, clip_box=clip) or "").strip()
+    heading = f"Page {page} of {total} · Region ({x0:.2f},{y0:.2f})-({x1:.2f},{y1:.2f})"
+    if region_text:
+        heading += "\n" + region_text[:10000]
+    return {
+        "type": "image",
+        "mimeType": "image/jpeg",
+        "data": base64.b64encode(data).decode(),
+        "pageInfo": heading,
+    }
 
 
 def _write_progress(progress_target, state):

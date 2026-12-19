@@ -18,14 +18,12 @@ class WorkflowHotkeyUiTests(unittest.TestCase):
             'id="settings_workflowCad_cleanXrefsElectricalXrefsToNewestArch"',
             'id="settings_workflowCad_cleanXrefsSearchZipArchives"',
             "Workflow CAD Defaults",
+            'id="workflowBuilderDlg"',
+            'id="workflowPreFlightDlg"',
         ):
             self.assertNotIn(removed, html)
 
-        self.assertIn('id="workflowBuilderDlg"', html)
-        self.assertIn('id="workflowPreFlightDlg"', html)
-        self.assertIn("initWorkflowsUi();", script)
-        self.assertNotIn(".tool-card--workflow", styles)
-        self.assertIn(".workflow-builder-dialog", styles)
+        self.assertNotIn("initWorkflowsUi();", script)
 
     def test_legacy_workflow_defaults_still_normalize_saved_settings(self):
         script = (ROOT / "script.js").read_text(encoding="utf-8")
@@ -34,28 +32,6 @@ class WorkflowHotkeyUiTests(unittest.TestCase):
             "const DEFAULT_WORKFLOW_CAD_DEFAULTS = {",
             "function normalizeWorkflowCadDefaults(",
             "userSettings.workflowCadDefaults = normalizeWorkflowCadDefaults(",
-        ):
-            self.assertIn(expected, script)
-
-    def test_workflow_preflight_preserves_dwg_source_metadata(self):
-        script = (ROOT / "script.js").read_text(encoding="utf-8")
-
-        for expected in (
-            "function normalizeWorkflowDwgSource(",
-            "function buildFileWorkflowDwgSources(",
-            "inputState.sources = buildFileWorkflowDwgSources(chosen);",
-            "entry.dwgFileSources = sources;",
-            "stepDefaults.dwgFileSources",
-        ):
-            self.assertIn(expected, script)
-
-    def test_workflow_launch_context_accepts_snake_case_project_path(self):
-        script = (ROOT / "script.js").read_text(encoding="utf-8")
-
-        for expected in (
-            "launchContext?.project_path",
-            "function getWorkflowMissingToolIds(",
-            "Workflow tools are unavailable.",
         ):
             self.assertIn(expected, script)
 

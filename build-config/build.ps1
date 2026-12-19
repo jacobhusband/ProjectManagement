@@ -61,33 +61,6 @@ function Test-PythonImports {
     return $LASTEXITCODE -eq 0
 }
 
-function Ensure-HeifBuildDependencies {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$PythonPath,
-        [Parameter(Mandatory = $true)]
-        [string]$RequirementsPath
-    )
-
-    $heifModules = @("pillow_heif", "_pillow_heif")
-    Write-Host "Checking HEIF build dependencies in .venv..." -ForegroundColor Gray
-    if (Test-PythonImports -PythonPath $PythonPath -Modules $heifModules) {
-        Write-Host "HEIF build dependencies already available in .venv." -ForegroundColor Gray
-        return
-    }
-
-    Write-Host "Missing HEIF build dependencies in .venv. Installing from requirements.txt..." -ForegroundColor Yellow
-    Invoke-CheckedCommand -Description "pip install -r requirements.txt" -Command {
-        & $PythonPath -m pip install -r $RequirementsPath
-    }
-
-    if (-not (Test-PythonImports -PythonPath $PythonPath -Modules $heifModules)) {
-        throw "HEIF build dependencies are still unavailable after installing $RequirementsPath."
-    }
-
-    Write-Host "HEIF build dependencies repaired in .venv." -ForegroundColor Green
-}
-
 function Test-PyInstallerArchiveContains {
     param(
         [Parameter(Mandatory = $true)]
@@ -297,15 +270,14 @@ try {
         }
         Write-Host "Using Python: $venvPython" -ForegroundColor Gray
         Write-Host "Using PyInstaller spec: $pyInstallerSpecPath" -ForegroundColor Gray
-        Ensure-HeifBuildDependencies -PythonPath $venvPython -RequirementsPath $requirementsPath
-        if (-not (Test-PythonImports -PythonPath $venvPython -Modules @("numpy", "PIL"))) {
-            Write-Host "Missing Symbol Counter build dependencies. Installing from requirements.txt..." -ForegroundColor Yellow
+        if (-not (Test-PythonImports -PythonPath $venvPython -Modules @("PIL"))) {
+            Write-Host "Missing Pillow build dependency. Installing from requirements.txt..." -ForegroundColor Yellow
             Invoke-CheckedCommand -Description "pip install -r requirements.txt" -Command {
                 & $venvPython -m pip install -r $requirementsPath
             }
         }
-        if (-not (Test-PythonImports -PythonPath $venvPython -Modules @("numpy", "PIL"))) {
-            throw "Symbol Counter build dependencies (numpy and PIL) are unavailable in .venv."
+        if (-not (Test-PythonImports -PythonPath $venvPython -Modules @("PIL"))) {
+            throw "Pillow build dependency (PIL) is unavailable in .venv."
         }
         Invoke-CheckedCommand -Description "PyInstaller availability check" -Command { & $venvPython -m PyInstaller --version | Out-Null }
 
@@ -313,14 +285,8 @@ try {
         $wireSizerPackageJson = Join-Path $wireSizerDir "package.json"
         $wireSizerDist = Join-Path $wireSizerDir "dist"
         $wireSizerIndex = Join-Path $wireSizerDist "index.html"
-        $projectPagesEditorDir = Join-Path $projectRoot "project-pages-editor"
-        $projectPagesEditorPackageJson = Join-Path $projectPagesEditorDir "package.json"
-        $projectPagesEditorDist = Join-Path $projectPagesEditorDir "dist"
-        $projectPagesEditorBundle = Join-Path $projectPagesEditorDist "project-pages-editor.js"
         Assert-PathExists -Path $wireSizerDir -Message "WireSizerApplication folder not found at $wireSizerDir."
         Assert-PathExists -Path $wireSizerPackageJson -Message "Wire Sizer package.json not found at $wireSizerPackageJson."
-        Assert-PathExists -Path $projectPagesEditorDir -Message "Project Pages editor folder not found at $projectPagesEditorDir."
-        Assert-PathExists -Path $projectPagesEditorPackageJson -Message "Project Pages editor package.json not found at $projectPagesEditorPackageJson."
 
         $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
         if (-not $npmCmd) {
@@ -341,19 +307,6 @@ try {
         }
         Assert-PathExists -Path $wireSizerDist -Message "Wire Sizer build completed without producing $wireSizerDist."
         Assert-PathExists -Path $wireSizerIndex -Message "Wire Sizer build output is missing $wireSizerIndex."
-
-        Write-Host "`n[1b/4] Building Project Pages editor frontend..." -ForegroundColor Yellow
-        Push-Location $projectPagesEditorDir
-        try {
-            if (-not (Test-Path "node_modules")) {
-                Invoke-CheckedCommand -Description "npm install" -Command { & $npmExecutable install }
-            }
-            Invoke-CheckedCommand -Description "npm run build" -Command { & $npmExecutable run build }
-        } finally {
-            Pop-Location
-        }
-        Assert-PathExists -Path $projectPagesEditorDist -Message "Project Pages editor build completed without producing $projectPagesEditorDist."
-        Assert-PathExists -Path $projectPagesEditorBundle -Message "Project Pages editor build output is missing $projectPagesEditorBundle."
 
         # Clean Drawings runs this AutoCAD worker itself, so users need not install the plugin.
         Write-Host "`n[1c/4] Fetching the Clean Drawings AutoCAD worker..." -ForegroundColor Yellow
@@ -408,20 +361,17 @@ try {
             (Join-Path $bundleInternal "styles.css"),
             (Join-Path $bundleInternal "industry.css"),
             (Join-Path $bundleInternal "modern-workspace.css"),
+            (Join-Path $bundleInternal "timesheet-minimal.css"),
+            (Join-Path $bundleInternal "projects-minimal.css"),
             (Join-Path $bundleInternal "deliverables-workspace.css"),
-            (Join-Path $bundleInternal "assets\acies-modern-logo.png"),
-            (Join-Path $bundleInternal "assets\title24\energycodeace.indoor.page1.options.json"),
+            (Join-Path $bundleInternal "assets\acies-engineering.png"),
             (Join-Path $bundleInternal "industry-projects.js"),
             (Join-Path $bundleInternal "industry-shell.js"),
             (Join-Path $bundleInternal "script.js"),
-            (Join-Path $bundleInternal "symbol_counter.css"),
-            (Join-Path $bundleInternal "symbol_counter_ui.js"),
-            (Join-Path $bundleInternal "panel_schedule_export.css"),
-            (Join-Path $bundleInternal "panel_schedule_export_ui.js"),
+            (Join-Path $bundleInternal "project_setup_ui.js"),
+            (Join-Path $bundleInternal "project_setup.css"),
             (Join-Path $bundleInternal "vendor\chart.umd.min.js"),
-            (Join-Path $bundleInternal "CircuitBreakerAI\ElectricalPanels\Template.xlsx"),
             (Join-Path $bundleInternal "WireSizerApplication\dist\index.html"),
-            (Join-Path $bundleInternal "project-pages-editor\dist\project-pages-editor.js"),
             (Join-Path $bundleInternal "scripts\shrink_pdf.py"),
             (Join-Path $bundleInternal "scripts\CleanCAD-bin\net48\AutoCADCommands.CleanCADCommands.dll"),
             (Join-Path $bundleInternal "scripts\CleanCAD-bin\net8.0-windows\AutoCADCommands.CleanCADCommands.dll")
@@ -453,19 +403,6 @@ try {
         Assert-ExecutableVersionMetadata -ExecutablePath $bundleExecutable -ExpectedVersion $appVersion -ExpectedOriginalFilename "ACIES Scheduler.exe"
         Assert-ExecutableVersionMetadata -ExecutablePath $pdfHelperExecutable -ExpectedVersion $appVersion -ExpectedOriginalFilename "acies-pdf-tools.exe"
         Write-Host "Verified Windows version metadata on both executables ($appVersion)." -ForegroundColor Gray
-
-        $heifPackagePath = Join-Path $bundleInternal "pillow_heif"
-        $heifPackageBundled = (Test-Path $heifPackagePath) -or (Test-PyInstallerArchiveContains -PythonPath $venvPython -ArchivePath $bundleExecutable -Pattern "^\s*pillow_heif($|\.)")
-        if (-not $heifPackageBundled) {
-            throw "PyInstaller bundle is missing the pillow_heif package in $bundleOutput."
-        }
-
-        $heifNativeModule = Get-ChildItem -Path $bundleInternal -Filter "_pillow_heif*.pyd" -File -Recurse | Select-Object -First 1
-        if (-not $heifNativeModule) {
-            throw "PyInstaller bundle is missing the HEIF native module (_pillow_heif*.pyd) in $bundleInternal."
-        }
-
-        Write-Host "Verified bundled HEIF runtime: $($heifNativeModule.FullName)" -ForegroundColor Gray
     } else {
         Assert-PathExists -Path (Join-Path $bundleOutput "ACIES Scheduler.exe") -Message "Existing PyInstaller bundle not found at $bundleOutput. Run build.ps1 without -PackageOnly first."
         Assert-PathExists -Path (Join-Path $bundleOutput "acies-pdf-tools.exe") -Message "Existing bundled PDF helper not found at $bundleOutput."

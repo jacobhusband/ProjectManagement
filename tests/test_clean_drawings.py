@@ -1,10 +1,16 @@
 import json
 from pathlib import Path
+import shutil
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import fitz
+import pypdf
+from pypdf.generic import (
+    ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject, TextStringObject,
+)
+import pdf_engine
 import clean_drawings as clean
 
 
@@ -72,9 +78,7 @@ class CleanDrawingTests(unittest.TestCase):
 
     def test_pdf_assets_are_staged_converted_and_reopened_before_cleanup(self):
         source = self.root / 'form.pdf'
-        with fitz.open() as document:
-            document.new_page().insert_text((72, 72), 'Energy form')
-            document.save(source)
+        source.write_bytes(pdf_engine.text_to_pdf_bytes('Energy form'))
         original = source.read_bytes()
         self.pdfs = [{'Owner': str(self.sheet), 'Resolved': str(source), 'Path': str(source), 'Handle': '1', 'Page': '1'}]
         def worker(*args):
@@ -95,20 +99,54 @@ class CleanDrawingTests(unittest.TestCase):
 
     def test_pdf_markups_are_flattened_into_the_staged_copy_only(self):
         source = self.root / 'form.pdf'
-        with fitz.open() as document:
-            page = document.new_page()
-            page.insert_text((72, 72), 'Energy form')
-            page.add_freetext_annot(fitz.Rect(72, 100, 300, 120), 'Wilson Lee, PE')
-            document.save(source)
+        writer = pypdf.PdfWriter()
+        page = pypdf.PageObject.create_blank_page(width=612, height=792)
+        font = writer._add_object(DictionaryObject({
+            NameObject('/Type'): NameObject('/Font'),
+            NameObject('/Subtype'): NameObject('/Type1'),
+            NameObject('/BaseFont'): NameObject('/Helvetica'),
+        }))
+        page[NameObject('/Resources')] = DictionaryObject({
+            NameObject('/Font'): DictionaryObject({NameObject('/F1'): font}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b'BT /F1 11 Tf 72 720 Td (Energy form) Tj ET')
+        page[NameObject('/Contents')] = writer._add_object(stream)
+        ap_stream = DecodedStreamObject()
+        ap_stream.set_data(b'BT /F1 12 Tf 0 4 Td (Wilson Lee, PE) Tj ET')
+        ap_stream.update({
+            NameObject('/Type'): NameObject('/XObject'),
+            NameObject('/Subtype'): NameObject('/Form'),
+            NameObject('/BBox'): ArrayObject([FloatObject(0), FloatObject(0), FloatObject(228), FloatObject(20)]),
+            NameObject('/Resources'): DictionaryObject({
+                NameObject('/Font'): DictionaryObject({NameObject('/F1'): font}),
+            }),
+        })
+        annot = DictionaryObject({
+            NameObject('/Type'): NameObject('/Annot'),
+            NameObject('/Subtype'): NameObject('/FreeText'),
+            NameObject('/Rect'): ArrayObject([FloatObject(72), FloatObject(672), FloatObject(300), FloatObject(692)]),
+            NameObject('/Contents'): TextStringObject('Wilson Lee, PE'),
+            NameObject('/DA'): TextStringObject('0 0 0 rg /Helv 12 Tf'),
+            NameObject('/F'): pypdf.generic.NumberObject(4),
+            NameObject('/AP'): DictionaryObject({
+                NameObject('/N'): writer._add_object(ap_stream),
+            }),
+        })
+        page[NameObject('/Annots')] = ArrayObject([writer._add_object(annot)])
+        writer.add_page(page)
+        with open(source, 'wb') as fh:
+            writer.write(fh)
         original = source.read_bytes()
         self.pdfs = [{'Owner': str(self.sheet), 'Resolved': str(source), 'Path': str(source), 'Handle': '1', 'Page': '1'}]
         def worker(*args):
             job = args[3]
             if job['Operation'] == 'prepare':
                 # PDFIMPORT drops annotations, so the markup must already be page content.
-                with fitz.open(job['PdfCopies'][str(source)]) as staged:
-                    self.assertIsNone(staged[0].first_annot)
-                    self.assertIn('Wilson Lee, PE', staged[0].get_text())
+                staged_path = job['PdfCopies'][str(source)]
+                staged_reader = pypdf.PdfReader(staged_path)
+                self.assertFalse(staged_reader.pages[0].get('/Annots'))
+                self.assertIn('Wilson Lee, PE', pdf_engine.extract_page_text(staged_path, 0))
             return self.worker(*args)
         result = self.run_job(worker)
         self.assertEqual(original, source.read_bytes())
@@ -227,9 +265,10 @@ class CleanDrawingTests(unittest.TestCase):
 
     def test_underlay_of_a_page_the_pdf_no_longer_has_is_removed_not_converted(self):
         source = self.root / 'form.pdf'
-        with fitz.open() as document:
-            document.new_page()
-            document.save(source)
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=612, height=792)
+        with open(source, 'wb') as fh:
+            writer.write(fh)
         self.pdfs = [{'Owner': str(self.sheet), 'Resolved': str(source), 'Path': str(source), 'Handle': str(page), 'Page': str(page)}
                      for page in (1, 2)]
         jobs = []
@@ -361,15 +400,168 @@ class CleanDrawingTests(unittest.TestCase):
     def test_pdf_orientation_and_mixed_page_sizes(self):
         folder = self.root / 'Electrical' / 'Checkset'
         folder.mkdir()
-        with fitz.open() as doc:
-            doc.new_page(width=612, height=792)  # Ignore administrative cover.
-            doc.new_page(width=36 * 72, height=24 * 72)
-            doc.new_page(width=24 * 72, height=36 * 72)
-            doc.save(folder / 'set.pdf')
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=612, height=792)  # Ignore administrative cover.
+        writer.add_blank_page(width=36 * 72, height=24 * 72)
+        writer.add_blank_page(width=24 * 72, height=36 * 72)
+        with open(folder / 'set.pdf', 'wb') as fh:
+            writer.write(fh)
         result = clean.discover(self.root)
         self.assertEqual([(36, 24, 2), (24, 36, 3)],
                          [(s['width'], s['height'], s['page']) for s in result['sizes']])
         self.assertEqual([str(Path('Electrical/E01.dwg'))], result['drawings'])
+
+    @staticmethod
+    def _write_pdf_with_pages(path, pages):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        writer = pypdf.PdfWriter()
+        for entry in pages:
+            if len(entry) == 3:
+                w, h, rotate = entry
+            else:
+                w, h = entry
+                rotate = 0
+            page = writer.add_blank_page(width=w * 72, height=h * 72)
+            if rotate:
+                page.rotate(rotate)
+        with open(path, 'wb') as fh:
+            writer.write(fh)
+        return path
+
+    def test_discover_stops_after_latest_pdf_set_instead_of_reading_every_pdf(self):
+        import os
+        old_elec = self._write_pdf_with_pages(
+            self.root / 'PDF' / '2026.05.02 MEP DD90' / '260243 Electrical.pdf', [(36, 24)])
+        latest_elec = self._write_pdf_with_pages(
+            self.root / 'PDF' / '2026.08.16 MEP IFP' / '260243 Electrical.pdf', [(42, 30)])
+        latest_mech = self._write_pdf_with_pages(
+            self.root / 'PDF' / '2026.08.16 MEP IFP' / '260243 Mechanical.pdf', [(36, 24)])
+        permit_form = self._write_pdf_with_pages(
+            self.root / 'PDF' / '_Permit Appln forms' / 'Form.pdf', [(8.5, 11)])
+        checkset = self._write_pdf_with_pages(
+            self.root / 'Electrical' / 'Checkset' / 'old_set.pdf', [(30, 42)])
+        os.utime(old_elec, (1_700_000_000, 1_700_000_000))
+        os.utime(latest_elec, (1_700_000_100, 1_700_000_100))
+        os.utime(latest_mech, (1_700_000_200, 1_700_000_200))
+        os.utime(permit_form, (1_700_000_300, 1_700_000_300))
+        os.utime(checkset, (1_700_000_400, 1_700_000_400))
+
+        opened = []
+        real_get_pages = pdf_engine.get_pages_dimensions
+
+        def spy(path, max_pages=None):
+            opened.append(Path(path).resolve())
+            return real_get_pages(path, max_pages=max_pages)
+
+        with patch.object(pdf_engine, 'get_pages_dimensions', side_effect=spy):
+            result = clean.discover(self.root, discipline='Electrical')
+
+        self.assertEqual([latest_elec.resolve()], opened)
+        self.assertEqual([(42, 30, 1)], [(s['width'], s['height'], s['page']) for s in result['sizes']])
+
+    def test_discover_prefers_active_discipline_and_full_set_over_single_sheet(self):
+        import os
+        folder = self.root / 'PDF' / '2026.08.16 MEP Permit'
+        transmittal = self._write_pdf_with_pages(folder / 'Transmittal.pdf', [(8.5, 11)])
+        single = self._write_pdf_with_pages(folder / 'E01.00 Power.pdf', [(24, 36)])
+        elec = self._write_pdf_with_pages(folder / '260243 Electrical.pdf', [(42, 30)])
+        mech = self._write_pdf_with_pages(folder / '260243 Mechanical.pdf', [(36, 24)])
+        os.utime(transmittal, (1_700_000_400, 1_700_000_400))
+        os.utime(single, (1_700_000_300, 1_700_000_300))
+        os.utime(elec, (1_700_000_100, 1_700_000_100))
+        os.utime(mech, (1_700_000_200, 1_700_000_200))
+
+        opened = []
+        real_get_pages = pdf_engine.get_pages_dimensions
+
+        def spy(path, max_pages=None):
+            opened.append(Path(path).resolve())
+            return real_get_pages(path, max_pages=max_pages)
+
+        with patch.object(pdf_engine, 'get_pages_dimensions', side_effect=spy):
+            elec_res = clean.discover(self.root, discipline='Electrical')
+        self.assertEqual([elec.resolve()], opened)
+        self.assertEqual([(42, 30)], [(s['width'], s['height']) for s in elec_res['sizes']])
+
+        opened.clear()
+        (self.root / 'Mechanical').mkdir()
+        with patch.object(pdf_engine, 'get_pages_dimensions', side_effect=spy):
+            mech_res = clean.discover(self.root, discipline='Mechanical')
+        self.assertEqual([mech.resolve()], opened)
+        self.assertEqual([(36, 24)], [(s['width'], s['height']) for s in mech_res['sizes']])
+
+    def test_discover_skips_non_drawing_pdfs_and_caps_inspected_count(self):
+        import os
+        folder = self.root / 'PDF' / '2026.08.16 MEP IFP'
+        for i in range(10):
+            self._write_pdf_with_pages(folder / f'Sheet {i:02d}.pdf', [(8.5, 11)])
+
+        opened = []
+        real_get_pages = pdf_engine.get_pages_dimensions
+
+        def spy(path, max_pages=None):
+            opened.append(Path(path).resolve())
+            return real_get_pages(path, max_pages=max_pages)
+
+        with patch.object(pdf_engine, 'get_pages_dimensions', side_effect=spy):
+            result = clean.discover(self.root, discipline='Electrical')
+        self.assertEqual([], result['sizes'])
+        self.assertEqual(clean._MAX_PDFS_TO_INSPECT, len(opened))
+
+        newer = self.root / 'PDF' / '2026.09.01 MEP IFC'
+        p1 = self._write_pdf_with_pages(newer / '260243 Electrical Part 1.pdf', [(8.5, 11)])
+        p2 = self._write_pdf_with_pages(newer / '260243 Electrical Part 2.pdf', [(8.5, 11)])
+        drawings = self._write_pdf_with_pages(newer / '260243 Electrical Set.pdf', [(24, 36)])
+        os.utime(p1, (1_700_000_300, 1_700_000_300))
+        os.utime(p2, (1_700_000_200, 1_700_000_200))
+        os.utime(drawings, (1_700_000_100, 1_700_000_100))
+
+        opened.clear()
+        with patch.object(pdf_engine, 'get_pages_dimensions', side_effect=spy):
+            result2 = clean.discover(self.root, discipline='Electrical')
+        self.assertEqual([p1.resolve(), p2.resolve(), drawings.resolve()], opened)
+        self.assertEqual([(24, 36, 1)], [(s['width'], s['height'], s['page']) for s in result2['sizes']])
+
+    def test_discover_reads_multipage_pdf_in_single_open_and_respects_cancel(self):
+        pdf = self._write_pdf_with_pages(
+            self.root / 'Electrical' / 'Checkset' / 'multi.pdf',
+            [(8.5, 11), (30, 42, 90), (24, 36)],
+        )
+        real_reader = pypdf.PdfReader
+        with patch.object(pdf_engine, 'PdfReader', side_effect=lambda *args, **kwargs: real_reader(*args, **kwargs)) as reader_spy:
+            result = clean.discover(self.root)
+            self.assertEqual(1, reader_spy.call_count)
+            self.assertEqual([(42, 30, 2), (24, 36, 3)],
+                             [(s['width'], s['height'], s['page']) for s in result['sizes']])
+
+            cancel = threading.Event()
+            cancel.set()
+            with self.assertRaises(clean.CancelledError):
+                clean.discover(self.root, cancel_event=cancel)
+            self.assertEqual(1, reader_spy.call_count)
+        self.assertTrue(pdf.exists())
+
+    def test_discover_uses_the_requested_discipline_folder(self):
+        mech = self.root / 'Mechanical'
+        mech.mkdir()
+        (mech / 'M01.dwg').write_bytes(b'mech')
+        result = clean.discover(self.root, discipline='Mechanical')
+        self.assertEqual([str(Path('Mechanical/M01.dwg'))], result['drawings'])
+        self.assertEqual('Mechanical', result['discipline'])
+        self.assertEqual('Mechanical', result['disciplineFolder'])
+        # Default stays Electrical; a missing discipline folder finds nothing.
+        self.assertEqual([str(Path('Electrical/E01.dwg'))], clean.discover(self.root)['drawings'])
+        self.assertEqual([], clean.discover(self.root, discipline='Plumbing')['drawings'])
+
+    def test_discover_ignores_a_resolved_folder_outside_the_project(self):
+        mech = self.root / 'Mechanical'
+        mech.mkdir()
+        (mech / 'M01.dwg').write_bytes(b'mech')
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / 'X.dwg').write_bytes(b'x')
+        result = clean.discover(self.root, discipline='Mechanical', discipline_folder=str(outside))
+        self.assertEqual([str(Path('Mechanical/M01.dwg'))], result['drawings'])
 
     def test_worker_reports_progress_while_waiting(self):
         process = Mock()
@@ -556,6 +748,42 @@ class CleanDrawingTests(unittest.TestCase):
         self.assertNotIn('verify', self.calls)
         self.assertNotIn('verify-media', self.calls)
         self.assertNotIn('verify-proxies', self.calls)
+
+    def test_cancellation_during_delivery_removes_incomplete_folder(self):
+        cancel_event = threading.Event()
+        original_copy2 = shutil.copy2
+        delivered_copy_seen = False
+
+        def cancel_during_delivery(src, dst, *args, **kwargs):
+            nonlocal delivered_copy_seen
+            if '.incomplete-' in str(dst) and not delivered_copy_seen:
+                delivered_copy_seen = True
+                cancel_event.set()
+            return original_copy2(src, dst, *args, **kwargs)
+
+        def worker(acad, dll, drawing, job, workspace):
+            op = job['Operation']
+            if op == 'scan':
+                return {'files': [str(self.tb), str(self.sheet)], 'references': [], 'media': [],
+                        'pdfs': [], 'images': [], 'proxies': []}
+            if op == 'plot-review':
+                return {'pages': [{'layout': 'E01', 'file': str(Path(job['Output']) / '0000.pdf')}]}
+            if op in ('titleblock', 'sheet'):
+                Path(job['Output']).write_bytes(b'cleaned')
+                return {'reopenVerified': True, 'validation': {'modelEntities': 1, 'paperEntities': 1, 'externalReferences': 0}}
+            if op == 'remove-titleblock-marks':
+                Path(job['Output']).write_bytes(b'unmarked')
+                return {'removed': []}
+            return {}
+
+        with patch.object(clean.shutil, 'copy2', side_effect=cancel_during_delivery):
+            with self.assertRaises(clean.CancelledError):
+                clean.run(self.root, self.selection, 'acad.exe', worker=worker, dll='test.dll',
+                          max_workers=1, cancel_event=cancel_event)
+        self.assertTrue(delivered_copy_seen)
+        cleaned_root = self.root / 'Cleaned CAD'
+        leftovers = list(cleaned_root.glob('.incomplete-*')) if cleaned_root.exists() else []
+        self.assertEqual([], leftovers)
 
 
 if __name__ == '__main__':

@@ -14,7 +14,7 @@ class ExpenseAttachmentUiTests(unittest.TestCase):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
 
         self.assertIn('id="addCustomExpenseBtn"', html)
-        self.assertIn('<dialog id="customExpenseDlg">', html)
+        self.assertRegex(html, r'<dialog\b[^>]*\bid="customExpenseDlg"[^>]*>')
         self.assertIn('id="custom_expense_project_name"', html)
         self.assertIn('id="custom_expense_job_number"', html)
         self.assertIn('id="btnSaveCustomExpense"', html)

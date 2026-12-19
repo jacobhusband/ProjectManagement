@@ -81,6 +81,9 @@ function comparisonContext(result, { localProjectExists = true } = {}) {
     copyToLocal: { candidateFiles: [] },
   });
   Object.assign(c, {
+    copyProjectLocallyDialogSessionId: 0,
+    localProjectManagerComparisonRequestId: 0,
+    localProjectManagerDirectionRequestIds: { to_local: 0, to_server: 0 },
     window: { pywebview: { api: { compare_project_timestamps: async () => {
       calls.push('compare');
       return result;
@@ -459,4 +462,68 @@ test('combined confirm payload supports includeBoth and autoDisableWorkLocally',
   assert.deepEqual(Array.from(combined.localSelectedRelativePaths), ['Electrical\\E01.dwg']);
   assert.deepEqual(Array.from(combined.serverSelectedRelativePaths), ['Xrefs\\A-FP.dwg']);
   assert.equal(combined.autoDisableWorkLocally, true);
+});
+
+test('stale comparison response does not overwrite a newer dialog session', async () => {
+  let resolveFirst;
+  let callCount = 0;
+  const { c } = comparisonContext(null);
+  c.window.pywebview.api.compare_project_timestamps = () => new Promise((resolve) => {
+    callCount += 1;
+    if (callCount === 1) {
+      resolveFirst = resolve;
+    } else {
+      resolve(comparisonResult([
+        { relativePath: 'Electrical/NEW.dwg', scopeType: 'managed', changeType: 'newer', selectedByDefault: true },
+      ]));
+    }
+  });
+
+  const firstRun = c.runLocalProjectManagerTimestampComparison();
+  c.copyProjectLocallyDialogSessionId += 1;
+  await c.runLocalProjectManagerTimestampComparison();
+  resolveFirst(comparisonResult([
+    { relativePath: 'Electrical/STALE.dwg', scopeType: 'managed', changeType: 'newer', selectedByDefault: true },
+  ]));
+  await firstRun;
+
+  assert.deepEqual(
+    Array.from(c.copyProjectLocallyDialogState.sync.candidateFiles, (entry) => entry.relativePath),
+    ['Electrical/NEW.dwg']
+  );
+});
+
+test('resolveLocalProjectManagerConflicts forwards syncScope and converts UNC server paths', async () => {
+  const conflicts = [{ relativePath: 'Documents\\spec.pdf' }];
+  const syncScope = { includedPaths: ['Electrical', 'Xrefs', 'Documents'], excludedPaths: [], excludeArchiveFolders: true };
+  const requests = [];
+  const scope = vm.createContext({
+    copyProjectLocallyDialogState: {
+      localProjectPath: 'C:\\Local\\260243',
+      conflictResolving: false,
+      syncScope,
+    },
+    getLocalProjectManagerServerPathInfo: () => ({ path: '\\\\acies.lan\\cachedrive\\projects2\\260243' }),
+    convertPath: (value) => value.replace('\\\\acies.lan\\cachedrive\\projects2\\', 'M:\\'),
+    renderCopyProjectLocallyDialog: () => {},
+    confirmAction: async () => true,
+    toast: () => {},
+    autoCompareTimestampsAndSelectTab: async () => {},
+    window: {
+      pywebview: {
+        api: {
+          resolve_local_project_manager_conflicts: async (...args) => {
+            requests.push(args);
+            return { status: 'success', resolvedFiles: conflicts, failedFiles: [] };
+          },
+        },
+      },
+    },
+  });
+  vm.runInContext(extract('resolveLocalProjectManagerConflicts'), scope);
+
+  await scope.resolveLocalProjectManagerConflicts(conflicts, 'keep_local');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][1], 'M:\\260243');
+  assert.equal(requests[0][4], syncScope);
 });

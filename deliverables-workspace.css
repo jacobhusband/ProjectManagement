@@ -118,8 +118,7 @@ body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls >
   #projects-panel .projects-header-actions { grid-column: 1 / -1; grid-row: 3; margin-top: 16px; }
   body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls { padding: 18px 16px; }
 }
-/* Compact board cards: about 104 px instead of 160 px, so about half again as many
-   fit on screen. The foot carries folder, due date and notes on one row. */
+/* Board card structure. */
 body[data-projects-view-mode="card"] #projects-panel .kanban-column__cards { gap: 8px; }
 body[data-projects-view-mode="card"] #projects-panel .plate-card.deliverable-card-new { padding: 12px 14px; contain-intrinsic-size: auto 104px; }
 body[data-projects-view-mode="card"] .cmd-work-locally { display: none; }
@@ -151,7 +150,7 @@ body[data-projects-view-mode="card"] #projects-panel .plate-foot { margin-top: 8
 body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due { display: inline-flex; align-items: baseline; gap: 6px; padding: 0; min-width: 0; }
 body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due .reg-kick { margin: 0; }
 body[data-projects-view-mode="card"] #projects-panel .plate-foot .plate-due .reg-val { font: 500 12px/1.4 var(--font-main); }
-body[data-projects-view-mode="card"] #projects-panel .plate-notes.is-empty { gap: 0; }
+
 body[data-projects-view-mode="card"] #projects-panel .plate-project { display: flex; align-items: center; gap: 6px; }
 body[data-projects-view-mode="card"] #projects-panel .plate-project-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* List view: details panel for the selected row (only when main area has room). */
@@ -247,32 +246,13 @@ body[data-projects-view-mode="card"] #projects-panel .projects-toolbar > .nav-se
   #projects-panel .projects-toolbar > .projects-filter-row { width: 100%; }
 }
 
-/* Shared navigation and project worklist */
-body .app-header { padding-block: 10px; }
-.app-header .main-nav { gap: 4px; }
-.app-header .main-nav .main-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 9px 12px;
-  border-radius: 7px;
-  font-weight: 500;
-}
-.app-header .main-nav .main-tab-btn.active::before { display: none; }
-.app-header .main-nav .main-tab-btn.active {
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-}
-.app-header .main-nav .main-tab-btn.active svg { color: var(--accent); }
-@media(max-width: 1240px) {
-  .app-header .main-nav .main-tab-btn { padding-inline: 8px; }
-  .app-header .main-nav .main-tab-btn svg { display: none; }
-}
-
+/* Project worklist */
 body[data-projects-view-mode] #projects-panel > .panel.stack {
   padding-top: 0;
   gap: 0;
   border: 1px solid var(--modern-line);
+}
+[data-theme="light"] body[data-projects-view-mode="list"] #projects-panel > .panel.stack {
   --modern-ground: color-mix(in srgb, var(--bg) 97%, var(--text));
 }
 body[data-projects-view-mode] #projects-panel .projects-filter-controls.projects-toolbar {
@@ -383,7 +363,7 @@ body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search inpu
   align-items: flex-start;
 }
 #projectsCardView .board-lanes {
-  display: flex; flex: 1 0 100%; min-height: 100%; gap: 16px;
+  display: flex; flex: 1 0 100%; min-width: 0; min-height: 100%; gap: clamp(12px, 1.35vw, 24px);
 }
 [data-theme="light"] #projects-panel #projectsCardView {
   --board-blue: #235fa5; --board-gold: #905000;
@@ -391,24 +371,34 @@ body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search inpu
 }
 #projects-panel #projectsCardView .kanban-column {
   --lane: var(--board-muted);
-  align-self: stretch; overflow: clip; transition: none;
+  align-self: stretch; overflow: clip; transition: none; box-shadow: none;
 }
 #projects-panel #projectsCardView .kanban-column:not(.is-empty,.is-collapsed) {
-  flex: 1 0 min(340px, 85vw); max-width: 720px;
+  flex: 1 0 min(240px, 80vw); width: auto; max-width: 520px;
 }
 #projects-panel #projectsCardView .kanban-column--in-progress { --lane: var(--board-blue); }
-#projects-panel #projectsCardView :is(.kanban-column--pending-review,.kanban-column--waiting) { --lane: var(--board-gold); }
+#projects-panel #projectsCardView .kanban-column--waiting { --lane: var(--board-gold); }
+#projects-panel #projectsCardView .kanban-column--pending-review { --lane: #ae95de; }
+[data-theme="light"] #projects-panel #projectsCardView .kanban-column--pending-review { --lane: #79669e; }
 #projects-panel #projectsCardView :is(.kanban-column--complete,.kanban-column--completed-by-others,.kanban-column--delivered) { --lane: var(--board-green); }
 #projects-panel #projectsCardView .kanban-column--pinned { --lane: var(--accent); }
 #projects-panel #projectsCardView .kanban-column__header {
-  background: var(--modern-ground); padding: 8px 4px; margin-bottom: 10px; cursor: default;
-  border-bottom: 2px solid color-mix(in srgb, var(--lane) 42%, var(--modern-ground));
+  background: var(--modern-ground); padding: 8px 3px 13px; margin: 0; border: 0;
 }
-#projects-panel #projectsCardView .kanban-column__label::before { background: var(--lane); width: 8px; height: 8px; }
+#projects-panel #projectsCardView .kanban-column__title { min-width: 0; }
+#projects-panel #projectsCardView .kanban-column__title > svg { color: var(--lane); flex: none; }
+#projects-panel #projectsCardView .kanban-column__label {
+  font: 600 15px/1.35 var(--modern-font); letter-spacing: -.01em; overflow-wrap: anywhere;
+}
+#projects-panel #projectsCardView .kanban-column__label::before { content: none; }
 #projects-panel #projectsCardView .kanban-column__count {
-  background: color-mix(in srgb, var(--lane) 13%, transparent); color: var(--lane);
-  border-radius: 6px; padding: 2px 7px; font-weight: 600;
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--board-muted);
+  border-radius: 7px; padding: 2px 6px; font: 500 12px var(--modern-font);
 }
+#projects-panel #projectsCardView.minimize-empty-columns .kanban-column.is-empty:not(.is-collapsed) .kanban-column__label {
+  font-size: 12px; font-weight: 500;
+}
+#projectsCardView.minimize-empty-columns .is-empty:not(.is-collapsed) .kanban-column__title > svg { display: none; }
 #projectsCardView .board-collapse, #projectsCardView .plate-foot button {
   display: inline-flex; justify-content: center; align-items: center; flex: none;
   min-width: 26px; height: 26px; padding: 0 5px; gap: 4px; border: 0;
@@ -431,54 +421,79 @@ body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search inpu
 #projectsCardView .is-collapsed .board-collapse svg { transform: rotate(180deg); }
 #projectsCardView .kanban-column__cards[hidden] { display: none; }
 #projectsCardView.minimize-empty-columns .is-empty:not(.is-collapsed) .board-collapse { display: none; }
+#projects-panel #projectsCardView .kanban-column__cards { gap: 13px; }
 #projects-panel #projectsCardView .plate-card {
-  padding: 13px 14px 10px; border-radius: 9px; contain-intrinsic-size: auto 104px;
+  padding: 16px 17px 11px; border-radius: 11px; contain-intrinsic-size: auto 116px;
+  border: 1px solid transparent; background: var(--board-card);
 }
+#projects-panel #projectsCardView .plate-card:not(.kanban-drop-before,.kanban-drop-after,.is-selected) {
+  box-shadow: 0 1px 3px rgb(20 35 50 / 6%);
+}
+#projects-panel #projectsCardView .plate-card:is(:hover,:focus-within) { border-color: var(--modern-line); }
 #projects-panel #projectsCardView .plate-card.is-selected {
   border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--board-card));
-  box-shadow: inset 3px 0 var(--accent); opacity: 1;
 }
-#projects-panel #projectsCardView .plate-card--done:not(.is-selected) { opacity: .82; }
-#projects-panel #projectsCardView .plate-card--done:is(:hover,:focus-within) { opacity: 1; }
+#projects-panel #projectsCardView .plate-card--done { opacity: 1; }
+#projects-panel #projectsCardView .plate-title {
+  font: 600 15.5px/1.35 var(--modern-font); letter-spacing: -.015em; margin: 0;
+}
 #projects-panel #projectsCardView .plate-number {
-  font-variant-numeric: tabular-nums; color: var(--board-muted);
-  font-weight: 600; padding-right: 7px; border-right: 1px solid var(--modern-line);
+  font-variant-numeric: tabular-nums; font-size: 12px; color: var(--board-muted);
 }
-#projects-panel #projectsCardView .plate-project { margin-top: 5px; }
-#projects-panel #projectsCardView .plate-foot { gap: 3px; margin-top: 9px; padding: 0; border: none; }
-#projectsCardView .plate-foot .plate-deadline {
-  font: 500 12px/1.3 var(--modern-font); font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, currentColor 9%, transparent); padding-inline: 7px;
+#projects-panel #projectsCardView .plate-number::after { content: "\00b7"; margin-left: 6px; }
+#projects-panel #projectsCardView .plate-project {
+  margin-top: 5px; font: 400 13px/1.45 var(--modern-font);
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 5px;
 }
-#projectsCardView .plate-deadline[data-tone="today"] { color: var(--board-gold); }
-#projectsCardView .plate-deadline[data-tone="tomorrow"] { color: var(--board-blue); }
+#projects-panel #projectsCardView .plate-project-text {
+  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+#projects-panel #projectsCardView .plate-project:not(:has(.plate-number)) .plate-project-text {
+  grid-column: 1 / -1;
+}
+#projects-panel #projectsCardView .plate-project .reg-stamp {
+  grid-area: 2 / 1 / 3 / -1; justify-self: start; max-width: 100%;
+}
+#projects-panel #projectsCardView .plate-foot {
+  gap: 1px; margin: 16px -4px 0; padding: 0; border: none; flex-wrap: wrap;
+}
+#projectsCardView .plate-foot :is(.plate-deadline,.plate-notes) {
+  font: 500 12px/1.3 var(--modern-font); font-variant-numeric: tabular-nums; gap: 5px;
+}
+#projectsCardView .plate-foot .plate-notes { margin-left: auto; }
+#projectsCardView .plate-deadline[data-tone="today"] { color: var(--board-blue); }
 #projectsCardView .plate-deadline[data-tone="late"] { color: var(--board-red); }
 #projectsCardView .plate-deadline[data-tone="done"] { color: var(--board-green); }
 #projectsCardView .plate-deadline:hover { text-decoration: underline; }
-#projects-panel #projectsCardView:is([data-density="compact"],[data-density="minimal"]) .plate-card {
-  padding: 8px 11px; contain-intrinsic-size: auto 82px;
+#projectsCardView .plate-foot .plate-sync-toggle.is-synced {
+  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
-#projects-panel #projectsCardView:not([data-density="comfortable"]) .plate-title { font-size: 14px; margin: 0; }
-#projects-panel #projectsCardView:not([data-density="comfortable"]) .plate-project { margin-top: 1px; }
-#projects-panel #projectsCardView:not([data-density="comfortable"]) .plate-foot { margin-top: 3px; }
+#projectsCardView .plate-sync-toggle:not(.is-checking) span {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
+#projectsCardView .plate-sync-controls { gap: 0; }
+#projectsCardView .plate-sync-controls svg { width: 14px; height: 14px; }
+#projects-panel #projectsCardView:not([data-density="comfortable"]) .kanban-column__cards { gap: 8px; }
+#projects-panel #projectsCardView[data-density="compact"] .plate-card {
+  padding: 10px 12px 7px; contain-intrinsic-size: auto 92px;
+}
+#projects-panel #projectsCardView:not([data-density="comfortable"]) .plate-title { font-size: 14px; }
+#projects-panel #projectsCardView:not([data-density="comfortable"]) .plate-project { margin-top: 2px; font-size: 12px; }
+#projects-panel #projectsCardView[data-density="compact"] .plate-foot { margin-top: 7px; }
 #projects-panel #projectsCardView[data-density="minimal"] .plate-card {
-  padding-right: 176px; min-height: 58px; contain-intrinsic-size: auto 60px;
+  padding: 5px 10px 3px; contain-intrinsic-size: auto 74px;
 }
-#projects-panel #projectsCardView[data-density="minimal"] .plate-foot {
-  position: absolute; right: 9px; top: 5px; margin: 0;
-  display: grid; grid-template-columns: repeat(2, auto); justify-items: end;
-  row-gap: 1px; column-gap: 2px;
-}
+#projects-panel #projectsCardView[data-density="minimal"] .plate-foot { margin-top: 0; }
 #projects-panel #projectsCardView[data-density="minimal"] .plate-foot button { height: 23px; }
-#projectsCardView[data-density="minimal"] .plate-spacer { display: none; }
-#projectsCardView[data-density="minimal"] .plate-deadline { grid-column: 1 / -1; }
 #projectsCardView .plate-project .reg-stamp {
-  flex: none; max-width: 45%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
 }
+/* Keep the footer stable when the existing secondary controls appear. */
 @media (hover:hover) {
-  #projectsCardView[data-density="minimal"] .plate-card:not(:hover,:focus-within) .plate-foot button:not(.plate-deadline),
-  #projectsCardView .plate-card:not(:hover,:focus-within) :is(.plate-more,.plate-notes.is-empty) { opacity: 0; }
+  #projectsCardView .plate-card:not(:hover,:focus-within) :is(.plate-more,.plate-sync-settings,.plate-sync-toggle:not(.is-synced,.is-checking)) {
+    opacity: 0; pointer-events: none;
+  }
 }
-#projectsCardView :is(.plate-deadline,.board-collapse) svg path {
+#projectsCardView :is(.plate-deadline,.board-collapse,.kanban-column__title,.plate-sync-controls) svg path {
   fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }

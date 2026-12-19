@@ -657,22 +657,22 @@ def _pdf_page_sizes(path):
     If a multi-page set has one dominant standard sheet size (>= 75% of standard pages
     and present on page 1), ignore isolated appendix/detail pages of a different size.
     """
-    import pymupdf
+    import pdf_engine
     sizes = {}
     counts = {}
     try:
-        with pymupdf.open(path) as doc:
-            if doc.needs_pass:
-                return {}
-            pages = range(len(doc)) if len(doc) <= 32 else [round(i*(len(doc)-1)/31) for i in range(32)]
-            for index in pages:
-                rect = doc[index].rect
-                w, h = sorted((rect.width/72, rect.height/72), reverse=True)
-                for key, (width, height) in SHEET_SIZES.items():
-                    if max(abs(w-width), abs(h-height)) <= .20:
-                        sizes.setdefault(key, index+1)
-                        counts[key] = counts.get(key, 0) + 1
-                        break
+        if pdf_engine.is_encrypted(path):
+            return {}
+        n_pages = pdf_engine.page_count(path)
+        pages = range(n_pages) if n_pages <= 32 else [round(i * (n_pages - 1) / 31) for i in range(32)]
+        for index in pages:
+            rw, rh = pdf_engine.get_page_dimensions(path, index)
+            w, h = sorted((rw / 72, rh / 72), reverse=True)
+            for key, (width, height) in SHEET_SIZES.items():
+                if max(abs(w - width), abs(h - height)) <= .20:
+                    sizes.setdefault(key, index + 1)
+                    counts[key] = counts.get(key, 0) + 1
+                    break
     except (OSError, ValueError, RuntimeError, IndexError):
         return {}
     if len(sizes) > 1:

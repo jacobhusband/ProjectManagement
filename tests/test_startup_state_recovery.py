@@ -121,11 +121,7 @@ class StartupStateRecoveryTests(unittest.TestCase):
                 encoding="utf-8-sig",
             )
 
-            with patch.object(main_module, "TASKS_FILE", str(tasks_path)), patch.object(
-                main_module,
-                "_overlay_projects_with_lighting_schedule_records",
-                side_effect=lambda tasks: tasks,
-            ):
+            with patch.object(main_module, "TASKS_FILE", str(tasks_path)):
                 loaded = self.api.get_tasks()
 
             self.assertEqual(payload, loaded)
@@ -151,11 +147,7 @@ class StartupStateRecoveryTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with patch.object(main_module, "TASKS_FILE", str(tasks_path)), patch.object(
-                main_module,
-                "_overlay_projects_with_lighting_schedule_records",
-                side_effect=lambda tasks: tasks,
-            ):
+            with patch.object(main_module, "TASKS_FILE", str(tasks_path)):
                 loaded = self.api.get_tasks()
 
             self.assertEqual(payload, loaded)
@@ -244,6 +236,50 @@ class StartupStateRecoveryTests(unittest.TestCase):
             saved = json.loads(settings_path.read_text(encoding="utf-8"))
             self.assertNotIn("microsoftAuth", saved)
             self.assertNotIn("googleAuth", saved)
+
+    def test_company_defaults_seed_first_run_only_and_strip_personal_keys(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            td = Path(temp_dir)
+            payload_dir = td / "payload"
+            payload_dir.mkdir()
+            defaults_file = payload_dir / "company-defaults.json"
+            defaults_file.write_text(
+                json.dumps({
+                    "activeDiscipline": "Mechanical",
+                    "apiKey": "SHOULD_BE_IGNORED",
+                    "userName": "SHOULD_BE_IGNORED",
+                    "onboardingComplete": True,
+                    "publishDwgOptions": {"shrinkPercent": 70},
+                }),
+                encoding="utf-8",
+            )
+            settings_path = td / "settings.json"
+            with patch.object(main_module, "SETTINGS_FILE", str(settings_path)), patch.dict(
+                main_module.os.environ,
+                {
+                    "ACIES_SERVER_PAYLOAD_DIR": str(payload_dir),
+                    "USERPROFILE": str(td),
+                    "APPDATA": str(td / "AppData" / "Roaming"),
+                },
+                clear=False,
+            ):
+                first_run = self.api.get_user_settings()
+                self.assertEqual("Mechanical", first_run["activeDiscipline"])
+                self.assertEqual(70, first_run["publishDwgOptions"]["shrinkPercent"])
+                self.assertTrue(first_run["publishDwgOptions"]["autoDetectPaperSize"])
+                self.assertEqual("", first_run["apiKey"])
+                self.assertEqual("", first_run["userName"])
+                self.assertFalse(first_run["onboardingComplete"])
+
+                # Once a user has settings.json, company-defaults.json must NOT override it.
+                existing = main_module.build_default_user_settings()
+                existing["activeDiscipline"] = "Plumbing"
+                existing["publishDwgOptions"]["shrinkPercent"] = 90
+                settings_path.write_text(json.dumps(existing), encoding="utf-8")
+                self.api._user_settings_cache = None
+                loaded_existing = self.api.get_user_settings()
+                self.assertEqual("Plumbing", loaded_existing["activeDiscipline"])
+                self.assertEqual(90, loaded_existing["publishDwgOptions"]["shrinkPercent"])
 
 
 if __name__ == "__main__":

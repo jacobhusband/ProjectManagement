@@ -115,9 +115,11 @@ function createHarness(overrides = {}) {
   };
 }
 
-test("index.html exposes Weekly Workload and Workload Bank sub-tabs and dialogs", () => {
+test("index.html exposes the week view, Workload Bank entry points, and dialogs", () => {
   assert.ok(indexHtml.includes('id="timesheetTabWeekly"'));
   assert.ok(indexHtml.includes('id="timesheetTabBank"'));
+  assert.ok(indexHtml.includes('id="tsBankBackBtn"'));
+  assert.ok(indexHtml.includes('id="tsPageHeader"'));
   assert.ok(indexHtml.includes('id="timesheetWeeklyView"'));
   assert.ok(indexHtml.includes('id="timesheetBankView"'));
   assert.ok(indexHtml.includes('id="cashOutBankDlg"'));
@@ -338,7 +340,7 @@ test("banking weekend hours from a weekly row deducts Sat/Sun and creates dated 
   assert.equal(bankEntries[1].hours, 2.0);
 });
 
-test("sub-tab switching toggles Weekly Workload and Workload Bank panels and flushes pending saves", () => {
+test("switching views toggles the week and Workload Bank panels and flushes pending saves", () => {
   const makeNode = () => {
     const classes = new Set();
     return {
@@ -354,8 +356,7 @@ test("sub-tab switching toggles Weekly Workload and Workload Bank panels and flu
     };
   };
   const nodes = {
-    timesheetTabWeekly: makeNode(),
-    timesheetTabBank: makeNode(),
+    tsPageHeader: makeNode(),
     timesheetWeeklyView: makeNode(),
     timesheetBankView: makeNode(),
   };
@@ -378,14 +379,12 @@ test("sub-tab switching toggles Weekly Workload and Workload Bank panels and flu
   assert.equal(renderedBank, 1);
   assert.equal(nodes.timesheetWeeklyView.hidden, true);
   assert.equal(nodes.timesheetBankView.hidden, false);
-  assert.equal(nodes.timesheetTabBank.classList.contains("active"), true);
-  assert.equal(nodes.timesheetTabBank.attrs["aria-selected"], "true");
-  assert.equal(nodes.timesheetTabWeekly.attrs["aria-selected"], "false");
+  assert.equal(nodes.tsPageHeader.hidden, true);
 
   context.setActiveTimesheetSubtab("weekly");
   assert.equal(flushed, 2);
   assert.equal(nodes.timesheetWeeklyView.hidden, false);
   assert.equal(nodes.timesheetBankView.hidden, true);
-  assert.equal(nodes.timesheetTabWeekly.classList.contains("active"), true);
+  assert.equal(nodes.tsPageHeader.hidden, false);
 });
 

@@ -1067,6 +1067,194 @@ class ProjectSyncScopeAndCancellationTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.local_dir, "Plumbing")))
         self.assertFalse(os.path.exists(os.path.join(self.local_dir, "Plumbing", "Archive")))
 
+    def test_get_local_project_copy_info_validates_explicit_local_path(self):
+        docs_root = os.path.join(self.temp_dir, "Docs")
+        default_local_root = os.path.join(docs_root, "Local Projects")
+        os.makedirs(default_local_root, exist_ok=True)
+        missing_explicit = os.path.join(default_local_root, "MissingProject")
+        custom_existing = os.path.join(self.temp_dir, "CustomLocalCopy")
+        os.makedirs(custom_existing, exist_ok=True)
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            # Missing explicit path and no default copy -> exists False.
+            missing_res = self.api.get_local_project_copy_info(
+                self.server_dir, missing_explicit
+            )
+            self.assertEqual("success", missing_res["status"])
+            self.assertFalse(missing_res["exists"])
+
+            # Missing explicit path with empty server path must not resolve to Local Projects\.
+            empty_server_res = self.api.get_local_project_copy_info("", missing_explicit)
+            self.assertEqual("success", empty_server_res["status"])
+            self.assertFalse(empty_server_res["exists"])
+            self.assertEqual("", empty_server_res["path"])
+
+            # Existing custom explicit path -> exists True even with empty server path.
+            existing_res = self.api.get_local_project_copy_info("", custom_existing)
+            self.assertEqual("success", existing_res["status"])
+            self.assertTrue(existing_res["exists"])
+            self.assertEqual(os.path.normpath(custom_existing), existing_res["path"])
+
+            # Missing explicit path falls back to existing default copy derived from server path.
+            default_copy = os.path.join(default_local_root, os.path.basename(self.server_dir))
+            os.makedirs(default_copy, exist_ok=True)
+            fallback_res = self.api.get_local_project_copy_info(
+                self.server_dir, missing_explicit
+            )
+            self.assertEqual("success", fallback_res["status"])
+            self.assertTrue(fallback_res["exists"])
+            self.assertEqual(os.path.normpath(default_copy), fallback_res["path"])
+
+    def test_resolve_conflict_in_opted_in_non_discipline_folder(self):
+        import time
+
+        local_file = self._write(self.local_dir, os.path.join("Documents", "spec.pdf"), "local-edit-1")
+        server_file = self._write(self.server_dir, os.path.join("Documents", "spec.pdf"), "server-edit-22")
+        stamp = time.time() - 10
+        os.utime(local_file, (stamp, stamp))
+        os.utime(server_file, (stamp, stamp))
+        scope = {
+            "includedPaths": ["Electrical", "Xrefs", "Documents"],
+            "excludedPaths": [],
+            "excludeArchiveFolders": True,
+        }
+
+        cmp_res = self.api.compare_project_timestamps(
+            self.local_dir, self.server_dir, sync_scope=scope
+        )
+        self.assertEqual("conflict", cmp_res["summary"])
+        self.assertEqual(1, cmp_res["conflictCandidateCount"])
+
+        resolved = self.api.resolve_local_project_manager_conflicts(
+            self.local_dir,
+            self.server_dir,
+            [os.path.join("Documents", "spec.pdf")],
+            "keep_local",
+            sync_scope=scope,
+        )
+        self.assertEqual("success", resolved["status"])
+        self.assertEqual(1, len(resolved["resolvedFiles"]))
+        self.assertEqual([], resolved["failedFiles"])
+        with open(server_file, "rb") as handle:
+            self.assertEqual(b"local-edit-1", handle.read())
+
+    def test_resolve_conflicts_surfaces_comparison_error(self):
+        self._write(self.local_dir, os.path.join("Electrical", "E01.dwg"), "local")
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "server")
+        with patch.object(
+            self.api,
+            "_compare_local_project_manager_files",
+            return_value={"status": "error", "message": "Share offline"},
+        ):
+            res = self.api.resolve_local_project_manager_conflicts(
+                self.local_dir,
+                self.server_dir,
+                [os.path.join("Electrical", "E01.dwg")],
+                "keep_local",
+            )
+        self.assertEqual("error", res["status"])
+        self.assertEqual("Share offline", res["message"])
+
+    def test_copy_project_locally_honors_custom_local_project_path(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "server-v1")
+        custom_local = os.path.join(self.temp_dir, "CustomLocalCopy")
+        self._write(custom_local, os.path.join("Electrical", "E01.dwg"), "local-v1")
+        docs_root = os.path.join(self.temp_dir, "DocsCustom")
+        launch_context = {"localProjectPath": custom_local}
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            preview = self.api.preview_copy_project_locally(self.server_dir, launch_context)
+            self.assertEqual("success", preview["status"])
+            self.assertTrue(preview["localProjectExists"])
+            self.assertEqual(os.path.normpath(custom_local), preview["localProjectPath"])
+
+            replace_preview = self.api.preview_copy_project_locally_replacement(
+                self.server_dir,
+                launch_context,
+                selected_folder_names=["Electrical"],
+            )
+            self.assertEqual("success", replace_preview["status"])
+            self.assertTrue(replace_preview["localProjectExists"])
+            self.assertEqual(os.path.normpath(custom_local), replace_preview["localProjectPath"])
+
+            copy_res = self.api.copy_project_locally(
+                self.server_dir,
+                launch_context,
+                selected_folder_names=["Electrical"],
+                replace_existing_local=True,
+            )
+        self.assertEqual("success", copy_res["status"])
+        self.assertEqual(os.path.normpath(custom_local), copy_res["localProjectPath"])
+        with open(os.path.join(custom_local, "Electrical", "E01.dwg"), "rb") as handle:
+            self.assertEqual(b"server-v1", handle.read())
+
+    def test_copy_project_locally_skips_nested_archive_and_cancels_subset_copy(self):
+        self._write(self.server_dir, os.path.join("Electrical", "E01.dwg"), "active")
+        self._write(self.server_dir, os.path.join("Electrical", "Archive", "Old.dwg"), "old")
+        self._write(
+            self.server_dir,
+            os.path.join("Electrical", "SubA", "Archive", "SubOld.dwg"),
+            "subold",
+        )
+        self._write(self.server_dir, os.path.join("Electrical", "SubA", "A01.dwg"), "subactive")
+        docs_root = os.path.join(self.temp_dir, "DocsArchive")
+        scope = self.api._get_default_sync_scope()
+
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            res = self.api.copy_project_locally(
+                self.server_dir,
+                launch_context={"syncScope": scope},
+                selected_folder_names=["Electrical"],
+            )
+            self.assertEqual("success", res["status"])
+            local_root = res["localProjectPath"]
+            self.assertTrue(os.path.exists(os.path.join(local_root, "Electrical", "E01.dwg")))
+            self.assertFalse(
+                os.path.exists(os.path.join(local_root, "Electrical", "Archive", "Old.dwg"))
+            )
+            self.assertFalse(
+                os.path.exists(
+                    os.path.join(local_root, "Electrical", "SubA", "Archive", "SubOld.dwg")
+                )
+            )
+
+        self.api.cancel_activity("act-subset-cancel-1")
+        with patch.object(main, "_get_windows_documents_dir", return_value=docs_root):
+            cancel_res = self.api.copy_project_locally(
+                self.server_dir,
+                launch_context={"activityId": "act-subset-cancel-1", "syncScope": scope},
+                selected_folder_requests=[
+                    {
+                        "name": "Electrical",
+                        "mode": "subset",
+                        "selectedChildNames": ["SubA"],
+                        "includeParentRootFiles": True,
+                    }
+                ],
+                replace_existing_local=True,
+            )
+        self.assertEqual("cancelled", cancel_res["status"])
+
+    def test_cleanup_old_backups_removes_read_only_files_and_preserves_project_archive(self):
+        import stat as stat_mod
+
+        archive_dir = os.path.join(self.server_dir, "Archive")
+        milestone_dir = os.path.join(archive_dir, "2025-01-01 Milestone")
+        self._write(milestone_dir, "keep.dwg", "milestone")
+        lpm_backup_root = os.path.join(archive_dir, "Local Project Manager")
+        for idx in range(7):
+            folder = os.path.join(lpm_backup_root, f"2026010{idx}_000000")
+            ro_file = self._write(folder, "old.dwg", f"backup-{idx}")
+            os.chmod(ro_file, stat_mod.S_IREAD)
+            stamp = 1700000000 + idx * 100
+            os.utime(folder, (stamp, stamp))
+
+        self.api._cleanup_old_backups(lpm_backup_root, max_backups=5)
+        remaining = sorted(os.listdir(lpm_backup_root))
+        self.assertEqual(5, len(remaining))
+        self.assertTrue(os.path.exists(os.path.join(milestone_dir, "keep.dwg")))
+        self.api._remove_copy_project_tree(lpm_backup_root)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ import importlib
 import collections
 import itertools
 import uuid
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 import webbrowser
 from contextlib import closing, contextmanager, ExitStack
@@ -43,61 +44,6 @@ except ImportError:
         import database as db_layer
     except ImportError:
         db_layer = None
-
-# Work around NumPy 2.x removing scalar aliases used by openpyxl.
-_NUMPY_ALIAS_MAP = {
-    "short": "int16",
-    "ushort": "uint16",
-    "intc": "int32",
-    "uintc": "uint32",
-    "int_": "int64",
-    "uint": "uint64",
-    "longlong": "int64",
-    "ulonglong": "uint64",
-    "half": "float16",
-    "single": "float32",
-    "double": "float64",
-}
-_NUMPY_ATTR_FALLBACKS = {
-    "int8": int,
-    "int16": int,
-    "int32": int,
-    "int64": int,
-    "uint8": int,
-    "uint16": int,
-    "uint32": int,
-    "uint64": int,
-    "intp": int,
-    "uintp": int,
-    "float16": float,
-    "float32": float,
-    "float64": float,
-    "longdouble": float,
-    "bool_": bool,
-    "floating": float,
-    "integer": int,
-}
-
-
-def _patch_numpy_aliases():
-    try:
-        import numpy as _np  # noqa: F401
-    except Exception:
-        return False
-    changed = False
-    for _name, _fallback in _NUMPY_ATTR_FALLBACKS.items():
-        if not hasattr(_np, _name):
-            setattr(_np, _name, _fallback)
-            changed = True
-    for _alias, _target in _NUMPY_ALIAS_MAP.items():
-        if not hasattr(_np, _alias):
-            if hasattr(_np, _target):
-                setattr(_np, _alias, getattr(_np, _target))
-            else:
-                setattr(_np, _alias, _NUMPY_ATTR_FALLBACKS.get(_target, int))
-            changed = True
-    return changed
-
 
 class _LazyModule:
     """Stands in for a module that is slow to import and needed by few features.
@@ -124,33 +70,13 @@ class _LazyModule:
 
 
 # Each loader keeps a literal import statement so PyInstaller still bundles the module.
-def _import_genai():
-    from google import genai as module
-    return module
-
-
-def _import_genai_types():
-    from google.genai import types as module
-    return module
-
-
 def _import_requests():
     import requests as module
     return module
 
 
 def _import_openpyxl():
-    _patch_numpy_aliases()
-    try:
-        import openpyxl as module
-    except AttributeError as exc:
-        if "numpy" not in str(exc):
-            raise
-        _patch_numpy_aliases()
-        for name in ("openpyxl.compat.numbers", "openpyxl.compat", "openpyxl"):
-            sys.modules.pop(name, None)
-        importlib.invalidate_caches()
-        import openpyxl as module
+    import openpyxl as module
     return module
 
 
@@ -158,14 +84,6 @@ def _import_data_transfer():
     import data_transfer as module
     return module
 
-
-def _import_panel_sync_engine():
-    try:
-        from apps.ProjectManagement import panel_schedule_sync as module
-        return module
-    except ImportError:
-        import panel_schedule_sync as module
-        return module
 
 
 def _import_pil_image():
@@ -183,44 +101,13 @@ def _get_unidentified_image_error():
     return exc_type
 
 
-def _import_lighting_plan():
-    import lighting_plan as module
-    return module
 
 
-def _import_symbol_counter():
-    import symbol_counter as module
-    return module
-
-
-def _import_panel_export():
-    import panel_schedule_export as module
-    return module
-
-
-def _import_panel_ai():
-    import panel_schedule_ai as module
-    return module
-
-
-def _import_panel_prefilter():
-    import panel_photo_prefilter as module
-    return module
-
-
-genai = _LazyModule(_import_genai)
-types = _LazyModule(_import_genai_types)
-requests = _LazyModule(_import_requests)  # GitHub API calls
+requests = _LazyModule(_import_requests)  # Gemini REST calls
 openpyxl = _LazyModule(_import_openpyxl)
 data_transfer = _LazyModule(_import_data_transfer)
-panel_sync_engine = _LazyModule(_import_panel_sync_engine)
 PILImage = _LazyModule(_import_pil_image)
 ImageOps = _LazyModule(_import_pil_image_ops)
-lighting_plan_module = _LazyModule(_import_lighting_plan)
-symbol_counter_module = _LazyModule(_import_symbol_counter)
-panel_export_module = _LazyModule(_import_panel_export)
-panel_ai_module = _LazyModule(_import_panel_ai)
-panel_prefilter_module = _LazyModule(_import_panel_prefilter)
 import intake_proposals as intake_proposals_module
 import local_agent_service as local_agent_service_module
 import submittal_reviews
@@ -229,294 +116,6 @@ import review_context
 import review_mcp
 import word_reviews
 import project_folder_index as project_folder_index_module
-import guided_copilot as guided_copilot_module
-
-
-_PROJECT_PAGE_PDF_VOID_TAGS = frozenset({
-    "area", "base", "br", "col", "embed", "hr", "img", "input",
-    "link", "meta", "param", "source", "track", "wbr",
-})
-
-
-class _ProjectPagePdfHtmlRenderer(HTMLParser):
-    """Normalizes editor HTML into the subset supported by PyMuPDF Story."""
-
-    def __init__(self, image_resolver):
-        super().__init__(convert_charrefs=False)
-        self._image_resolver = image_resolver
-        self._output = []
-        self._stack = []
-        self._blocked_depth = 0
-
-    @staticmethod
-    def _attribute_map(attrs):
-        return {
-            str(name or "").lower(): "" if value is None else str(value)
-            for name, value in attrs
-        }
-
-    @staticmethod
-    def _attribute_text(attrs):
-        parts = []
-        for name, value in attrs:
-            safe_name = html.escape(str(name or ""), quote=True)
-            if not safe_name:
-                continue
-            if value is None or value == "":
-                parts.append(f" {safe_name}")
-            else:
-                parts.append(
-                    f' {safe_name}="{html.escape(str(value), quote=True)}"'
-                )
-        return "".join(parts)
-
-    def _push(self, source_tag, close_html="", kind="", **extra):
-        self._stack.append({
-            "source": source_tag,
-            "close": close_html,
-            "kind": kind,
-            **extra,
-        })
-
-    def _start_tag(self, tag, attrs, self_closing=False):
-        source_tag = str(tag or "").lower()
-        attr_map = self._attribute_map(attrs)
-
-        if self._blocked_depth:
-            if source_tag not in _PROJECT_PAGE_PDF_VOID_TAGS and not self_closing:
-                self._blocked_depth += 1
-            return
-        if source_tag in {"script", "style"}:
-            if not self_closing:
-                self._blocked_depth = 1
-            return
-
-        if (
-            source_tag == "div"
-            and "page-workbook" in attr_map.get("class", "").split()
-        ):
-            file_name = str(attr_map.get("data-file-name") or "").strip()
-            if not file_name:
-                file_ref = str(attr_map.get("data-page-file") or "").replace("\\", "/")
-                file_name = file_ref.rsplit("/", 1)[-1] if file_ref else "Workbook.xlsx"
-            self._output.append(
-                '<div class="pdf-workbook"><b>Excel workbook:</b> '
-                f'{html.escape(file_name, quote=False)}</div>'
-            )
-            if not self_closing:
-                self._blocked_depth = 1
-            return
-
-        if (
-            source_tag == "span"
-            and "page-email" in attr_map.get("class", "").split()
-        ):
-            label = str(attr_map.get("data-email-label") or "").strip()
-            if not label:
-                raw = str(attr_map.get("data-email-raw") or "").replace("\\", "/")
-                label = raw.rsplit("/", 1)[-1] if raw else "Email"
-            self._output.append(
-                '<span class="pdf-email"><b>Email:</b> '
-                f'{html.escape(label, quote=False)}</span>'
-            )
-            # Blocks the chip's icon and action buttons from reaching the PDF.
-            if not self_closing:
-                self._blocked_depth = 1
-            return
-
-        if source_tag == "input":
-            return
-        if source_tag in {"button", "label"}:
-            if not self_closing:
-                self._push(source_tag)
-            return
-
-        if source_tag == "ul" and attr_map.get("data-type", "").lower() == "tasklist":
-            self._output.append('<div class="pdf-task-list">')
-            if not self_closing:
-                self._push(source_tag, "</div>", "task-list")
-            else:
-                self._output.append("</div>")
-            return
-
-        if source_tag == "li" and attr_map.get("data-type", "").lower() == "taskitem":
-            checked = (
-                attr_map.get("data-checked", "").lower() == "true"
-                or "checked" in attr_map
-            )
-            css_class = "pdf-task-item is-complete" if checked else "pdf-task-item"
-            marker = "[x]" if checked else "[ ]"
-            self._output.append(
-                f'<table class="{css_class}"><tr>'
-                f'<td class="pdf-task-state">{marker}</td>'
-                '<td class="pdf-task-content">'
-            )
-            if not self_closing:
-                self._push(
-                    source_tag,
-                    "</td></tr></table>",
-                    "task-item",
-                    content_wrapper_skipped=False,
-                )
-            else:
-                self._output.append("</td></tr></table>")
-            return
-
-        if (
-            source_tag == "div"
-            and self._stack
-            and self._stack[-1].get("kind") == "task-item"
-            and not self._stack[-1].get("content_wrapper_skipped")
-        ):
-            self._stack[-1]["content_wrapper_skipped"] = True
-            if not self_closing:
-                self._push(source_tag)
-            return
-
-        if source_tag == "details":
-            self._output.append('<div class="page-toggle">')
-            if not self_closing:
-                self._push(source_tag, "</div>", "toggle")
-            else:
-                self._output.append("</div>")
-            return
-
-        if source_tag == "summary":
-            self._output.append('<div class="page-toggle-summary">')
-            if not self_closing:
-                self._push(source_tag, "</div>", "toggle-summary")
-            else:
-                self._output.append("</div>")
-            return
-
-        if source_tag == "img":
-            image = self._image_resolver(attr_map)
-            if not image:
-                self._output.append(
-                    '<div class="pdf-image-missing">[Image unavailable]</div>'
-                )
-                return
-            image_source, width_percent = image
-            image_attrs = [
-                (name, value)
-                for name, value in attrs
-                if str(name or "").lower() not in {
-                    "src", "data-asset", "data-width-percent",
-                    "contenteditable", "spellcheck", "style",
-                }
-            ]
-            image_attrs.extend([
-                ("src", image_source),
-                (
-                    "style",
-                    f"width:{width_percent}%; max-width:100%; height:auto;",
-                ),
-            ])
-            self._output.append(
-                f'<div class="pdf-image-wrap"><img'
-                f'{self._attribute_text(image_attrs)}></div>'
-            )
-            return
-
-        output_tag = source_tag
-        if (
-            source_tag == "mark"
-            and "page-find-match" in attr_map.get("class", "").split()
-        ):
-            output_tag = "span"
-
-        filtered_attrs = [
-            (name, value)
-            for name, value in attrs
-            if str(name or "").lower() not in {"contenteditable", "spellcheck"}
-        ]
-        # The notes editor stores theme-aware colors. PDF pages are white and
-        # the renderer does not resolve the application's CSS custom properties.
-        print_colors = {
-            "gray": "#4b5563", "brown": "#795031", "orange": "#984300",
-            "yellow": "#766000", "green": "#21603d", "blue": "#205c96",
-            "purple": "#70469b", "pink": "#9a356a", "red": "#ac3030",
-        }
-        filtered_attrs = [
-            (name, re.sub(
-                r"var\(--notes-color-([a-z]+)\)",
-                lambda match: print_colors.get(match.group(1), "#172033"),
-                value or "",
-            ) if str(name or "").lower() == "style" else value)
-            for name, value in filtered_attrs
-        ]
-        if source_tag == "a" and attr_map.get("href") == "#":
-            filtered_attrs = [
-                (name, value)
-                for name, value in filtered_attrs
-                if str(name or "").lower() != "href"
-            ]
-
-        self._output.append(
-            f"<{output_tag}{self._attribute_text(filtered_attrs)}>"
-        )
-        close_html = f"</{output_tag}>"
-        if output_tag not in _PROJECT_PAGE_PDF_VOID_TAGS:
-            if self_closing:
-                self._output.append(close_html)
-            else:
-                self._push(source_tag, close_html)
-
-        if (
-            source_tag == "div"
-            and "page-callout" in attr_map.get("class", "").split()
-        ):
-            self._output.append(
-                '<div class="pdf-callout-label">NOTE</div>'
-            )
-
-        # Lines flagged with /important in the editor. The literal glyph keeps
-        # them legible regardless of how much CSS Story honours.
-        if (
-            source_tag in {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
-            and attr_map.get("data-important", "").lower() == "true"
-        ):
-            self._output.append('<b class="pdf-important-flag">! </b>')
-
-    def handle_starttag(self, tag, attrs):
-        self._start_tag(tag, attrs)
-
-    def handle_startendtag(self, tag, attrs):
-        self._start_tag(tag, attrs, self_closing=True)
-
-    def handle_endtag(self, tag):
-        source_tag = str(tag or "").lower()
-        if self._blocked_depth:
-            self._blocked_depth = max(0, self._blocked_depth - 1)
-            return
-
-        match_index = -1
-        for index in range(len(self._stack) - 1, -1, -1):
-            if self._stack[index].get("source") == source_tag:
-                match_index = index
-                break
-        if match_index < 0:
-            return
-        while len(self._stack) > match_index:
-            entry = self._stack.pop()
-            self._output.append(entry.get("close", ""))
-
-    def handle_data(self, data):
-        if not self._blocked_depth:
-            self._output.append(html.escape(str(data or ""), quote=False))
-
-    def handle_entityref(self, name):
-        if not self._blocked_depth:
-            self._output.append(f"&{name};")
-
-    def handle_charref(self, name):
-        if not self._blocked_depth:
-            self._output.append(f"&#{name};")
-
-    def rendered_html(self):
-        while self._stack:
-            self._output.append(self._stack.pop().get("close", ""))
-        return "".join(self._output)
 
 
 # Opening these runs code instead of showing a document, so the app asks first
@@ -537,21 +136,12 @@ _HEIF_REGISTER_ATTEMPTED = False
 
 
 def _register_heif_support():
+    """pillow-heif is excluded from builds to save ~27 MB."""
     global HEIF_SUPPORT_ENABLED, HEIF_SUPPORT_ERROR, _HEIF_REGISTER_ATTEMPTED
     _HEIF_REGISTER_ATTEMPTED = True
-    try:
-        pillow_heif = importlib.import_module("pillow_heif")
-        register_heif_opener = getattr(pillow_heif, "register_heif_opener", None)
-        if not callable(register_heif_opener):
-            raise AttributeError("pillow_heif.register_heif_opener is unavailable.")
-        register_heif_opener()
-        HEIF_SUPPORT_ENABLED = True
-        HEIF_SUPPORT_ERROR = ""
-        return True
-    except Exception as exc:
-        HEIF_SUPPORT_ENABLED = False
-        HEIF_SUPPORT_ERROR = str(exc)
-        return False
+    HEIF_SUPPORT_ENABLED = False
+    HEIF_SUPPORT_ERROR = "HEIC/HEIF decoding is not bundled in this build."
+    return False
 
 
 def _is_heif_image_path(path):
@@ -721,35 +311,64 @@ ARCH_SET_DECISION_BATCH_SIZE = 254  # Reserve the 255th choice for "unsuitable".
 ISSUE_DATE_MIN_YEAR = 1990
 ISSUE_DATE_MAX_YEAR = 2100
 
-APP_UPDATE_REPO = "jacobhusband/ProjectManagement"
-APP_INSTALLER_NAME = "acies-scheduler-setup.exe"
+# App updates come only from the office server folder that build-config\publish_server.ps1
+# keeps current (its default -TargetDir plus "_acies-scheduler"). Its manifest.json names
+# the newest portable archive and that archive's SHA-256; the server launcher reads the
+# same file. ACIES_UPDATE_SERVER_DIR overrides the folder, and copies opened through the
+# launcher use the folder the launcher passes in ACIES_SERVER_PAYLOAD_DIR.
+APP_UPDATE_SERVER_DIR = r"P:\Users\Jacob\_acies-scheduler"
+APP_UPDATE_MANIFEST_NAME = "manifest.json"
+APP_UPDATE_LAUNCHER_NAME = "ACIES Scheduler.exe"
+_APP_UPDATE_ZIP_NAME_RE = re.compile(r"^acies-scheduler-[A-Za-z0-9._-]+\.zip$")
+_APP_UPDATE_BUILD_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 APP_PORTABLE_ARCHIVE_NAME = "acies-scheduler-portable.zip"
-GITHUB_API_BASE = "https://api.github.com"
-# GitHub allows an anonymous client 60 API requests an hour per IP address, and everyone
-# in an office shares one. Answers are therefore kept on disk: one younger than this is
-# reused without asking GitHub, and when GitHub refuses or cannot be reached the last
-# saved answer is used instead, however old.
-GITHUB_API_CACHE_FRESH_SECONDS = 10 * 60
-GITHUB_API_CACHE_MAX_ENTRIES = 24
-_GITHUB_API_CACHE_LOCK = threading.Lock()
-KNOWN_PLUGIN_BUNDLES = [
-    "ElectricalCommands.AutoLispCommands.bundle",
-    "ElectricalCommands.CleanCADCommands.bundle",
-    "ElectricalCommands.GeneralCommands.bundle",
-    "ElectricalCommands.GetAttributesCommands.bundle",
-    "ElectricalCommands.PlotCommands.bundle",
-    "ElectricalCommands.T24Commands.bundle",
-    "ElectricalCommands.LFSCommands.bundle",
-    "ElectricalCommands.TextCommands.bundle",
-]
-HIDDEN_PLUGIN_BUNDLES = {
-    "ElectricalCommands.GetAttributesCommands.bundle",
-}
-# Plugin releases after v0.3.0 ship every plugin in this one bundle. Its commands.json
-# lists the commands a user may switch off.
-COMBINED_PLUGIN_BUNDLE = "ElectricalCommands.bundle"
-# The per-plugin bundles of v0.3.0 and earlier. Left beside the combined bundle they
-# would make AutoCAD load every command twice, so installing it removes them.
+COMBINED_PLUGIN_BUNDLE = "AciesRibbon.bundle"
+# The ACIES Ribbon installs only from this archive in the update server folder, checked
+# against the pinned SHA-256. To ship a newer ribbon, copy its release zip into that
+# folder and bump all three values together.
+OFFICE_RIBBON_TAG = "v0.5.0"
+OFFICE_RIBBON_FILE = f"AciesRibbon-{OFFICE_RIBBON_TAG}.zip"
+OFFICE_RIBBON_SHA256 = "b18625eb088005192793c0ff13f9347775f6fb154813ede90ec0056f5c8233c4"
+
+
+def _update_server_dir():
+    """The server folder holding app builds and the ribbon archive."""
+    for candidate in (os.getenv("ACIES_UPDATE_SERVER_DIR"), os.getenv("ACIES_SERVER_PAYLOAD_DIR")):
+        if candidate and str(candidate).strip():
+            return Path(str(candidate).strip())
+    return Path(APP_UPDATE_SERVER_DIR)
+
+
+def _update_server_unreachable(server_dir, detail=""):
+    reason = f" ({detail})" if detail else ""
+    return ConnectionError(
+        f"The ACIES update server ({server_dir}) could not be reached{reason}. "
+        "Connect to the office network or VPN and try again."
+    )
+
+
+def _office_ribbon_archive():
+    return _update_server_dir() / OFFICE_RIBBON_FILE
+
+
+def _read_office_ribbon_package():
+    """The ribbon archive's bytes from the update server, after the checksum matches."""
+    archive = _office_ribbon_archive()
+    try:
+        package = archive.read_bytes()
+    except FileNotFoundError as exc:
+        if archive.parent.is_dir():
+            raise ValueError(f"{OFFICE_RIBBON_FILE} has not been copied to {archive.parent} yet.") from exc
+        raise _update_server_unreachable(archive.parent) from exc
+    except OSError as exc:
+        raise _update_server_unreachable(archive.parent, exc) from exc
+    if hashlib.sha256(package).hexdigest() != OFFICE_RIBBON_SHA256:
+        raise ValueError(f"{archive} failed the ACIES Ribbon checksum check, so it was not installed.")
+    return package
+
+
+
+# Retire both the old combined plugin and earlier individual modules on upgrade.
 LEGACY_PLUGIN_BUNDLES = frozenset(
     f"ElectricalCommands.{name}.bundle"
     for name in (
@@ -757,7 +376,7 @@ LEGACY_PLUGIN_BUNDLES = frozenset(
         "GeneralCommands", "GetAttributesCommands", "LFSCommands", "PlotCommands",
         "T24Commands", "TextCommands",
     )
-)
+) | {"ElectricalCommands.bundle"}
 # One AutoCAD command name per line; the plugin reads this file when AutoCAD starts. It
 # sits in the app data folder (Documents\ProjectManagementApp), which the plugins already
 # read, because Windows Store Python redirects new files under %APPDATA% out of sight.
@@ -776,7 +395,6 @@ def load_app_version():
 
 
 APP_VERSION = load_app_version()
-BUNDLE_RELEASE_TAG = f"v{APP_VERSION}"
 OUTLOOK_SCAN_SOURCE_DESKTOP = "desktop-outlook"
 OUTLOOK_MAPI_INBOX_FOLDER_ID = 6
 OUTLOOK_MAPI_PR_INTERNET_MESSAGE_ID = "http://schemas.microsoft.com/mapi/proptag/0x1035001F"
@@ -914,109 +532,20 @@ def _load_detect_pdf_size_module():
     return module
 
 
-# Schema describing each tool that can appear in a user-defined workflow.
-# 'invoke' is `(api_instance, launch_context, activity_id, params)` -> dict result.
-# 'params' lists the per-step parameter spec the workflow-builder UI introspects via
-# Api.get_workflow_tools() so it can render the correct editor controls.
-WORKFLOW_TOOL_REGISTRY = {
-    'backupDrawings': {
-        'displayName': 'Save Backup',
-        'description': 'Back up configured discipline folders and Xrefs in a timestamped Archive folder.',
-        'invoke': (lambda api, ctx, aid, params:
-                   api.backup_project_drawings(None, ctx, aid)),
-        'params': [],
-        'requiredInputs': [
-            {'key': 'projectFolder', 'type': 'folder', 'label': 'Project folder',
-             'help': 'Discipline folders and Xrefs will be archived from this folder.'},
-        ],
-    },
-    'manageLayers': {
-        'displayName': 'Freeze / Thaw / Delete Layers',
-        'description': 'Freeze, thaw, or delete layers (and their objects) across selected DWGs. Patterns support wildcards (* and ?).',
-        'invoke': (lambda api, ctx, aid, params:
-                   api.run_manage_layers_script(ctx, aid, params)),
-        'params': [
-            {'key': 'freezePatterns', 'label': 'Freeze patterns',
-             'type': 'patternList',
-             'help': 'Layer-name wildcards to freeze (e.g. *cloud*, *rev*). Leave empty to skip.'},
-            {'key': 'thawPatterns', 'label': 'Thaw patterns',
-             'type': 'patternList',
-             'help': 'Layer-name wildcards to thaw. Leave empty to skip.'},
-            {'key': 'deletePatterns', 'label': 'Delete patterns (layer + objects)',
-             'type': 'patternList',
-             'help': 'Layer-name wildcards to permanently delete along with all objects on them (e.g. *rev*, *cloud*, *delta*). Protected layers (0, Defpoints, XREF |) are skipped.'},
-        ],
-        'requiredInputs': [
-            {'key': 'dwgFiles', 'type': 'dwgFiles', 'label': 'DWG files',
-             'help': 'These DWGs will be scanned and matching layers frozen, thawed, or deleted.'},
-        ],
-    },
-    'cleanXrefs': {
-        'displayName': 'Prepare New Backgrounds',
-        'description': 'Strip XREF paths, set colors by layer, purge, and audit.',
-        'invoke': (lambda api, ctx, aid, params:
-                   api.run_clean_xrefs_script(ctx, aid, params)),
-        'params': [
-            {'key': 'stripXrefs', 'label': 'Strip XREF paths', 'type': 'bool', 'default': True},
-            {'key': 'setByLayer', 'label': 'Set color by layer', 'type': 'bool', 'default': True},
-            {'key': 'purge', 'label': 'Purge', 'type': 'bool', 'default': True},
-            {'key': 'audit', 'label': 'Audit', 'type': 'bool', 'default': True},
-            {'key': 'hatchColor', 'label': 'Adjust hatch color', 'type': 'bool', 'default': True},
-        ],
-        'requiredInputs': [
-            {'key': 'dwgFiles', 'type': 'dwgFiles', 'label': 'DWG files',
-             'help': 'These DWGs will have XREF paths stripped, colors set by layer, purged, and audited.'},
-        ],
-    },
-    'repairXrefPaths': {
-        'displayName': 'XREF',
-        'description': 'Scan XREFs in selected DWGs and point missing or orphaned references at the right files.',
-        'invoke': (lambda api, ctx, aid, params:
-                   api.run_repair_xref_paths_script(ctx, aid)),
-        'params': [],
-        'requiredInputs': [
-            {'key': 'dwgFiles', 'type': 'dwgFiles', 'label': 'DWG files',
-             'help': 'These DWGs will be scanned and their XREF paths repaired.'},
-        ],
-    },
-    'publishDwgs': {
-        'displayName': 'Publish',
-        'description': 'Plot DWG layouts and combine outputs.',
-        'invoke': (lambda api, ctx, aid, params:
-                   api.run_publish_script(ctx, aid, params)),
-        'params': [
-            {'key': 'paperSize', 'label': 'Page size',
-             'type': 'select', 'default': '',
-             'options': [{'value': '', 'label': 'Auto-detect'}, *PUBLISH_PAPER_SIZE_OPTIONS]},
-            {'key': 'autoDetectPaperSize', 'label': 'Auto-detect paper size',
-             'type': 'bool', 'default': True},
-            {'key': 'shrinkPercent', 'label': 'Shrink %',
-             'type': 'int', 'default': 100, 'min': 25, 'max': 200},
-            {'key': 'stripPdfLayers', 'label': 'Remove PDF layers',
-             'type': 'bool', 'default': True},
-            {'key': 'refreshExcelOleLinks', 'label': 'Refresh linked Excel OLE and save DWGs',
-             'type': 'bool', 'default': True},
-        ],
-        'requiredInputs': [
-            {'key': 'dwgFiles', 'type': 'dwgFiles', 'label': 'DWG files',
-             'help': 'These DWGs will be plotted and combined into output PDFs.'},
-        ],
-    },
-}
+def _normalize_publish_shrink_percent(value, default=100):
+    """Coerce and clamp Publish shrinkPercent to an integer in [5, 100]."""
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, str) and not value.strip():
+        return default
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(numeric):
+        return default
+    return max(5, min(100, int(round(numeric))))
 
-
-def get_workflow_tool_descriptors():
-    """Return a JSON-safe list describing available workflow step tools (no callables)."""
-    return [
-        {
-            'toolId': tool_id,
-            'displayName': entry['displayName'],
-            'description': entry.get('description', ''),
-            'params': list(entry.get('params') or []),
-            'requiredInputs': list(entry.get('requiredInputs') or []),
-        }
-        for tool_id, entry in WORKFLOW_TOOL_REGISTRY.items()
-    ]
 
 
 def _normalize_layer_pattern_list(value):
@@ -1030,13 +559,7 @@ def _normalize_layer_pattern_list(value):
     if isinstance(value, (list, tuple)):
         raw = value
     else:
-        text = str(value)
-        for sep in (';', ','):
-            if sep in text:
-                raw = text.split(sep)
-                break
-        else:
-            raw = [text]
+        raw = re.split(r'[;,\n]+', str(value))
     seen = set()
     result = []
     for entry in raw:
@@ -1090,7 +613,7 @@ def build_default_user_settings():
         'activeDiscipline': 'Electrical',
         'apiKey': '',
         'autocadPath': '',
-        'cadTemplatePath': guided_copilot_module.DEFAULT_CAD_TEMPLATE_DIR,
+        'cadTemplatePath': '',
         'showSetupHelp': True,
         'onboardingComplete': False,
         # Offers to install the ACIES AutoCAD plugins when AutoCAD is present and none are.
@@ -1100,7 +623,8 @@ def build_default_user_settings():
             'setByLayer': True,
             'purge': True,
             'audit': True,
-            'hatchColor': True
+            'hatchColor': True,
+            'matchLayerState': True
         },
         'publishDwgOptions': {
             'automateProjectDisciplinePublish': True,
@@ -1128,6 +652,47 @@ def build_default_user_settings():
         'autoPdfExpenseReport': True,
         'workflows': [],
     }
+
+
+COMPANY_DEFAULTS_BLOCKED_KEYS = frozenset({'apiKey', 'userName', 'onboardingComplete'})
+
+
+def _deep_merge_company_defaults(base, overrides):
+    merged = deepcopy(base)
+    if not isinstance(overrides, dict):
+        return merged
+    for key, value in overrides.items():
+        if key in COMPANY_DEFAULTS_BLOCKED_KEYS:
+            continue
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge_company_defaults(merged[key], value)
+        else:
+            merged[key] = deepcopy(value)
+    return merged
+
+
+def _load_company_default_user_settings():
+    defaults = build_default_user_settings()
+    candidates = []
+    env_file = os.getenv('ACIES_COMPANY_DEFAULTS_FILE')
+    if env_file:
+        candidates.append(env_file)
+    payload_dir = os.getenv('ACIES_SERVER_PAYLOAD_DIR')
+    if payload_dir:
+        candidates.append(os.path.join(payload_dir, 'company-defaults.json'))
+    candidates.append(str(BASE_DIR / 'company-defaults.json'))
+
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, 'r', encoding='utf-8-sig') as fh:
+                payload = json.load(fh)
+            if isinstance(payload, dict):
+                return _deep_merge_company_defaults(defaults, payload)
+        except Exception as exc:
+            logging.warning("Ignoring unreadable company-defaults.json at %s: %s", path, exc)
+    return defaults
 
 
 def _get_legacy_windows_app_data_dir():
@@ -1270,6 +835,18 @@ def _sanitize_user_settings_payload(settings):
         merged_publish_options["paperSize"] = str(
             merged_publish_options.get("paperSize") or ""
         ).strip()
+        merged_publish_options["shrinkPercent"] = _normalize_publish_shrink_percent(
+            merged_publish_options.get("shrinkPercent"), default=100
+        )
+        for bool_key in (
+            "automateProjectDisciplinePublish",
+            "autoDetectPaperSize",
+            "stripPdfLayers",
+            "refreshExcelOleLinks",
+        ):
+            default_bool = bool(default_publish_options.get(bool_key, True))
+            val = merged_publish_options.get(bool_key, default_bool)
+            merged_publish_options[bool_key] = val if isinstance(val, bool) else default_bool
         if source_publish_options != merged_publish_options:
             normalized["publishDwgOptions"] = merged_publish_options
             changed = True
@@ -1962,12 +1539,9 @@ ACTIVITY_HISTORY_LIMIT = 200
 # Publish's sheet print order per discipline folder, kept apart from settings.json
 # because the page saves its whole settings object and would drop backend-only keys.
 PUBLISH_PRINT_ORDER_FILE = get_app_data_path("publish_print_order.json")
-GITHUB_API_CACHE_FILE = get_app_data_path("github_api_cache.json")
 SYNC_BACKUPS_DIR = os.path.join(get_app_data_dir(), "sync_backups")
 SYNC_METADATA_FILE = get_app_data_path("local_project_sync_metadata.json")
 LIGHTING_SCHEDULE_SYNC_FILE = "T24LightingFixtureSchedule.sync.json"
-LIGHTING_SCHEDULE_DB_FILE = get_app_data_path("lighting_schedules.db")
-LIGHTING_PLAN_DB_FILE = get_app_data_path("lighting_plans.db")
 LIGHTING_PLAN_SNAPSHOT_FILE = "ACIESLightingPlan.snapshot.json"
 LIGHTING_PLAN_INSTRUCTIONS_FILE = "ACIESLightingPlan.instructions.json"
 PROJECT_CHECKLIST_DB_FILE = get_app_data_path("project_checklists.db")
@@ -2037,27 +1611,6 @@ def _normalize_sync_dwg_path(dwg_path):
         raise ValueError("DWG path must include a parent folder.")
     return normalized
 
-
-def _resolve_lighting_schedule_sync_path(dwg_path):
-    normalized_dwg = _normalize_sync_dwg_path(dwg_path)
-    folder = os.path.dirname(normalized_dwg)
-    sync_path = os.path.join(folder, LIGHTING_SCHEDULE_SYNC_FILE)
-    return normalized_dwg, sync_path
-
-
-def _normalize_t24_output_json_path(json_path):
-    raw = str(json_path or "").strip().strip('"').strip("'")
-    if not raw:
-        raise ValueError("JSON path is required.")
-    normalized = os.path.normpath(raw)
-    if not os.path.isabs(normalized):
-        raise ValueError("JSON path must be an absolute path.")
-    if os.path.splitext(normalized)[1].lower() != ".json":
-        raise ValueError("JSON path must end with .json.")
-    base = os.path.basename(normalized).lower()
-    if base not in ("arealabel.json", "t24output.json"):
-        raise ValueError("Expected file name: AreaLabel.json or T24Output.json.")
-    return normalized
 
 
 def _read_json_file_strict(path):
@@ -2548,133 +2101,6 @@ def _get_local_sync_metadata():
 
 
 
-def _normalize_lighting_schedule_text(value):
-    return str(value or "").replace("\r\n", "\n").replace("\r", "\n")
-
-
-def _get_lighting_schedule_json_value(payload, field, default=None):
-    if not isinstance(payload, dict):
-        return default
-    if field in payload:
-        return payload[field]
-    pascal_field = field[:1].upper() + field[1:]
-    return payload.get(pascal_field, default)
-
-
-def _create_default_lighting_schedule_row(seed=None):
-    seed = seed or {}
-    row = {}
-    for field in LIGHTING_SCHEDULE_FIELDS:
-        row[field] = _normalize_lighting_schedule_text(
-            _get_lighting_schedule_json_value(seed, field)
-        )
-    for field in LIGHTING_SCHEDULE_ROW_META_FIELDS:
-        row[field] = _normalize_lighting_schedule_text(
-            _get_lighting_schedule_json_value(seed, field)
-        )
-    if not row["symbolAssetPath"] and not row["starterFixtureKey"]:
-        expected_model = LIGHTING_SCHEDULE_CA_STARTER_MODELS.get(row["mark"].upper())
-        if expected_model and expected_model.casefold() in row["modelNumber"].casefold():
-            fixture_number = row["mark"][1:]
-            row["starterFixtureKey"] = f"ca-2025-res-l{fixture_number}"
-            row["symbolAssetPath"] = (
-                f"assets/lighting/ca-residential-l{fixture_number}.png"
-            )
-            row["symbolAlt"] = row["symbolAlt"] or (
-                f"{row['description']} symbol"
-                if row["description"]
-                else f"Fixture {row['mark']} symbol"
-            )
-    return row
-
-
-def _create_default_lighting_schedule():
-    return {
-        "rows": [_create_default_lighting_schedule_row()],
-        "generalNotes": LIGHTING_SCHEDULE_DEFAULT_GENERAL_NOTES,
-        "notes": LIGHTING_SCHEDULE_DEFAULT_NOTES,
-        "includeSymbolColumn": False,
-        "targetDwgPath": "",
-    }
-
-
-def _normalize_lighting_schedule_payload(schedule):
-    normalized = (
-        dict(schedule)
-        if isinstance(schedule, dict)
-        else _create_default_lighting_schedule()
-    )
-    rows = _get_lighting_schedule_json_value(normalized, "rows")
-    if not isinstance(rows, list) or not rows:
-        normalized["rows"] = [_create_default_lighting_schedule_row()]
-    else:
-        normalized["rows"] = [
-            _create_default_lighting_schedule_row(row)
-            for row in rows
-            if isinstance(row, dict)
-        ] or [_create_default_lighting_schedule_row()]
-
-    normalized["generalNotes"] = _normalize_lighting_schedule_text(
-        _get_lighting_schedule_json_value(normalized, "generalNotes")
-        if _get_lighting_schedule_json_value(normalized, "generalNotes") is not None
-        else LIGHTING_SCHEDULE_DEFAULT_GENERAL_NOTES
-    )
-    normalized["notes"] = _normalize_lighting_schedule_text(
-        _get_lighting_schedule_json_value(normalized, "notes")
-        if _get_lighting_schedule_json_value(normalized, "notes") is not None
-        else LIGHTING_SCHEDULE_DEFAULT_NOTES
-    )
-    normalized["includeSymbolColumn"] = (
-        _get_lighting_schedule_json_value(normalized, "includeSymbolColumn") is True
-        or any(
-            row.get("symbolAssetPath") or row.get("starterFixtureKey")
-            for row in normalized["rows"]
-        )
-    )
-    normalized["targetDwgPath"] = os.path.normpath(
-        str(normalized.get("targetDwgPath") or "").strip()
-    ) if str(normalized.get("targetDwgPath") or "").strip() else ""
-    return normalized
-
-
-def _extract_lighting_schedule_project_id_from_path(raw_path):
-    normalized = str(raw_path or "").strip().replace("/", "\\")
-    if not normalized:
-        return ""
-
-    parts = [part.strip() for part in normalized.split("\\") if part.strip()]
-    for part in reversed(parts):
-        match = LIGHTING_PROJECT_SEGMENT_REGEX.match(part)
-        if match:
-            return match.group(1)
-    return ""
-
-
-def _resolve_lighting_schedule_project_id(project_like):
-    if isinstance(project_like, str):
-        value = str(project_like).strip()
-        return value
-
-    if not isinstance(project_like, dict):
-        return ""
-
-    explicit_id = str(project_like.get("id") or "").strip()
-    if explicit_id:
-        return explicit_id
-
-    for key in ("path", "localProjectPath", "workroomRootPath"):
-        candidate = _extract_lighting_schedule_project_id_from_path(
-            project_like.get(key)
-        )
-        if candidate:
-            return candidate
-
-    display_name = str(project_like.get("name") or project_like.get("nick") or "").strip()
-    if display_name:
-        return f"name:{display_name.lower()}"
-
-    return ""
-
 
 _SQLITE_SCHEMA_SIGNATURES = {}
 
@@ -2689,677 +2115,27 @@ def _sqlite_file_identity(db_path):
         return None
 
 
-def _open_lighting_schedule_db():
-    norm_key = ("lighting_schedule", os.path.normcase(os.path.abspath(str(LIGHTING_SCHEDULE_DB_FILE))))
-    sig = _sqlite_file_identity(LIGHTING_SCHEDULE_DB_FILE)
-    initialized = sig is not None and _SQLITE_SCHEMA_SIGNATURES.get(norm_key) == sig
-    conn = sqlite3.connect(LIGHTING_SCHEDULE_DB_FILE, timeout=5)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA synchronous = NORMAL;")
-    if not initialized:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS lighting_schedule_projects (
-                project_id TEXT PRIMARY KEY,
-                schedule_json TEXT NOT NULL,
-                target_dwg_path TEXT NOT NULL DEFAULT '',
-                table_handle TEXT NOT NULL DEFAULT '',
-                version INTEGER NOT NULL DEFAULT 1,
-                updated_at_utc TEXT NOT NULL,
-                updated_by TEXT NOT NULL DEFAULT 'unknown'
-            );
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS lighting_schedule_links (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                project_id TEXT NOT NULL,
-                dwg_path TEXT NOT NULL UNIQUE,
-                table_handle TEXT NOT NULL DEFAULT '',
-                last_applied_version INTEGER NOT NULL DEFAULT 0,
-                last_seen_at_utc TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY(project_id) REFERENCES lighting_schedule_projects(project_id)
-                    ON DELETE CASCADE
-            );
-            """
-        )
-        conn.execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_lighting_schedule_links_project_id
-            ON lighting_schedule_links(project_id);
-            """
-        )
-        conn.commit()
-        new_sig = _sqlite_file_identity(LIGHTING_SCHEDULE_DB_FILE)
-        if new_sig is not None:
-            _SQLITE_SCHEMA_SIGNATURES[norm_key] = new_sig
-    return conn
-
-
-@contextmanager
-def _lighting_schedule_db_scope(conn=None):
-    """Yields the caller's connection, or opens and closes one for the block.
-
-    Opening the schedule database re-runs its schema setup and closing it checkpoints
-    the WAL file, so code that visits every project passes one connection through.
-    """
-    if conn is not None:
-        yield conn
-        return
-    with closing(_open_lighting_schedule_db()) as owned:
-        yield owned
-
-
-def _normalize_lighting_schedule_record(row):
-    if row is None:
-        return None
-
-    try:
-        schedule_payload = json.loads(row["schedule_json"])
-    except (TypeError, ValueError, KeyError):
-        schedule_payload = _create_default_lighting_schedule()
-
-    schedule = _normalize_lighting_schedule_payload(schedule_payload)
-    schedule["targetDwgPath"] = os.path.normpath(
-        str(row["target_dwg_path"] or "").strip()
-    ) if str(row["target_dwg_path"] or "").strip() else ""
-
-    return {
-        "projectId": str(row["project_id"] or "").strip(),
-        "version": int(row["version"] or 0),
-        "updatedAtUtc": str(row["updated_at_utc"] or "").strip(),
-        "updatedBy": str(row["updated_by"] or "").strip(),
-        "targetDwgPath": schedule["targetDwgPath"],
-        "tableHandle": str(row["table_handle"] or "").strip(),
-        "schedule": {
-            "rows": schedule["rows"],
-            "generalNotes": schedule["generalNotes"],
-            "notes": schedule["notes"],
-        },
-    }
-
-
-def _get_lighting_schedule_record(project_id, conn=None):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        return None
-
-    with _lighting_schedule_db_scope(conn) as conn:
-        row = conn.execute(
-            """
-            SELECT project_id, schedule_json, target_dwg_path, table_handle, version,
-                   updated_at_utc, updated_by
-            FROM lighting_schedule_projects
-            WHERE project_id = ?
-            """,
-            (resolved_id,),
-        ).fetchone()
-        return _normalize_lighting_schedule_record(row)
-
-
-def _get_lighting_schedule_version(project_id):
-    record = _get_lighting_schedule_record(project_id)
-    if not record:
-        return {
-            "exists": False,
-            "projectId": _resolve_lighting_schedule_project_id(project_id),
-            "version": 0,
-            "updatedAtUtc": "",
-            "updatedBy": "",
-        }
-
-    return {
-        "exists": True,
-        "projectId": record["projectId"],
-        "version": record["version"],
-        "updatedAtUtc": record["updatedAtUtc"],
-        "updatedBy": record["updatedBy"],
-    }
-
-
-def _get_lighting_schedule_links(project_id):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        return []
-
-    with closing(_open_lighting_schedule_db()) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, project_id, dwg_path, table_handle, last_applied_version, last_seen_at_utc
-            FROM lighting_schedule_links
-            WHERE project_id = ?
-            ORDER BY dwg_path COLLATE NOCASE
-            """,
-            (resolved_id,),
-        ).fetchall()
-
-    links = []
-    for row in rows:
-        links.append(
-            {
-                "id": int(row["id"]),
-                "projectId": str(row["project_id"] or "").strip(),
-                "dwgPath": str(row["dwg_path"] or "").strip(),
-                "tableHandle": str(row["table_handle"] or "").strip(),
-                "lastAppliedVersion": int(row["last_applied_version"] or 0),
-                "lastSeenAtUtc": str(row["last_seen_at_utc"] or "").strip(),
-            }
-        )
-    return links
-
-
-def _upsert_lighting_schedule_link(
-    conn,
-    project_id,
-    dwg_path,
-    table_handle="",
-    last_applied_version=0,
-):
-    normalized_dwg = os.path.normpath(str(dwg_path or "").strip())
-    if not normalized_dwg:
-        return
-
-    now_iso = datetime.datetime.utcnow().isoformat()
-    existing = conn.execute(
-        """
-        SELECT table_handle, last_applied_version
-        FROM lighting_schedule_links
-        WHERE dwg_path = ?
-        """,
-        (normalized_dwg,),
-    ).fetchone()
-
-    next_table_handle = str(table_handle or "").strip()
-    if not next_table_handle and existing:
-        next_table_handle = str(existing["table_handle"] or "").strip()
-
-    next_applied_version = int(last_applied_version or 0)
-    if existing and next_applied_version <= 0:
-        next_applied_version = int(existing["last_applied_version"] or 0)
-
-    conn.execute(
-        """
-        INSERT INTO lighting_schedule_links (
-            project_id, dwg_path, table_handle, last_applied_version, last_seen_at_utc
-        )
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(dwg_path) DO UPDATE SET
-            project_id = excluded.project_id,
-            table_handle = excluded.table_handle,
-            last_applied_version = excluded.last_applied_version,
-            last_seen_at_utc = excluded.last_seen_at_utc
-        """,
-        (
-            project_id,
-            normalized_dwg,
-            next_table_handle,
-            next_applied_version,
-            now_iso,
-        ),
-    )
-
-
-def _save_lighting_schedule_record(
-    project_id,
-    payload,
-    updated_by="desktop",
-):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        raise ValueError("Lighting schedule project ID is required.")
-    if not isinstance(payload, dict):
-        raise ValueError("Lighting schedule payload must be a JSON object.")
-
-    normalized_schedule = _normalize_lighting_schedule_payload(payload.get("schedule"))
-    target_dwg_path = payload.get("targetDwgPath")
-    if target_dwg_path is None:
-        target_dwg_path = normalized_schedule.get("targetDwgPath")
-    normalized_target_dwg_path = (
-        os.path.normpath(str(target_dwg_path or "").strip())
-        if str(target_dwg_path or "").strip()
-        else ""
-    )
-    table_handle = str(payload.get("tableHandle") or "").strip()
-    expected_version = payload.get("expectedVersion", None)
-
-    now_iso = datetime.datetime.utcnow().isoformat()
-    canonical_schedule_json = json.dumps(
-        {
-            "rows": normalized_schedule["rows"],
-            "generalNotes": normalized_schedule["generalNotes"],
-            "notes": normalized_schedule["notes"],
-            "includeSymbolColumn": normalized_schedule["includeSymbolColumn"],
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
-
-    with closing(_open_lighting_schedule_db()) as conn:
-        existing = conn.execute(
-            """
-            SELECT project_id, schedule_json, target_dwg_path, table_handle, version
-            FROM lighting_schedule_projects
-            WHERE project_id = ?
-            """,
-            (resolved_id,),
-        ).fetchone()
-
-        previous_version = int(existing["version"] or 0) if existing else 0
-        next_version = previous_version + 1 if existing else 1
-        current_table_handle = table_handle
-        if existing and not current_table_handle:
-            current_table_handle = str(existing["table_handle"] or "").strip()
-
-        conn.execute(
-            """
-            INSERT INTO lighting_schedule_projects (
-                project_id, schedule_json, target_dwg_path, table_handle,
-                version, updated_at_utc, updated_by
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(project_id) DO UPDATE SET
-                schedule_json = excluded.schedule_json,
-                target_dwg_path = excluded.target_dwg_path,
-                table_handle = excluded.table_handle,
-                version = excluded.version,
-                updated_at_utc = excluded.updated_at_utc,
-                updated_by = excluded.updated_by
-            """,
-            (
-                resolved_id,
-                canonical_schedule_json,
-                normalized_target_dwg_path,
-                current_table_handle,
-                next_version,
-                now_iso,
-                str(updated_by or "desktop").strip() or "desktop",
-            ),
-        )
-
-        if normalized_target_dwg_path:
-            _upsert_lighting_schedule_link(
-                conn,
-                resolved_id,
-                normalized_target_dwg_path,
-                current_table_handle,
-                payload.get("lastAppliedVersion", 0),
-            )
-
-        conn.commit()
-        record = _get_lighting_schedule_record(resolved_id, conn=conn)
-    if record is None:
-        raise RuntimeError("Lighting schedule save completed but record could not be reloaded.")
-
-    record["conflict"] = (
-        expected_version is not None
-        and str(expected_version).strip() != ""
-        and int(expected_version) != previous_version
-    )
-    record["previousVersion"] = previous_version
-    return record
-
-
-def _normalize_lighting_plan_snapshot_path(json_path):
-    raw = str(json_path or "").strip().strip('"').strip("'")
-    if not raw:
-        raise ValueError("Lighting plan snapshot path is required.")
-    normalized = os.path.normpath(raw)
-    if not os.path.isabs(normalized):
-        raise ValueError("Lighting plan snapshot path must be absolute.")
-    if os.path.splitext(normalized)[1].lower() != ".json":
-        raise ValueError("Lighting plan snapshot path must end with .json.")
-    return normalized
-
-
-def _open_lighting_plan_db():
-    norm_key = ("lighting_plan", os.path.normcase(os.path.abspath(str(LIGHTING_PLAN_DB_FILE))))
-    sig = _sqlite_file_identity(LIGHTING_PLAN_DB_FILE)
-    initialized = sig is not None and _SQLITE_SCHEMA_SIGNATURES.get(norm_key) == sig
-    conn = sqlite3.connect(LIGHTING_PLAN_DB_FILE, timeout=5)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA synchronous = NORMAL;")
-    if not initialized:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS lighting_plan_projects (
-                project_id TEXT PRIMARY KEY,
-                snapshot_path TEXT NOT NULL DEFAULT '',
-                snapshot_json TEXT NOT NULL,
-                analysis_json TEXT NOT NULL,
-                instruction_path TEXT NOT NULL DEFAULT '',
-                version INTEGER NOT NULL DEFAULT 1,
-                updated_at_utc TEXT NOT NULL,
-                updated_by TEXT NOT NULL DEFAULT 'unknown'
-            );
-            """
-        )
-        conn.commit()
-        new_sig = _sqlite_file_identity(LIGHTING_PLAN_DB_FILE)
-        if new_sig is not None:
-            _SQLITE_SCHEMA_SIGNATURES[norm_key] = new_sig
-    return conn
-
-
-def _normalize_lighting_plan_record(row):
-    if row is None:
-        return None
-    try:
-        analysis = json.loads(row["analysis_json"])
-    except (TypeError, ValueError, KeyError):
-        analysis = {}
-    return {
-        "projectId": str(row["project_id"] or "").strip(),
-        "snapshotPath": str(row["snapshot_path"] or "").strip(),
-        "instructionPath": str(row["instruction_path"] or "").strip(),
-        "version": int(row["version"] or 0),
-        "updatedAtUtc": str(row["updated_at_utc"] or "").strip(),
-        "updatedBy": str(row["updated_by"] or "").strip(),
-        "analysis": analysis if isinstance(analysis, dict) else {},
-    }
-
-
-def _get_lighting_plan_record(project_id):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        return None
-    with closing(_open_lighting_plan_db()) as conn:
-        row = conn.execute(
-            """
-            SELECT project_id, snapshot_path, snapshot_json, analysis_json,
-                   instruction_path, version, updated_at_utc, updated_by
-            FROM lighting_plan_projects
-            WHERE project_id = ?
-            """,
-            (resolved_id,),
-        ).fetchone()
-    return _normalize_lighting_plan_record(row)
-
-
-def _save_lighting_plan_record(
-    project_id,
-    snapshot,
-    snapshot_path="",
-    schedule_rows=None,
-    updated_by="desktop",
-):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        raise ValueError("Lighting plan project ID is required.")
-    analysis = lighting_plan_module.analyze_lighting_plan(snapshot, schedule_rows or [])
-    normalized_snapshot_path = (
-        _normalize_lighting_plan_snapshot_path(snapshot_path)
-        if str(snapshot_path or "").strip()
-        else ""
-    )
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with closing(_open_lighting_plan_db()) as conn:
-        existing = conn.execute(
-            "SELECT version, instruction_path FROM lighting_plan_projects WHERE project_id = ?",
-            (resolved_id,),
-        ).fetchone()
-        next_version = int(existing["version"] or 0) + 1 if existing else 1
-        instruction_path = str(existing["instruction_path"] or "") if existing else ""
-        conn.execute(
-            """
-            INSERT INTO lighting_plan_projects (
-                project_id, snapshot_path, snapshot_json, analysis_json,
-                instruction_path, version, updated_at_utc, updated_by
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(project_id) DO UPDATE SET
-                snapshot_path = excluded.snapshot_path,
-                snapshot_json = excluded.snapshot_json,
-                analysis_json = excluded.analysis_json,
-                instruction_path = excluded.instruction_path,
-                version = excluded.version,
-                updated_at_utc = excluded.updated_at_utc,
-                updated_by = excluded.updated_by
-            """,
-            (
-                resolved_id,
-                normalized_snapshot_path,
-                json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")),
-                json.dumps(analysis, ensure_ascii=False, separators=(",", ":")),
-                instruction_path,
-                next_version,
-                now_iso,
-                str(updated_by or "desktop").strip() or "desktop",
-            ),
-        )
-        conn.commit()
-        row = conn.execute(
-            """
-            SELECT project_id, snapshot_path, snapshot_json, analysis_json,
-                   instruction_path, version, updated_at_utc, updated_by
-            FROM lighting_plan_projects
-            WHERE project_id = ?
-            """,
-            (resolved_id,),
-        ).fetchone()
-        return _normalize_lighting_plan_record(row)
-
-
-def _import_lighting_plan_snapshot(project_id, snapshot_path, schedule_rows=None):
-    normalized_path = _normalize_lighting_plan_snapshot_path(snapshot_path)
-    if not os.path.isfile(normalized_path):
-        raise FileNotFoundError(
-            f"Lighting plan snapshot was not found at: {normalized_path}"
-        )
-    snapshot = _read_json_file_strict(normalized_path)
-    return _save_lighting_plan_record(
-        project_id,
-        snapshot,
-        snapshot_path=normalized_path,
-        schedule_rows=schedule_rows,
-        updated_by="desktop-import",
-    )
-
-
-def _export_lighting_plan_instructions(project_id, output_path=None):
-    resolved_id = _resolve_lighting_schedule_project_id(project_id)
-    if not resolved_id:
-        raise ValueError("Lighting plan project ID is required.")
-    with closing(_open_lighting_plan_db()) as conn:
-        row = conn.execute(
-            """
-            SELECT snapshot_path, analysis_json
-            FROM lighting_plan_projects
-            WHERE project_id = ?
-            """,
-            (resolved_id,),
-        ).fetchone()
-        if row is None:
-            raise ValueError("Import a lighting plan snapshot before generating CAD instructions.")
-        analysis = json.loads(row["analysis_json"])
-        if not isinstance(analysis, dict):
-            raise ValueError("Stored lighting plan analysis is invalid.")
-        summary = analysis.get("summary") if isinstance(analysis.get("summary"), dict) else {}
-        if int(summary.get("errorCount") or 0) > 0:
-            raise ValueError(
-                "Lighting plan has validation errors. Resolve them and rescan before generating CAD instructions."
-            )
-        instructions = analysis.get("instructions")
-        if not isinstance(instructions, dict):
-            raise ValueError("Stored lighting plan does not contain CAD instructions.")
-
-        raw_output_path = str(output_path or "").strip()
-        if raw_output_path:
-            normalized_output_path = _normalize_lighting_plan_snapshot_path(raw_output_path)
-        else:
-            snapshot_path = str(row["snapshot_path"] or "").strip()
-            if not snapshot_path:
-                raise ValueError("The imported snapshot has no source folder for CAD instructions.")
-            normalized_output_path = os.path.join(
-                os.path.dirname(snapshot_path), LIGHTING_PLAN_INSTRUCTIONS_FILE
-            )
-
-        _atomic_write_json_file(normalized_output_path, instructions)
-        conn.execute(
-            """
-            UPDATE lighting_plan_projects
-            SET instruction_path = ?, updated_at_utc = ?, updated_by = 'desktop-export'
-            WHERE project_id = ?
-            """,
-            (
-                normalized_output_path,
-                datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                resolved_id,
-            ),
-        )
-        conn.commit()
-    record = _get_lighting_plan_record(resolved_id)
-    return {
-        "path": normalized_output_path,
-        "tagCount": len(instructions.get("tags") or []),
-        "record": record,
-    }
-
-
-def _migrate_project_lighting_schedules(projects, conn=None, existing_ids=None):
-    if not isinstance(projects, list) or not projects:
-        return False
-
-    with _lighting_schedule_db_scope(conn) as conn:
-        if existing_ids is None:
-            existing_ids = {
-                str(row["project_id"] or "").strip()
-                for row in conn.execute("SELECT project_id FROM lighting_schedule_projects")
-            }
-        inserted_any = False
-        now_iso = None
-        for project in projects:
-            if not isinstance(project, dict):
-                continue
-
-            project_id = _resolve_lighting_schedule_project_id(project)
-            if not project_id or project_id in existing_ids:
-                continue
-
-            legacy_schedule = _normalize_lighting_schedule_payload(
-                project.get("lightingSchedule")
-            )
-            target_dwg_path = legacy_schedule.get("targetDwgPath") or ""
-            if now_iso is None:
-                now_iso = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat()
-            conn.execute(
-                """
-                INSERT INTO lighting_schedule_projects (
-                    project_id, schedule_json, target_dwg_path, table_handle,
-                    version, updated_at_utc, updated_by
-                )
-                VALUES (?, ?, ?, '', 1, ?, 'migration')
-                ON CONFLICT(project_id) DO NOTHING
-                """,
-                (
-                    project_id,
-                    json.dumps(
-                        {
-                            "rows": legacy_schedule["rows"],
-                            "generalNotes": legacy_schedule["generalNotes"],
-                            "notes": legacy_schedule["notes"],
-                        },
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    ),
-                    target_dwg_path,
-                    now_iso,
-                ),
-            )
-            if target_dwg_path:
-                _upsert_lighting_schedule_link(
-                    conn,
-                    project_id,
-                    target_dwg_path,
-                    "",
-                    0,
-                )
-            existing_ids.add(project_id)
-            inserted_any = True
-        if inserted_any:
-            conn.commit()
-        return inserted_any
-
-
-def _overlay_projects_with_lighting_schedule_records(projects):
-    if not isinstance(projects, list):
-        return projects
-
-    # One connection and one bulk query across every project instead of 2N queries.
-    with closing(_open_lighting_schedule_db()) as conn:
-        rows = conn.execute(
-            """
-            SELECT project_id, schedule_json, target_dwg_path, table_handle, version,
-                   updated_at_utc, updated_by
-            FROM lighting_schedule_projects
-            """
-        ).fetchall()
-        rows_by_id = {
-            str(row["project_id"] or "").strip(): row
-            for row in rows
-            if str(row["project_id"] or "").strip()
-        }
-        migrated_any = _migrate_project_lighting_schedules(
-            projects, conn, existing_ids=set(rows_by_id.keys())
-        )
-        if migrated_any:
-            rows = conn.execute(
-                """
-                SELECT project_id, schedule_json, target_dwg_path, table_handle, version,
-                       updated_at_utc, updated_by
-                FROM lighting_schedule_projects
-                """
-            ).fetchall()
-            rows_by_id = {
-                str(row["project_id"] or "").strip(): row
-                for row in rows
-                if str(row["project_id"] or "").strip()
-            }
-
-        records_cache = {}
-        for project in projects:
-            if not isinstance(project, dict):
-                continue
-
-            project_id = _resolve_lighting_schedule_project_id(project)
-            if not project_id:
-                continue
-
-            row = rows_by_id.get(project_id)
-            if row is None:
-                continue
-
-            record = records_cache.get(project_id)
-            if record is None:
-                record = _normalize_lighting_schedule_record(row)
-                records_cache[project_id] = record
-            if not record:
-                continue
-
-            raw_existing = project.get("lightingSchedule")
-            if isinstance(raw_existing, dict) and raw_existing:
-                existing_schedule = _normalize_lighting_schedule_payload(raw_existing)
-            else:
-                existing_schedule = _create_default_lighting_schedule()
-            project["lightingSchedule"] = {
-                **existing_schedule,
-                "rows": record["schedule"]["rows"],
-                "generalNotes": record["schedule"]["generalNotes"],
-                "notes": record["schedule"]["notes"],
-                "targetDwgPath": record["targetDwgPath"],
-                "_storeVersion": record["version"],
-                "_storeUpdatedAtUtc": record["updatedAtUtc"],
-                "_storeUpdatedBy": record["updatedBy"],
-                "_tableHandle": record["tableHandle"],
-            }
-    return projects
+def _resolve_project_checklist_project_id(project_like):
+    if isinstance(project_like, str):
+        return project_like.strip()
+    if not isinstance(project_like, dict):
+        return ""
+    explicit_id = str(project_like.get("id") or "").strip()
+    if explicit_id:
+        return explicit_id
+    for key in ("path", "localProjectPath", "workroomRootPath"):
+        normalized = str(project_like.get(key) or "").strip().replace("/", "\\")
+        if normalized:
+            for part in reversed([p.strip() for p in normalized.split("\\") if p.strip()]):
+                m = LIGHTING_PROJECT_SEGMENT_REGEX.match(part)
+                if m:
+                    return m.group(1)
+    display_name = str(project_like.get("name") or project_like.get("nick") or "").strip()
+    return f"name:{display_name.lower()}" if display_name else ""
 
 
 def _normalize_project_checklist_project_id(project_like):
-    return _resolve_lighting_schedule_project_id(project_like)
+    return _resolve_project_checklist_project_id(project_like)
 
 
 def _create_default_project_checklist_state():
@@ -3785,426 +2561,6 @@ def _configure_file_logging():
     threading.excepthook = log_uncaught_thread_exception
     return log_path
 
-# --- Circuit Breaker AI helpers ---
-CB_TEMPLATE_PATH = BASE_DIR / "CircuitBreakerAI" / "ElectricalPanels" / "Template.xlsx"
-CB_RATE_LIMIT_MAX_REQUESTS = 2
-CB_RATE_LIMIT_WINDOW = 61
-_cb_api_call_timestamps = []
-
-CB_COL_L_NOTE = "B"
-CB_COL_L_TYPE = "C"
-CB_COL_L_POLE = "D"
-CB_COL_L_TRIP = "E"
-CB_COL_L_DESC = "F"
-CB_COL_L_KVA = "I"
-CB_COL_VOLTAGE = "G"
-CB_COL_R_KVA = "K"
-CB_COL_R_DESC = "L"
-CB_COL_R_POLE = "O"
-CB_COL_R_TRIP = "P"
-CB_COL_R_TYPE = "Q"
-CB_COL_R_NOTE = "R"
-
-
-_PANEL_SCHEMA_MODELS_LOCK = threading.Lock()
-_PANEL_SCHEMA_MODELS = None
-
-
-def _get_panel_schema_models():
-    """Lazily builds Pydantic schemas used only during Gemini panel extraction."""
-    global _PANEL_SCHEMA_MODELS
-    if _PANEL_SCHEMA_MODELS is not None:
-        return _PANEL_SCHEMA_MODELS
-    with _PANEL_SCHEMA_MODELS_LOCK:
-        if _PANEL_SCHEMA_MODELS is not None:
-            return _PANEL_SCHEMA_MODELS
-        from pydantic import BaseModel, Field
-
-        class CircuitItem(BaseModel):
-            circuit_number: int = Field(
-                ..., description="The first circuit number of the breaker")
-            description: str = Field(..., description="Load description")
-            breaker_amps: str = Field(..., description="Amperage (e.g., '20')")
-            poles: int = Field(1, description="Number of poles (1, 2, or 3)")
-            load_type: str = Field(..., description="Code: 'C', 'D', 'G', 'K', 'M'")
-            kva: str = Field(
-                "",
-                description="Visible load in kVA from an existing directory schedule, or blank if not shown",
-            )
-            phase_kva: List[str] = Field(
-                [],
-                description="Visible kVA values for each occupied circuit row, ordered top-to-bottom",
-            )
-
-        class PanelData(BaseModel):
-            panel_name: str = Field(..., description="Panel Name")
-            voltage: str = Field(..., description="Voltage")
-            bus_rating: str = Field(..., description="Bus Rating")
-            aic_rating: str = Field(
-                "",
-                description="Panel AIC rating when visibly shown, or blank if not shown",
-            )
-            phase: str = Field(..., description="Phase")
-            wire: str = Field(..., description="Wire")
-            mounting: str = Field(..., description="Mounting")
-            enclosure: str = Field(..., description="Enclosure")
-            main_type: str = Field(
-                "",
-                description="Main device type such as MCB or MLO, or blank if not visible",
-            )
-            main_breaker_amps: str = Field(
-                "",
-                description="Visible main breaker amp rating, or blank if not visible",
-            )
-            circuits: List[CircuitItem] = Field(
-                ..., description="List of detected breakers")
-
-        class CanvasPanelImageRole(BaseModel):
-            image_index: int = Field(
-                ..., description="Zero-based index of the image, in the order provided")
-            role: str = Field(
-                ...,
-                description=(
-                    "One of 'breaker' (photo of physical breakers), 'as_built_schedule' "
-                    "(printed/typed panel schedule document), 'field_directory' "
-                    "(handwritten circuit card from the panel door), 'panel_label' "
-                    "(equipment nameplate), 'main_breaker' (close-up of the main device), or 'ignore'"
-                ),
-            )
-            confidence: str = Field(
-                "medium", description="One of 'high', 'medium', 'low'")
-            reason: str = Field(
-                "",
-                description="Short phrase (under 120 chars) naming the visual evidence used",
-            )
-
-        class CanvasPanelClassification(BaseModel):
-            panel_name: str = Field(
-                ..., description="Panel designation such as 'MDP' or 'LP-1', or '' when unknown")
-            images: List[CanvasPanelImageRole] = Field(
-                ..., description="One entry per provided image, same order")
-            notes: str = Field(
-                "", description="One or two sentences explaining the role decisions")
-
-        _PANEL_SCHEMA_MODELS = {
-            "BaseModel": BaseModel,
-            "Field": Field,
-            "CircuitItem": CircuitItem,
-            "PanelData": PanelData,
-            "CanvasPanelImageRole": CanvasPanelImageRole,
-            "CanvasPanelClassification": CanvasPanelClassification,
-        }
-        return _PANEL_SCHEMA_MODELS
-
-
-# --- Canvas selection -> Panel Schedule AI helpers ---
-CANVAS_PANEL_SCHEDULES_DIRNAME = "canvas_panel_schedules"
-CANVAS_PANEL_CLASSIFY_MAX_IMAGE_EDGE = 1024
-CANVAS_PANEL_CLASSIFY_MAX_IMAGES = 12
-CANVAS_PANEL_CLASSIFY_MAX_NOTES = 20
-CANVAS_PANEL_CLASSIFY_MAX_NOTE_CHARS = 500
-CANVAS_PANEL_UNSUPPORTED_IMAGE_EXTS = {".svg", ".svgz"}
-# A printed as-built schedule and the handwritten card inside the panel door are both
-# "a table of circuits", but they drive opposite behavior downstream: the as-built gets
-# transcribed verbatim, the field card is only a label aid while kVA is estimated off
-# the breakers. They are separate roles so the model never has to pick a tool mode.
-CANVAS_PANEL_IMAGE_ROLES = (
-    "breaker",
-    "as_built_schedule",
-    "field_directory",
-    "panel_label",
-    "main_breaker",
-    "ignore",
-)
-CANVAS_PANEL_DIRECTORY_ROLES = ("as_built_schedule", "field_directory")
-CANVAS_PANEL_CONFIDENCE_LEVELS = ("high", "medium", "low")
-
-
-def cb_enforce_rate_limit():
-    global _cb_api_call_timestamps
-    now = time.time()
-    _cb_api_call_timestamps = [
-        t for t in _cb_api_call_timestamps if now - t < CB_RATE_LIMIT_WINDOW
-    ]
-    if len(_cb_api_call_timestamps) >= CB_RATE_LIMIT_MAX_REQUESTS:
-        earliest_call = _cb_api_call_timestamps[0]
-        wait_time = (earliest_call + CB_RATE_LIMIT_WINDOW) - now
-        if wait_time > 0:
-            time.sleep(wait_time)
-    _cb_api_call_timestamps.append(time.time())
-
-
-def cb_clean_text(text):
-    if text is None:
-        return ""
-    return str(text).upper().strip()
-
-
-def cb_calculate_estimated_load(amps_str, description, load_type):
-    desc = cb_clean_text(description)
-
-    if any(x in desc for x in ["SPARE", "SPACE", "UNUSED"]):
-        return 0.00
-
-    try:
-        numeric_amps = float("".join(filter(str.isdigit, str(amps_str))))
-        breaker_kva = (numeric_amps * 120) / 1000
-    except Exception:
-        numeric_amps = 0
-        breaker_kva = 0
-
-    if any(x in desc for x in ["A/C", "AC", "AIR COND", "CONDENSER", "HVAC", "COOLING", "COMPRESSOR"]):
-        return round(breaker_kva * 0.70, 2)
-
-    if any(x in desc for x in ["WATER HEATER", "WH", "HWH", "HOT WATER"]):
-        return round(breaker_kva * 0.60, 2)
-
-    if any(x in desc for x in ["FAN", "EXHAUST", "VENTILAT", "VENT FAN"]):
-        return round(breaker_kva * 0.50, 2)
-
-    if "ATM" in desc:
-        return 0.60
-
-    if any(x in desc for x in ["POLE LIGHT", "POLE LT", "PARKING LOT", "LOT LIGHT"]):
-        return random.choice([1.0, 1.1, 1.2])
-
-    if any(x in desc for x in ["EXT LIGHT", "EXTERIOR LIGHT", "OUTSIDE LIGHT", "OUTDOOR LIGHT",
-                                "EXT LT", "EXTERIOR LT", "SIGN", "FACADE", "BUILDING LIGHT"]):
-        return random.choice([0.6, 0.7, 0.8, 0.9, 1.0])
-
-    if any(x in desc for x in ["LIGHT", "LT", "LTG", "LIGHTING", "LAMP"]):
-        large_room_keywords = ["LOBBY", "HALL", "CONFERENCE", "MEETING", "AUDITORIUM", "GYM",
-                               "WAREHOUSE", "SHOWROOM", "DINING", "MAIN", "OPEN", "COMMON"]
-        medium_room_keywords = ["OFFICE", "BREAK", "STORAGE", "KITCHEN", "LUNCH"]
-
-        if any(kw in desc for kw in large_room_keywords):
-            return random.choice([0.7, 0.8, 0.9])
-        if any(kw in desc for kw in medium_room_keywords):
-            return random.choice([0.5, 0.6, 0.7])
-        return random.choice([0.3, 0.4, 0.5])
-
-    if any(x in desc for x in ["PLUG", "RECEP", "DUPLEX", "OUTLET", "REC", "RCPT"]):
-        high_recep_keywords = ["KITCHEN", "BREAK", "LAB", "WORKSTATION", "COMPUTER", "SERVER",
-                               "OFFICE", "CONF", "MEETING", "NURSE", "MEDICAL"]
-        medium_recep_keywords = ["STORAGE", "UTILITY", "MECH", "CLOSET", "REST", "BATH"]
-
-        if any(kw in desc for kw in high_recep_keywords):
-            return random.choice([0.72, 0.9])
-        if any(kw in desc for kw in medium_recep_keywords):
-            return random.choice([0.36, 0.54])
-        return random.choice([0.36, 0.54, 0.72, 0.9])
-
-    l_type = cb_clean_text(load_type)
-    factor = 0.50 if l_type in ['C', 'G'] else 0.80
-    return round((numeric_amps * factor * 120) / 1000, 2)
-
-
-def cb_normalize_extracted_kva(raw_kva):
-    if raw_kva is None or isinstance(raw_kva, bool):
-        return ""
-    if isinstance(raw_kva, (int, float)):
-        value = float(raw_kva)
-    else:
-        text = str(raw_kva).strip()
-        if not text:
-            return ""
-        upper = text.upper()
-        if upper in {"N/A", "NA", "NONE", "UNKNOWN", "UNREADABLE", "BLANK", "-", "--", "---"}:
-            return ""
-        match = re.search(r"[-+]?\d+(?:\.\d+)?", upper.replace(",", ""))
-        if not match:
-            return ""
-        try:
-            value = float(match.group(0))
-        except Exception:
-            return ""
-        if "VA" in upper and "KVA" not in upper and value >= 10:
-            value = value / 1000
-    if not math.isfinite(value) or value < 0:
-        return ""
-    return round(value, 3)
-
-
-def cb_normalize_extracted_phase_kva(circuit):
-    raw_values = getattr(circuit, "phase_kva", None)
-    if isinstance(raw_values, (list, tuple)):
-        values = [cb_normalize_extracted_kva(value) for value in raw_values]
-        if any(value != "" for value in values):
-            return values
-    return [cb_normalize_extracted_kva(getattr(circuit, "kva", ""))]
-
-
-def cb_fix_nema_type(raw_type):
-    t = str(raw_type).upper()
-    return "NEMA 3R" if any(x in t for x in ["3R", "OUT", "EXT", "WEATHER"]) else "NEMA 1"
-
-
-def cb_format_main_requirement(panel_data: "PanelData") -> str:
-    main_type = cb_clean_text(getattr(panel_data, "main_type", ""))
-    main_amps = cb_clean_text(getattr(panel_data, "main_breaker_amps", ""))
-    if main_amps and re.fullmatch(r"\d+(?:\.\d+)?", main_amps):
-        main_amps = f"{main_amps}A"
-    if main_type == "MLO":
-        return "MLO"
-    if main_amps and main_type:
-        return f"{main_amps} {main_type}"
-    if main_amps:
-        return f"{main_amps} MAIN"
-    return main_type
-
-
-def cb_resolve_ditto_marks(circuits: "List[CircuitItem]") -> "List[CircuitItem]":
-    ditto_pattern = re.compile(r'^[\""\u2018\u2019\u201c\u201d\.]+$|^(SAME|DO)$', re.IGNORECASE)
-    odds = sorted([c for c in circuits if c.circuit_number % 2 != 0], key=lambda x: x.circuit_number)
-    evens = sorted([c for c in circuits if c.circuit_number % 2 == 0], key=lambda x: x.circuit_number)
-
-    def process_column(col_list):
-        last_desc = ""
-        for ckt in col_list:
-            if ditto_pattern.match(ckt.description.strip()):
-                if last_desc:
-                    ckt.description = last_desc
-            elif ckt.description.strip() and ckt.description.strip() != "---":
-                last_desc = ckt.description
-        return col_list
-
-    return process_column(odds) + process_column(evens)
-
-
-def cb_make_unique_sheet_name(raw_name, existing_names):
-    base = cb_clean_text(raw_name) or "PANEL"
-    base = base.replace("/", "-").replace("\\", "-")
-    base = base[:31] if base else "PANEL"
-    if base not in existing_names:
-        return base
-    suffix = 2
-    while True:
-        suffix_str = f"-{suffix}"
-        trimmed = base[: max(1, 31 - len(suffix_str))]
-        candidate = f"{trimmed}{suffix_str}"
-        if candidate not in existing_names:
-            return candidate
-        suffix += 1
-
-
-def cb_ensure_template_sheet(wb):
-    if "TEMPLATE" in wb.sheetnames:
-        return
-    if not CB_TEMPLATE_PATH.exists():
-        raise ValueError("Panel schedule template not found.")
-    from openpyxl.worksheet.copier import WorksheetCopy
-
-    template_wb = openpyxl.load_workbook(CB_TEMPLATE_PATH)
-    try:
-        source = template_wb["TEMPLATE"] if "TEMPLATE" in template_wb.sheetnames else template_wb.active
-        target = wb.create_sheet("TEMPLATE")
-        WorksheetCopy(source, target).copy_worksheet()
-    finally:
-        template_wb.close()
-
-
-def cb_update_excel_workbook(panel_data: "PanelData", workbook_path: str, use_extracted_kva=False) -> str:
-    wb = openpyxl.load_workbook(workbook_path)
-    cb_ensure_template_sheet(wb)
-
-    source = wb["TEMPLATE"]
-    target = wb.copy_worksheet(source)
-    target.sheet_view.showGridLines = False
-
-    safe_name = cb_make_unique_sheet_name(panel_data.panel_name, wb.sheetnames)
-    target.title = safe_name
-    target["A3"] = f"(E) PANEL '{safe_name}'"
-
-    target[f"{CB_COL_VOLTAGE}2"] = cb_clean_text(panel_data.voltage)
-    target["G3"] = cb_clean_text(panel_data.bus_rating)
-    target["K2"] = cb_clean_text(panel_data.wire)
-    target["K3"] = cb_clean_text(panel_data.phase)
-    target["K4"] = cb_fix_nema_type(panel_data.enclosure)
-    target["N2"] = cb_clean_text(panel_data.mounting)
-    main_requirement = cb_format_main_requirement(panel_data)
-    if main_requirement:
-        target["G4"] = main_requirement
-    aic_rating = cb_clean_text(getattr(panel_data, "aic_rating", ""))
-    if aic_rating:
-        target["N3"] = aic_rating
-
-    start_row = 8
-    max_row = 28
-    occupied_slots = set()
-
-    circuits = cb_resolve_ditto_marks(panel_data.circuits or [])
-    sorted_ckts = sorted(circuits, key=lambda x: x.circuit_number)
-
-    for ckt in sorted_ckts:
-        try:
-            c_num = int(ckt.circuit_number)
-        except Exception:
-            continue
-        if c_num <= 0 or c_num > 42:
-            continue
-
-        row_idx = start_row + math.ceil(c_num / 2) - 1
-        if row_idx > max_row:
-            continue
-
-        is_odd = (c_num % 2 != 0)
-        side = "L" if is_odd else "R"
-        if (side, row_idx) in occupied_slots:
-            continue
-
-        if is_odd:
-            c_note, c_type, c_pole, c_trip, c_desc, c_kva = (
-                CB_COL_L_NOTE, CB_COL_L_TYPE, CB_COL_L_POLE, CB_COL_L_TRIP, CB_COL_L_DESC, CB_COL_L_KVA
-            )
-        else:
-            c_note, c_type, c_pole, c_trip, c_desc, c_kva = (
-                CB_COL_R_NOTE, CB_COL_R_TYPE, CB_COL_R_POLE, CB_COL_R_TRIP, CB_COL_R_DESC, CB_COL_R_KVA
-            )
-
-        desc_text = cb_clean_text(ckt.description)
-        is_spare = any(x in desc_text for x in ["SPARE", "SPACE", "UNUSED"])
-
-        if is_spare:
-            kva_val = ""
-            phase_kva_values = []
-        elif use_extracted_kva:
-            phase_kva_values = cb_normalize_extracted_phase_kva(ckt)
-            kva_val = phase_kva_values[0] if phase_kva_values else ""
-        else:
-            kva_val = cb_calculate_estimated_load(
-                ckt.breaker_amps, ckt.description, ckt.load_type
-            )
-            phase_kva_values = []
-        note_val = "" if is_spare else "1"
-        type_val = "" if is_spare else cb_clean_text(ckt.load_type)
-
-        target[f"{c_desc}{row_idx}"] = desc_text
-        target[f"{c_pole}{row_idx}"] = ckt.poles
-        target[f"{c_trip}{row_idx}"] = cb_clean_text(ckt.breaker_amps)
-        target[f"{c_kva}{row_idx}"] = kva_val
-        target[f"{c_note}{row_idx}"] = note_val
-        target[f"{c_type}{row_idx}"] = type_val
-
-        occupied_slots.add((side, row_idx))
-
-        if ckt.poles and ckt.poles > 1:
-            for i in range(1, ckt.poles):
-                ext_row = row_idx + i
-                if ext_row <= max_row:
-                    target[f"{c_desc}{ext_row}"] = "---"
-                    target[f"{c_pole}{ext_row}"] = "-"
-                    target[f"{c_trip}{ext_row}"] = "-"
-                    if use_extracted_kva:
-                        ext_kva_val = phase_kva_values[i] if i < len(phase_kva_values) else ""
-                    else:
-                        ext_kva_val = kva_val
-                    target[f"{c_kva}{ext_row}"] = ext_kva_val
-                    target[f"{c_type}{ext_row}"] = type_val
-                    target[f"{c_note}{ext_row}"] = note_val
-                    occupied_slots.add((side, ext_row))
-
-    wb.save(workbook_path)
-    return safe_name
 
 # File lists and manifests handed to CAD scripts live here. Nothing tracks when a
 # script finishes reading them, so files older than a day are pruned instead.
@@ -4402,70 +2758,59 @@ def find_plot_style_table(acad_path, style_name=PUBLISH_PLOT_STYLE_NAME):
     return {"status": "missing", "searched": searched, "year": year}
 
 
-# --- GitHub API answers kept on disk ---
-class GitHubRateLimitError(Exception):
-    """GitHub refused a request because this network used up its anonymous hourly allowance."""
-
-
-def _github_rate_limit_message(response):
-    """The user-facing explanation for a rate-limited response, or '' if it is not one."""
-    status = getattr(response, "status_code", 0)
-    if status not in (403, 429):
-        return ""
-    headers = getattr(response, "headers", None) or {}
-    try:
-        remaining = str(headers.get("X-RateLimit-Remaining", "")).strip()
-        reset = int(str(headers.get("X-RateLimit-Reset", "")).strip())
-    except (AttributeError, TypeError, ValueError):
-        remaining, reset = "", 0
-    try:
-        mentions_limit = "rate limit" in str(getattr(response, "text", "")).lower()
-    except Exception:
-        mentions_limit = False
-    if status != 429 and remaining != "0" and not mentions_limit:
-        return ""
-    retry = "Try again in a little while."
-    if reset > 0:
-        try:
-            retry = "Try again after " + datetime.datetime.fromtimestamp(reset).strftime("%I:%M %p").lstrip("0") + "."
-        except (OverflowError, OSError, ValueError):
-            pass
-    return (
-        "GitHub is limiting how often this network can look up releases "
-        "(everyone on it shares a small hourly allowance). " + retry
-    )
-
-
-def _read_github_api_cache():
-    try:
-        with open(GITHUB_API_CACHE_FILE, "r", encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return {}
-    entries = data.get("entries") if isinstance(data, dict) else None
-    return entries if isinstance(entries, dict) else {}
-
-
-def _remember_github_api_answer(url, payload, fetched_at):
-    """Saves a GitHub answer. A cache that cannot be written is never a reason to fail."""
-    try:
-        with _GITHUB_API_CACHE_LOCK:
-            entries = _read_github_api_cache()
-            entries[url] = {"fetchedAt": fetched_at, "payload": payload}
-            newest = sorted(
-                entries.items(),
-                key=lambda item: item[1].get("fetchedAt", 0) if isinstance(item[1], dict) else 0,
-                reverse=True,
-            )[:GITHUB_API_CACHE_MAX_ENTRIES]
-            temporary = f"{GITHUB_API_CACHE_FILE}.tmp"
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump({"entries": dict(newest)}, handle)
-            os.replace(temporary, GITHUB_API_CACHE_FILE)
-    except Exception as exc:
-        logging.debug("Could not save the GitHub answer for %s: %s", url, exc)
-
-
 # --- API Class ---
+
+
+
+GEMINI_GENERATE_CONTENT_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+def _gemini_generate_content(api_key, model, contents, generation_config=None, tools=None, timeout_ms=120000):
+    """Call Gemini REST generateContent directly via requests (no google-genai SDK or pydantic)."""
+    clean_model = str(model or "").strip().removeprefix("models/")
+    url = GEMINI_GENERATE_CONTENT_URL.format(model=clean_model)
+    payload = {"contents": contents}
+    if generation_config:
+        payload["generationConfig"] = generation_config
+    if tools:
+        payload["tools"] = tools
+    timeout_s = max(10.0, float(timeout_ms or 120000) / 1000.0)
+    resp = requests.post(
+        url,
+        headers={
+            "x-goog-api-key": str(api_key or "").strip(),
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=timeout_s,
+    )
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            err_body = resp.json()
+            err = err_body.get("error") if isinstance(err_body, dict) else None
+            if isinstance(err, dict):
+                status_text = str(err.get("status") or "").strip()
+                msg_text = str(err.get("message") or "").strip()
+                detail = f"{status_text}: {msg_text}".strip(": ")
+        except Exception:
+            detail = (resp.text or "").strip()[:400]
+        raise RuntimeError(f"{resp.status_code} {detail}".strip())
+    data = resp.json()
+    candidates = data.get("candidates") if isinstance(data, dict) else None
+    raw_parts = []
+    if isinstance(candidates, list) and candidates:
+        content = candidates[0].get("content") if isinstance(candidates[0], dict) else None
+        if isinstance(content, dict) and isinstance(content.get("parts"), list):
+            raw_parts = content["parts"]
+    parts = [
+        SimpleNamespace(text=p.get("text"))
+        for p in raw_parts
+        if isinstance(p, dict) and "text" in p
+    ]
+    text = "".join(p.text for p in parts if isinstance(p.text, str)) or None
+    return SimpleNamespace(text=text, parts=parts, raw=data)
+
 
 
 class Api:
@@ -4496,7 +2841,16 @@ class Api:
         return self._submittal_reviews.cancel(job)
 
     def suggest_submittal_files(self, root, name="", attachments=None):
-        return review_context.suggest_submittals(root, name or "", attachments or [])
+        return review_context.suggest_submittals(
+            root, name or "", attachments or [], discipline=self._active_discipline())
+
+    def _active_discipline(self):
+        """The header's active discipline (M/E/P) for tools and the AI assistant."""
+        try:
+            return self._primary_discipline_from_settings(self.get_user_settings())
+        except Exception:
+            logging.warning("Could not read the active discipline; using Electrical.", exc_info=True)
+            return 'Electrical'
 
     def suggest_command_tool(self, query, tools):
         """Score only the supplied tool descriptions. No project state or execution."""
@@ -4601,7 +2955,8 @@ class Api:
                 raise ValueError(f"Choose an accessible supported source file ({p.name}).")
             sources.append(p)
         key = "" if self.test_mode else self._resolve_panel_schedule_api_key()
-        return review_context.select(root, kind, notes, sources, key, ARCH_SET_DECISION_URL)
+        return review_context.select(root, kind, notes, sources, key, ARCH_SET_DECISION_URL,
+                                     discipline=self._active_discipline())
 
     def pick_review_references(self, root=""):
         return list(self._create_file_dialog(
@@ -4611,26 +2966,22 @@ class Api:
     def suggest_review_references(self, pdf, root, focus, review_type, selection=None):
         sources = submittal_reviews.review_sources(pdf, review_type, selection)
         key = "" if self.test_mode else self._resolve_panel_schedule_api_key()
-        return review_context.select(root, review_type, focus, sources, key, ARCH_SET_DECISION_URL)
+        return review_context.select(root, review_type, focus, sources, key, ARCH_SET_DECISION_URL,
+                                     discipline=self._active_discipline())
 
     def start_submittal_review(self, project, deliverable, pdf, root, focus, agent,
                                 review_type="Submittal", selection=None, approved=None, preset=""):
         key = "" if self.test_mode or approved is not None else self._resolve_panel_schedule_api_key()
         return self._submittal_reviews.start(project, deliverable, pdf, root, focus, agent, review_type, selection,
-                                             key, ARCH_SET_DECISION_URL, approved, preset=preset or "")
+                                             key, ARCH_SET_DECISION_URL, approved, preset=preset or "",
+                                             discipline=self._active_discipline())
 
     def open_submittal_review(self, job):
         self._submittal_reviews.open(job)
 
     # --- FIX: Removed self.window from __init__ to prevent circular reference ---
     def __init__(self):
-        # --- Configuration for Bundle Management ---
-        self.github_repo = "jacobhusband/ElectricalCommands"
-        # AutoCAD plugin releases are tracked in a separate repo; resolved dynamically.
-        self.release_tag = None
         self.app_version = APP_VERSION
-        self.app_update_repo = APP_UPDATE_REPO
-        self.app_installer_name = APP_INSTALLER_NAME
         self.app_portable_archive_name = APP_PORTABLE_ARCHIVE_NAME
 
         appdata_path = os.getenv('APPDATA')
@@ -4669,614 +3020,11 @@ class Api:
         # disposed Form.
         self._dialog_lock = threading.RLock()
         self._application_closing = threading.Event()
-        self._symbol_counter_service = None
         if self.test_mode:
             logging.info(
                 "Api initialized in ACIES_TEST_MODE. CAD tools run in deterministic validation mode.")
 
-    def _get_symbol_counter_service(self):
-        service = getattr(self, "_symbol_counter_service", None)
-        if service is None:
-            service = symbol_counter_module.SymbolCounterService(get_app_data_path("symbol-counter-cache"))
-            self._symbol_counter_service = service
-        return service
-
-    def prepare_symbol_count_documents(self, pdf_paths):
-        """Open one or more PDF drawing sets for an interactive count session."""
-        try:
-            data = self._get_symbol_counter_service().prepare_documents(pdf_paths or [])
-            return {'status': 'success', 'data': data}
-        except symbol_counter_module.SymbolCounterError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.exception("Failed to prepare symbol-count documents")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_symbol_count_page(self, session_id, page_id):
-        """Render one PDF page and return it as a browser-safe image."""
-        try:
-            data = self._get_symbol_counter_service().get_page(session_id, page_id)
-            return {'status': 'success', 'data': data}
-        except symbol_counter_module.SymbolCounterError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.exception("Failed to render symbol-count page")
-            return {'status': 'error', 'message': str(e)}
-
-    def count_pdf_symbols(self, session_id, request):
-        """Find instances matching a user-selected PDF symbol."""
-        try:
-            data = self._get_symbol_counter_service().count(session_id, request or {})
-            return {'status': 'success', 'data': data}
-        except symbol_counter_module.SymbolCounterError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.exception("PDF symbol matching failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def export_symbol_count_results(self, session_id, symbols, output_path=None):
-        """Export reviewed symbol quantities and their audit trail to Excel."""
-        try:
-            service = self._get_symbol_counter_service()
-            if not output_path:
-                defaults = service.get_export_defaults(session_id)
-                output_path = self._create_file_dialog(
-                    webview.FileDialog.SAVE,
-                    directory=defaults['directory'],
-                    save_filename=defaults['filename'],
-                    file_types=('Excel Files (*.xlsx)',),
-                )
-                if not output_path:
-                    return {'status': 'cancelled'}
-                if isinstance(output_path, (list, tuple)):
-                    output_path = output_path[0] if output_path else None
-            data = service.export_results(session_id, symbols or [], output_path)
-            return {'status': 'success', 'data': data}
-        except symbol_counter_module.SymbolCounterError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.exception("Failed to export symbol-count results")
-            return {'status': 'error', 'message': str(e)}
-
-    def close_symbol_count_session(self, session_id):
-        try:
-            self._get_symbol_counter_service().close_session(session_id)
-            return {'status': 'success'}
-        except Exception as e:
-            logging.warning("Failed to close symbol-count session: %s", e)
-            return {'status': 'error', 'message': str(e)}
-
-    # --- Panel Schedule Export (Excel workbook -> text data) ---
-    def export_panel_schedule_files(self, paths, include_hidden=False):
-        """Read the panel schedule sheets of each selected workbook as text data."""
-        try:
-            paths = [str(path).strip() for path in (paths or []) if str(path or '').strip()]
-            if not paths:
-                return {'status': 'error', 'message': 'Select at least one Excel workbook.'}
-            files = panel_export_module.export_files(paths, bool(include_hidden))
-            return {'status': 'success', 'files': files}
-        except Exception as e:
-            logging.exception("Panel schedule export failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def save_panel_schedule_export(self, content, default_name, file_type='md'):
-        """Ask where to save exported panel schedule text, then write it as UTF-8."""
-        try:
-            ext = 'json' if str(file_type or '').lower().lstrip('.') == 'json' else 'md'
-            name = re.sub(r'[<>:"/\\|?*]+', '_', str(default_name or 'panel schedules')).strip() or 'panel schedules'
-            if not name.lower().endswith(f'.{ext}'):
-                name = f'{name}.{ext}'
-            output_path = self._create_file_dialog(
-                webview.FileDialog.SAVE,
-                directory=get_default_documents_dir(),
-                save_filename=name,
-                file_types=(('JSON (*.json)',) if ext == 'json' else ('Markdown (*.md)', 'Text (*.txt)')),
-            )
-            if not output_path:
-                return {'status': 'cancelled'}
-            if isinstance(output_path, (list, tuple)):
-                output_path = output_path[0] if output_path else None
-            if not output_path:
-                return {'status': 'cancelled'}
-            with open(output_path, 'w', encoding='utf-8', newline='\n') as handle:
-                handle.write(str(content or ''))
-            return {'status': 'success', 'path': str(output_path)}
-        except Exception as e:
-            logging.exception("Failed to save panel schedule export")
-            return {'status': 'error', 'message': str(e)}
-
-    # --- Panel Schedule AI Studio (Gemini 4 Hydrogen) ---
-    def _get_panel_studio_temp_dir(self):
-        studio_dir = getattr(self, "_panel_studio_temp_dir", None)
-        if not studio_dir or not os.path.isdir(studio_dir):
-            studio_dir = tempfile.mkdtemp(prefix="acies_panel_studio_")
-            self._panel_studio_temp_dir = studio_dir
-        return Path(studio_dir)
-
-    def panel_studio_get_status(self):
-        """Report model info, local ONNX pre-filter status, and API key availability."""
-        try:
-            api_key = self._resolve_panel_schedule_api_key()
-            prefilter = panel_prefilter_module.get_prefilter_status(get_app_data_dir())
-            return {
-                'status': 'success',
-                'model': panel_ai_module.GEMINI_HYDROGEN_MODEL,
-                'hasApiKey': bool(api_key),
-                'templateAvailable': CB_TEMPLATE_PATH.exists(),
-                'prefilter': prefilter,
-            }
-        except Exception as e:
-            logging.exception("Panel studio status failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_start_prefilter(self, payload):
-        """Run local zero-shot ONNX photo pre-filtering ($0 tokens) in a background thread.
-
-        Optionally chains directly into ``gemini-decision-2`` on ONLY the surviving
-        panel candidates (using EXIF + dropped non-panel gap cues to split panels).
-        """
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            paths = list(payload.get('paths') or [])
-            folder_path = str(payload.get('folderPath') or '').strip()
-            if folder_path:
-                paths.append(folder_path)
-            if not paths:
-                return {'status': 'error', 'message': 'Choose a survey photo folder or select photos first.'}
-
-            sensitivity = str(payload.get('sensitivity') or 'balanced')
-            dedupe = bool(payload.get('dedupe', True))
-            refine_with_decision = bool(payload.get('refineWithDecision', True))
-            split_panels = bool(payload.get('splitPanels', True))
-            api_key = self._resolve_panel_schedule_api_key() if refine_with_decision else ''
-
-            lock, jobs = self._ensure_panel_studio_jobs()
-            with lock:
-                if len(jobs) > 10:
-                    completed_ids = [jid for jid, rec in jobs.items() if rec.get('status') != 'running']
-                    for jid in completed_ids[:-4]:
-                        jobs.pop(jid, None)
-                job_id = f"psa_pf_{uuid.uuid4().hex[:10]}"
-                jobs[job_id] = {
-                    'jobId': job_id,
-                    'status': 'running',
-                    'progress': 5,
-                    'message': 'Starting local ONNX vision pre-filter ($0 tokens)...',
-                    'startedAt': time.time(),
-                    'finishedAt': None,
-                    'result': None,
-                    'error': '',
-                }
-
-            app_data_dir = get_app_data_dir()
-
-            def _on_progress(info):
-                with lock:
-                    rec = jobs.get(job_id)
-                    if not rec or rec.get('status') != 'running':
-                        return
-                    if isinstance(info, dict):
-                        raw_pct = int(info.get('progress') or 0)
-                        scaled = int(raw_pct * (0.78 if refine_with_decision else 0.98))
-                        rec['progress'] = max(rec['progress'], min(96, scaled))
-                        if info.get('message'):
-                            rec['message'] = str(info['message'])
-
-            def _worker():
-                try:
-                    pf_result = panel_prefilter_module.prefilter_survey_photos(
-                        paths=paths,
-                        app_data_dir=app_data_dir,
-                        sensitivity=sensitivity,
-                        dedupe=dedupe,
-                        progress_callback=_on_progress,
-                    )
-                    kept = pf_result.get('kept') or []
-                    decision_result = None
-                    decision_warning = ''
-
-                    if refine_with_decision and kept and api_key:
-                        with lock:
-                            rec = jobs.get(job_id)
-                            if rec is not None:
-                                rec['progress'] = 84
-                                rec['message'] = (
-                                    f'Local filter kept {len(kept)} of {pf_result["stats"]["totalScanned"]} photos. '
-                                    'Refining buckets & splitting panels with gemini-decision-2...'
-                                )
-                        try:
-                            decision_result = panel_ai_module.sort_survey_photos_with_decision_api(
-                                sources=kept,
-                                api_key=api_key,
-                                split_panels=split_panels,
-                            )
-                        except Exception as exc:
-                            logging.warning("Decision API refinement after prefilter failed: %s", exc)
-                            decision_warning = (
-                                f"Local ONNX filter succeeded, but gemini-decision-2 refinement failed ({exc}). "
-                                "Using local ONNX bucket suggestions instead."
-                            )
-
-                    final_result = {
-                        **pf_result,
-                        'decisionResult': decision_result,
-                        'decisionWarning': decision_warning,
-                    }
-                    with lock:
-                        rec = jobs.get(job_id)
-                        if rec is not None:
-                            rec['status'] = 'success'
-                            rec['progress'] = 100
-                            rec['finishedAt'] = time.time()
-                            rec['result'] = final_result
-                            st = pf_result['stats']
-                            rec['message'] = (
-                                f"Scanned {st['totalScanned']} photos locally → kept {st['keptCount']} panel "
-                                f"candidates, filtered {st['droppedCount']}."
-                            )
-                except Exception as exc:
-                    logging.exception("Background local pre-filter failed")
-                    with lock:
-                        rec = jobs.get(job_id)
-                        if rec is not None:
-                            rec['status'] = 'error'
-                            rec['progress'] = 100
-                            rec['finishedAt'] = time.time()
-                            rec['error'] = str(exc)
-                            rec['message'] = str(exc)
-
-            threading.Thread(target=_worker, name=f"panel-prefilter-{job_id}", daemon=True).start()
-            return {'status': 'started', 'jobId': job_id}
-        except Exception as e:
-            logging.exception("Failed to start local photo pre-filter")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_inspect_sources(self, paths=None, uploads=None):
-        """Inspect photos (JPG/PNG/HEIC) and PDF drawings into selectable source items."""
-        try:
-            result = panel_ai_module.inspect_sources(
-                paths=paths or [],
-                uploads=uploads or [],
-                temp_dir=self._get_panel_studio_temp_dir(),
-            )
-            return {'status': 'success', **result}
-        except Exception as e:
-            logging.exception("Panel studio source inspection failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_render_source(self, source):
-        """Render a high-resolution viewer preview data URL for a PDF page or image."""
-        try:
-            data_url = panel_ai_module.render_source_viewer_image(source or {})
-            return {'status': 'success', 'viewerDataUrl': data_url}
-        except Exception as e:
-            logging.exception("Panel studio source render failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_crop_source(self, payload):
-        """Create a full-resolution cropped image from a source photo or PDF page."""
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            item = panel_ai_module.crop_source_image(
-                source=payload.get('source') or {},
-                rect=payload.get('rect') or {},
-                temp_dir=self._get_panel_studio_temp_dir(),
-                rotation=int(payload.get('rotation') or 0),
-                role=str(payload.get('role') or ''),
-            )
-            return {'status': 'success', 'item': item}
-        except Exception as e:
-            logging.exception("Panel studio image crop failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_auto_sort_photos(self, payload):
-        """Fast auto-bucketing of raw site survey photos using gemini-decision-2."""
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            sources = payload.get('sources') or []
-            split_panels = bool(payload.get('splitPanels', False))
-            api_key = self._resolve_panel_schedule_api_key()
-            result = panel_ai_module.sort_survey_photos_with_decision_api(
-                sources=sources,
-                api_key=api_key,
-                split_panels=split_panels,
-            )
-            return {'status': 'success', **result}
-        except Exception as e:
-            logging.exception("Panel studio auto-sort failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def _ensure_panel_studio_jobs(self):
-        lock = getattr(self, "_panel_studio_jobs_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            self._panel_studio_jobs_lock = lock
-        jobs = getattr(self, "_panel_studio_jobs", None)
-        if jobs is None:
-            jobs = {}
-            self._panel_studio_jobs = jobs
-        return lock, jobs
-
-    def panel_studio_start_analyze(self, payload):
-        """Start Gemini 4 Hydrogen extraction in a non-blocking background thread."""
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            api_key = self._resolve_panel_schedule_api_key()
-            if not api_key:
-                return {
-                    'status': 'error',
-                    'message': (
-                        'Google Gemini API key is not configured. Add your free Google AI Studio key '
-                        'in Settings (or set GEMINI_API_KEY in .env).'
-                    ),
-                }
-            groups = payload.get('groups')
-            sources = payload.get('sources') or []
-            if not ((isinstance(groups, list) and groups) or sources):
-                return {
-                    'status': 'error',
-                    'message': 'Add at least one photo or PDF page to analyze.',
-                }
-
-            self._ensure_aiohttp()
-            lock, jobs = self._ensure_panel_studio_jobs()
-
-            with lock:
-                for existing in jobs.values():
-                    if existing.get('status') == 'running':
-                        return {
-                            'status': 'already_running',
-                            'jobId': existing['jobId'],
-                            'message': existing.get('message') or 'Analysis is already running in the background.',
-                        }
-                # Prune old completed jobs to keep memory lean
-                if len(jobs) > 10:
-                    completed_ids = [jid for jid, rec in jobs.items() if rec.get('status') != 'running']
-                    for jid in completed_ids[:-4]:
-                        jobs.pop(jid, None)
-
-                job_id = f"psa_job_{uuid.uuid4().hex[:10]}"
-                job_record = {
-                    'jobId': job_id,
-                    'status': 'running',
-                    'progress': 8,
-                    'message': 'Starting Gemini 4 Hydrogen extraction in background...',
-                    'startedAt': time.time(),
-                    'finishedAt': None,
-                    'result': None,
-                    'error': '',
-                }
-                jobs[job_id] = job_record
-
-            payload_copy = deepcopy(payload)
-
-            def _update_progress(info):
-                with lock:
-                    rec = jobs.get(job_id)
-                    if not rec or rec.get('status') != 'running':
-                        return
-                    if isinstance(info, dict):
-                        if 'progress' in info:
-                            rec['progress'] = info['progress']
-                        if info.get('message'):
-                            rec['message'] = str(info['message'])
-
-            def _worker():
-                try:
-                    grp_list = payload_copy.get('groups')
-                    if isinstance(grp_list, list) and grp_list:
-                        result = panel_ai_module.analyze_panel_groups_with_hydrogen(
-                            groups=grp_list,
-                            api_key=api_key,
-                            progress_callback=_update_progress,
-                        )
-                    else:
-                        result = panel_ai_module.analyze_sources_with_hydrogen(
-                            sources=payload_copy.get('sources') or [],
-                            api_key=api_key,
-                            mode=str(payload_copy.get('mode') or 'auto'),
-                            panel_name_hint=str(payload_copy.get('panelNameHint') or ''),
-                        )
-                    with lock:
-                        rec = jobs.get(job_id)
-                        if rec is not None:
-                            rec['status'] = 'success'
-                            rec['progress'] = 100
-                            rec['finishedAt'] = time.time()
-                            rec['result'] = result
-                            panel_count = len(result.get('panels') or [])
-                            rec['message'] = f'Extracted {panel_count} panel schedule(s). Ready to review.'
-                except Exception as exc:
-                    logging.exception("Background Panel Studio AI analysis failed")
-                    with lock:
-                        rec = jobs.get(job_id)
-                        if rec is not None:
-                            rec['status'] = 'error'
-                            rec['progress'] = 100
-                            rec['finishedAt'] = time.time()
-                            rec['error'] = str(exc)
-                            rec['message'] = str(exc)
-
-            worker = threading.Thread(target=_worker, name=f"panel-studio-{job_id}", daemon=True)
-            worker.start()
-            return {'status': 'started', 'jobId': job_id}
-        except Exception as e:
-            logging.exception("Failed to start background Panel Studio analysis")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_get_job_status(self, job_id):
-        """Poll status/progress/result of a background Panel Studio analysis job."""
-        lock, jobs = self._ensure_panel_studio_jobs()
-        with lock:
-            rec = jobs.get(str(job_id or '').strip())
-            if not rec:
-                return {'status': 'not_found', 'message': 'Background job not found.'}
-            now = time.time()
-            end_ts = rec['finishedAt'] if rec['finishedAt'] is not None else now
-            elapsed = max(0, int(round(end_ts - rec['startedAt'])))
-            response = {
-                'status': rec['status'],
-                'jobId': rec['jobId'],
-                'progress': rec['progress'],
-                'message': rec['message'],
-                'elapsedSeconds': elapsed,
-            }
-            if rec['status'] == 'success':
-                response['result'] = rec['result']
-            elif rec['status'] == 'error':
-                response['error'] = rec['error']
-            return response
-
-    def panel_studio_analyze(self, payload):
-        """Analyze structured site survey panel groups or as-built PDF pages with Gemini 4 Hydrogen."""
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            api_key = self._resolve_panel_schedule_api_key()
-            self._ensure_aiohttp()
-            groups = payload.get('groups')
-            if isinstance(groups, list) and groups:
-                result = panel_ai_module.analyze_panel_groups_with_hydrogen(
-                    groups=groups,
-                    api_key=api_key,
-                )
-            else:
-                sources = payload.get('sources') or []
-                mode = str(payload.get('mode') or 'auto')
-                panel_name_hint = str(payload.get('panelNameHint') or '')
-                result = panel_ai_module.analyze_sources_with_hydrogen(
-                    sources=sources,
-                    api_key=api_key,
-                    mode=mode,
-                    panel_name_hint=panel_name_hint,
-                )
-            return {'status': 'success', **result}
-        except Exception as e:
-            logging.exception("Panel studio AI analysis failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_estimate_kva(self, panel, overwrite_existing=False):
-        """Fill missing kVA values on active circuits using deterministic ACIES estimates."""
-        try:
-            updated = panel_ai_module.apply_estimated_kva_to_panel(
-                panel or {},
-                overwrite_existing=bool(overwrite_existing),
-            )
-            return {'status': 'success', 'panel': updated}
-        except Exception as e:
-            logging.exception("Panel studio kVA estimate failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_choose_save_path(self, default_name='Panel Schedules.xlsx', fmt='xlsx', default_dir=None):
-        """Prompt the user for a new Excel output path (.xlsx or .xls)."""
-        try:
-            ext = 'xls' if str(fmt or '').lower().lstrip('.') == 'xls' else 'xlsx'
-            clean_name = re.sub(r'[<>:"/\\|?*]+', '_', str(default_name or 'Panel Schedules')).strip() or 'Panel Schedules'
-            if clean_name.lower().endswith(('.xlsx', '.xls')):
-                clean_name = os.path.splitext(clean_name)[0]
-            clean_name = f'{clean_name}.{ext}'
-            directory = self._resolve_dialog_directory(default_dir)
-            file_types = (
-                ('Excel 97-2003 Workbook (*.xls)',)
-                if ext == 'xls'
-                else ('Excel Workbook (*.xlsx)',)
-            )
-            output_path = self._create_file_dialog(
-                self._get_file_dialog_type('SAVE'),
-                directory=directory,
-                save_filename=clean_name,
-                file_types=file_types,
-            )
-            if not output_path:
-                return {'status': 'cancelled'}
-            if isinstance(output_path, (list, tuple)):
-                output_path = output_path[0] if output_path else None
-            if not output_path:
-                return {'status': 'cancelled'}
-            path_str = str(output_path)
-            if not path_str.lower().endswith(f'.{ext}'):
-                path_str = f'{path_str}.{ext}'
-            return {'status': 'success', 'path': path_str}
-        except Exception as e:
-            logging.exception("Panel studio save dialog failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_export_excel(self, payload):
-        """Write reviewed panels into Template.xlsx (new workbook or append to existing)."""
-        try:
-            payload = payload if isinstance(payload, dict) else {}
-            panels = payload.get('panels') or []
-            output_path = str(payload.get('outputPath') or '').strip()
-            mode = 'existing' if str(payload.get('mode') or 'new').lower() == 'existing' else 'new'
-            replace_existing = bool(payload.get('replaceExistingSheets', False))
-            result = panel_ai_module.export_panels_to_excel(
-                panels=panels,
-                output_path=output_path,
-                template_path=CB_TEMPLATE_PATH,
-                mode=mode,
-                replace_existing_sheets=replace_existing,
-                excel_converter=self._convert_excel_workbook,
-            )
-            return {'status': 'success', **result}
-        except Exception as e:
-            logging.exception("Panel studio Excel export failed")
-            return {'status': 'error', 'message': str(e)}
-
-    def panel_studio_open_path(self, path, reveal_in_folder=False):
-        """Open the exported Excel file or reveal it in Windows Explorer."""
-        try:
-            target = os.path.abspath(str(path or '').strip())
-            if not target or not os.path.exists(target):
-                return {'status': 'error', 'message': f'Path not found: {path}'}
-            if reveal_in_folder:
-                subprocess.Popen(['explorer', '/select,', target])
-            else:
-                os.startfile(target)
-            return {'status': 'success'}
-        except Exception as e:
-            logging.exception("Panel studio open path failed")
-            return {'status': 'error', 'message': str(e)}
-
     # --- Application update helpers ---
-    def _github_api_json(self, url, max_age=GITHUB_API_CACHE_FRESH_SECONDS):
-        """GET a GitHub API URL and return its JSON, or None when GitHub answers 404.
-
-        An answer younger than max_age seconds is reused without asking GitHub (pass 0
-        to always ask). If GitHub then refuses or cannot be reached, the last saved
-        answer is returned instead, and only a lookup with nothing saved raises.
-        """
-        now = time.time()
-        with _GITHUB_API_CACHE_LOCK:
-            saved = _read_github_api_cache().get(url)
-        has_saved = isinstance(saved, dict) and "payload" in saved
-        saved_at = 0.0
-        if has_saved:
-            try:
-                saved_at = float(saved.get("fetchedAt") or 0)
-            except (TypeError, ValueError):
-                saved_at = 0.0
-            if max_age and 0 <= now - saved_at < max_age:
-                return saved["payload"]
-
-        try:
-            response = requests.get(url, timeout=10)
-            if response.status_code == 404:
-                return None
-            limit_message = _github_rate_limit_message(response)
-            if limit_message:
-                raise GitHubRateLimitError(limit_message)
-            response.raise_for_status()
-            payload = response.json()
-        except Exception as exc:
-            if not has_saved:
-                raise
-            logging.warning(
-                "GitHub lookup for %s failed (%s); using the answer saved %d minutes ago.",
-                url, exc, max(0, int((now - saved_at) // 60)))
-            return saved["payload"]
-
-        _remember_github_api_answer(url, payload, now)
-        return payload
-
     def _is_portable_install(self):
         """Return True when running from a frozen portable folder (no Inno Setup uninstaller)."""
         if not getattr(sys, "frozen", False):
@@ -5450,329 +3198,274 @@ try {{
 }}
 """
 
-    def _fetch_latest_release(self, max_age=GITHUB_API_CACHE_FRESH_SECONDS):
-        """Fetch latest release metadata for this application.
+    @staticmethod
+    def _app_update_server_dir():
+        """The server folder holding manifest.json and the published portable archives."""
+        return _update_server_dir()
 
-        GitHub returns 404 for /releases/latest when no published release exists,
-        so we fall back to the first item from /releases.
+    @staticmethod
+    def _current_server_build_id():
+        """The server build this copy runs from, or "" when the launcher did not unpack it.
+
+        The server launcher unpacks each build into ...\\server-cache\\versions\\<buildId>\\.
         """
-        endpoints = [
-            f"{GITHUB_API_BASE}/repos/{self.app_update_repo}/releases/latest",
-            f"{GITHUB_API_BASE}/repos/{self.app_update_repo}/releases?per_page=1"
-        ]
+        if not getattr(sys, "frozen", False):
+            return ""
+        exe_dir = Path(sys.executable).resolve().parent
+        if exe_dir.parent.name.lower() != "versions":
+            return ""
+        build_id = exe_dir.name
+        return build_id if _APP_UPDATE_BUILD_ID_RE.match(build_id) else ""
 
-        data = None
-        last_error = None
+    def _app_update_kind(self):
+        """How this copy is updated: through the server launcher, or in place from the server zip."""
+        if not getattr(sys, "frozen", False):
+            return "source"
+        if self._current_server_build_id():
+            return "launcher"
+        return "portable" if self._is_portable_install() else "installed"
 
-        for url in endpoints:
-            try:
-                payload = self._github_api_json(url, max_age=max_age)
-                if payload is None:
-                    continue
-                data = payload[0] if isinstance(
-                    payload, list) and payload else payload
-                if data:
-                    break
-            except GitHubRateLimitError:
-                # The second endpoint would be refused too, and "no release" would be false.
-                raise
-            except Exception as e:
-                last_error = e
+    def _read_app_update_manifest(self):
+        """Read the manifest publish_server.ps1 writes; raise a readable error when it can't."""
+        server_dir = self._app_update_server_dir()
+        manifest_path = server_dir / APP_UPDATE_MANIFEST_NAME
+        try:
+            with open(manifest_path, "r", encoding="utf-8-sig") as handle:
+                manifest = json.load(handle)
+        except FileNotFoundError as exc:
+            if server_dir.is_dir():
+                raise ValueError(
+                    f"No update has been published to {server_dir} yet."
+                ) from exc
+            raise _update_server_unreachable(server_dir) from exc
+        except OSError as exc:
+            raise _update_server_unreachable(server_dir, exc) from exc
+        except ValueError as exc:
+            raise ValueError(f"The update manifest at {manifest_path} could not be read.") from exc
 
-        if not data:
-            raise Exception(
-                "No published releases found for the updater repo. "
-                "Publish a release on GitHub so the updater can find it."
-            ) from last_error
-
-        tag_name = data.get('tag_name') or ''
-        latest_version = _normalize_version(tag_name)
-
-        installer_name = getattr(self, 'app_installer_name', APP_INSTALLER_NAME).lower()
-        portable_name = getattr(
-            self, 'app_portable_archive_name', APP_PORTABLE_ARCHIVE_NAME
-        ).lower()
-        installer_asset = None
-        portable_asset = None
-        for a in data.get('assets', []):
-            name = (a.get('name') or '').lower()
-            if name == installer_name:
-                installer_asset = a
-            elif name == portable_name:
-                portable_asset = a
-
-        is_portable = self._is_portable_install()
-        selected_asset = portable_asset if is_portable else installer_asset
-        download_url = selected_asset.get('browser_download_url') if selected_asset else None
-
+        if not isinstance(manifest, dict):
+            manifest = {}
+        version = _normalize_version(manifest.get("version"))
+        build_id = str(manifest.get("buildId") or "").strip()
+        zip_name = str(manifest.get("zipFile") or "").strip()
+        sha256 = str(manifest.get("sha256") or "").strip().lower()
+        try:
+            zip_bytes = max(0, int(manifest.get("zipBytes") or 0))
+        except (TypeError, ValueError):
+            zip_bytes = 0
+        if (
+            not version
+            or not _APP_UPDATE_BUILD_ID_RE.match(build_id)
+            or not _APP_UPDATE_ZIP_NAME_RE.match(zip_name)
+            or not re.fullmatch(r"[0-9a-f]{64}", sha256)
+        ):
+            raise ValueError(
+                f"The update manifest at {manifest_path} is incomplete. "
+                "Republish with build-config\\publish_server.ps1."
+            )
         return {
-            'tag': tag_name,
-            'latest_version': latest_version,
-            'download_url': download_url,
-            # GitHub reports a "sha256:<hex>" digest for release assets.
-            'digest': (selected_asset.get('digest') or '') if selected_asset else '',
-            'update_kind': 'portable' if is_portable else 'installer',
-            'installer_download_url': installer_asset.get('browser_download_url') if installer_asset else None,
-            'installer_digest': (installer_asset.get('digest') or '') if installer_asset else '',
-            'portable_download_url': portable_asset.get('browser_download_url') if portable_asset else None,
-            'portable_digest': (portable_asset.get('digest') or '') if portable_asset else '',
-            'release_notes': data.get('body') or '',
-            'html_url': data.get('html_url') or ''
+            "server_dir": str(server_dir),
+            "version": version,
+            "build_id": build_id,
+            "zip_path": str(server_dir / zip_name),
+            "zip_bytes": zip_bytes,
+            "sha256": sha256,
         }
 
     def get_app_update_status(self, force=False):
-        """Check GitHub for a newer installer or portable archive.
+        """Compare this copy with the build published on the office server.
 
-        force skips the saved answer: a person who just clicked "check for updates"
-        expects the news from GitHub now, not from a few minutes ago.
+        The manifest is a small file on the office server, so every check reads it afresh;
+        force is accepted for the page's manual check and needs no special handling.
+        A copy opened through the server launcher compares build IDs, so a republished
+        build with an unchanged version still counts as an update, just as the launcher
+        treats it on the next start.
         """
         try:
-            release = self._fetch_latest_release(
-                max_age=0 if force else GITHUB_API_CACHE_FRESH_SECONDS)
-            latest_version = release['latest_version']
-            download_url = release['download_url']
-            update_available = bool(download_url) and _is_remote_newer(
-                latest_version, self.app_version)
+            manifest = self._read_app_update_manifest()
+            kind = self._app_update_kind()
+            current_build = self._current_server_build_id() if kind == "launcher" else ""
+            if kind == "source":
+                update_available = False
+            elif current_build:
+                update_available = current_build.lower() != manifest["build_id"].lower()
+            else:
+                update_available = _is_remote_newer(manifest["version"], self.app_version)
             return {
                 'status': 'success',
                 'current_version': self.app_version,
-                'latest_version': latest_version,
+                'current_build': current_build,
+                'latest_version': manifest['version'],
+                'latest_build': manifest['build_id'],
                 'update_available': update_available,
-                'download_url': download_url,
-                'update_kind': release.get('update_kind', 'installer'),
-                'release_notes': release['release_notes'],
-                'release_page': release['html_url'],
+                'update_kind': kind,
+                'update_source': manifest['server_dir'],
             }
         except Exception as e:
-            logging.error(f"Update check failed: {e}")
+            logging.warning("Update check failed: %s", e)
             return {
                 'status': 'error',
                 'message': str(e),
-                'rateLimited': isinstance(e, GitHubRateLimitError),
                 'current_version': self.app_version
             }
 
     def _fetch_latest_bundle_release(self):
-        """Fetch latest AutoCAD plugin release (or latest tag as fallback)."""
-        endpoints = [
-            f"{GITHUB_API_BASE}/repos/{self.github_repo}/releases/latest",
-            f"{GITHUB_API_BASE}/repos/{self.github_repo}/releases?per_page=1"
-        ]
-
-        data = None
-        last_error = None
-
-        for url in endpoints:
-            try:
-                payload = self._github_api_json(url)
-                if payload is None:
-                    continue
-                data = payload[0] if isinstance(
-                    payload, list) and payload else payload
-                if data:
-                    break
-            except GitHubRateLimitError:
-                # Every other lookup would be refused too, and "no release" would be false.
-                raise
-            except Exception as e:
-                last_error = e
-
-        if data:
-            return {
-                'tag': data.get('tag_name') or '',
-                'assets': data.get('assets', []),
-                'release_notes': data.get('body') or '',
-                'html_url': data.get('html_url') or ''
-            }
-
-        # Fallback: look at tags if no releases are published yet.
+        """The ribbon on offer: the pinned archive in the update server folder, if it is there."""
+        archive = _office_ribbon_archive()
         try:
-            tags = self._github_api_json(
-                f"{GITHUB_API_BASE}/repos/{self.github_repo}/tags?per_page=1")
-            if isinstance(tags, list) and tags:
-                tag_name = tags[0].get('name') or ''
-                release_data = {}
-                try:
-                    release_data = self._github_api_json(
-                        f"{GITHUB_API_BASE}/repos/{self.github_repo}/releases/tags/{tag_name}"
-                    ) or {}
-                except Exception as inner:
-                    logging.warning(
-                        f"Could not fetch release data for tag {tag_name}: {inner}")
-
-                return {
-                    'tag': tag_name,
-                    'assets': release_data.get('assets', []),
-                    'release_notes': release_data.get('body', ''),
-                    'html_url': release_data.get('html_url', '')
-                }
-        except GitHubRateLimitError:
-            raise
-        except Exception as e:
-            last_error = e
-
-        raise Exception(
-            "No published AutoCAD plugin releases or tags found in the plugin repository."
-        ) from last_error
+            available = archive.is_file()
+        except OSError:
+            available = False
+        if not available:
+            try:
+                reachable = archive.parent.is_dir()
+            except OSError:
+                reachable = False
+            if reachable:
+                raise ValueError(f"{OFFICE_RIBBON_FILE} has not been copied to {archive.parent} yet.")
+            raise _update_server_unreachable(archive.parent)
+        return {"tag": OFFICE_RIBBON_TAG, "assets": [{"name": OFFICE_RIBBON_FILE}]}
 
     def download_and_install_app_update(self, download_url=None):
-        """Download the newest release asset and update the app (installer or portable in-place).
+        """Update this copy from the build published on the office server.
 
-        download_url is accepted for compatibility with the UI but never used: the
-        release asset location is looked up again here, so nothing running in the page
-        can make the app download and run a different program.
+        download_url is accepted for compatibility with the page but never used: the
+        archive is always the one the server manifest names, checked against the
+        manifest's SHA-256, so nothing running in the page can choose what is installed.
         """
-        is_portable = self._is_portable_install()
-        app_path = sys.executable if getattr(sys, "frozen", False) else None
-        portable_name = getattr(
-            self, "app_portable_archive_name", APP_PORTABLE_ARCHIVE_NAME
-        )
-        asset_name = portable_name if is_portable else self.app_installer_name
-        target = Path(tempfile.gettempdir()) / asset_name
-
-        try:
-            release = self._fetch_latest_release()
-            if is_portable:
-                download_url = str(
-                    release.get('portable_download_url') or release.get('download_url') or ''
-                )
-                digest = str(
-                    release.get('portable_digest') or release.get('digest') or ''
-                ).strip().lower()
-            else:
-                download_url = str(release.get('download_url') or '')
-                digest = str(release.get('digest') or '').strip().lower()
-
-            expected_prefix = f"https://github.com/{self.app_update_repo}/releases/download/"
-            if not download_url.startswith(expected_prefix):
-                return {
-                    'status': 'error',
-                    'message': f'No download URL provided (publish a release asset named {asset_name}).',
-                }
-
-            if is_portable:
-                if not app_path:
-                    return {
-                        'status': 'error',
-                        'message': 'Portable in-place updates require running the packaged executable.',
-                    }
-                app_dir = Path(app_path).resolve().parent
-                probe = app_dir / f".acies-update-write-test-{os.getpid()}"
-                try:
-                    probe.write_text("", encoding="utf-8")
-                    probe.unlink(missing_ok=True)
-                except OSError as exc:
-                    return {
-                        'status': 'error',
-                        'message': (
-                            f'Cannot update portable folder "{app_dir}" because it is not writable ({exc}). '
-                            'Copy the folder to a writable local directory and try again.'
-                        ),
-                    }
-
-            sha256 = hashlib.sha256()
-            with requests.get(download_url, stream=True, timeout=60) as r:
-                r.raise_for_status()
-                with open(target, 'wb') as f:
-                    for chunk in r.iter_content(chunk_size=8192):
-                        if chunk:
-                            f.write(chunk)
-                            sha256.update(chunk)
-
-            if digest.startswith('sha256:') and digest.split(':', 1)[1] != sha256.hexdigest():
-                target.unlink(missing_ok=True)
-                label = "portable archive" if is_portable else "installer"
-                return {
-                    'status': 'error',
-                    'message': f'The downloaded {label} did not match the published release, so it was not run.',
-                }
-
-            if is_portable:
-                try:
-                    self._validate_portable_update_zip(target)
-                except (zipfile.BadZipFile, ValueError, OSError) as exc:
-                    target.unlink(missing_ok=True)
-                    return {
-                        'status': 'error',
-                        'message': f'The downloaded portable update archive was invalid: {exc}',
-                    }
-
-                helper_script_path = Path(tempfile.gettempdir()) / (
-                    f"acies-portable-update-{os.getpid()}-{uuid.uuid4().hex[:8]}.ps1"
-                )
-                show_dialogs = (os.environ.get("ACIES_NONINTERACTIVE") or "").strip() not in ("1", "true", "yes")
-                ps_script = self._build_portable_update_ps_script(
-                    app_pid=os.getpid(),
-                    zip_path=target,
-                    app_dir=app_dir,
-                    exe_path=Path(app_path).resolve(),
-                    relaunch=True,
-                    show_dialogs=show_dialogs,
-                )
-                helper_script_path.write_text(ps_script, encoding="utf-8")
-                subprocess.Popen(
-                    [
-                        "powershell",
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-File",
-                        str(helper_script_path),
-                    ],
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-
-                threading.Thread(
-                    target=lambda: (time.sleep(1), os._exit(0)),
-                    daemon=True,
-                ).start()
-
-                return {
-                    'status': 'success',
-                    'update_kind': 'portable',
-                    'message': 'Updating portable app in place. The app will reopen automatically.',
-                    'archive_path': str(target),
-                }
-
-            # Escape single quotes for PowerShell single-quoted literals so paths
-            # containing $, backticks, or spaces are never interpreted as variables.
-            ps_target = str(target).replace("'", "''")
-            ps_app_path = str(app_path).replace("'", "''") if app_path else ""
-            restart_cmd = f"Start-Process -FilePath '{ps_app_path}'" if ps_app_path else ""
-
-            # Use a small helper process to show a message, run installer (visible), and relaunch app after completion
-            ps_script = (
-                '$msg = "Updating ACIES Scheduler...' + "`n" +
-                'Installer will run and the app will reopen automatically." ; '
-                'Add-Type -AssemblyName PresentationFramework; '
-                '[System.Windows.MessageBox]::Show($msg, "Updating", "OK", "Information") | Out-Null; '
-                f"Start-Process -FilePath '{ps_target}' "
-                f"-ArgumentList '/SILENT /NORESTART /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS' -Wait; "
-                'Start-Sleep -Seconds 2; '
-                f'{restart_cmd}'
-            )
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-WindowStyle",
-                    "Hidden", "-Command", ps_script],
-                creationflags=subprocess.CREATE_NO_WINDOW
-            )
-
-            # Exit current app shortly to free files for installer
-            if app_path:
-                threading.Thread(target=lambda: (
-                    time.sleep(1), os._exit(0)), daemon=True).start()
-
+        kind = self._app_update_kind()
+        if kind == "source":
             return {
-                'status': 'success',
-                'update_kind': 'installer',
-                'message': 'Installer launched. Follow prompts to finish.',
-                'installer_path': str(target)
+                'status': 'error',
+                'message': 'Updates apply to the packaged app; this copy runs from source.',
             }
+        try:
+            manifest = self._read_app_update_manifest()
+            if kind == "launcher":
+                return self._reopen_through_server_launcher(manifest)
+            return self._apply_server_archive_in_place(manifest, kind)
         except Exception as e:
             logging.error(f"Failed to download/install update: {e}")
             return {'status': 'error', 'message': str(e)}
+
+    def _reopen_through_server_launcher(self, manifest):
+        """Close, then reopen through the server launcher, which syncs and starts the new build."""
+        launcher = Path(manifest["server_dir"]).parent / APP_UPDATE_LAUNCHER_NAME
+        if not launcher.is_file():
+            return {
+                'status': 'error',
+                'message': f'The server launcher was not found at {launcher}.',
+            }
+        ps_launcher = str(launcher).replace("'", "''")
+        ps_dir = str(launcher.parent).replace("'", "''")
+        # Wait for this process to exit first, so the launcher can replace the cached
+        # build without fighting over files that are still open.
+        ps_script = (
+            f"Wait-Process -Id {int(os.getpid())} -Timeout 30 -ErrorAction SilentlyContinue; "
+            f"Start-Process -FilePath '{ps_launcher}' -WorkingDirectory '{ps_dir}'"
+        )
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_script],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        threading.Thread(target=lambda: (time.sleep(1), os._exit(0)), daemon=True).start()
+        return {
+            'status': 'success',
+            'update_kind': 'launcher',
+            'message': 'Reopening through the server launcher to install the update.',
+            'launcher_path': str(launcher),
+        }
+
+    def _apply_server_archive_in_place(self, manifest, kind):
+        """Copy the server archive, verify it, and swap it into this app folder with rollback."""
+        app_path = Path(sys.executable).resolve()
+        app_dir = app_path.parent
+        probe = app_dir / f".acies-update-write-test-{os.getpid()}"
+        try:
+            probe.write_text("", encoding="utf-8")
+            probe.unlink(missing_ok=True)
+        except OSError as exc:
+            return {
+                'status': 'error',
+                'message': (
+                    f'Cannot update "{app_dir}" because it is not writable ({exc}). '
+                    f'Open ACIES Scheduler from {Path(manifest["server_dir"]).parent} instead.'
+                ),
+            }
+
+        target = Path(tempfile.gettempdir()) / (
+            f"acies-scheduler-update-{os.getpid()}-{uuid.uuid4().hex[:8]}.zip"
+        )
+        sha256 = hashlib.sha256()
+        try:
+            with open(manifest["zip_path"], "rb") as source, open(target, "wb") as copy:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    copy.write(chunk)
+                    sha256.update(chunk)
+        except FileNotFoundError:
+            target.unlink(missing_ok=True)
+            return {
+                'status': 'error',
+                'message': f'The archive the server manifest names is missing: {manifest["zip_path"]}',
+            }
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+
+        if sha256.hexdigest() != manifest["sha256"]:
+            target.unlink(missing_ok=True)
+            return {
+                'status': 'error',
+                'message': 'The archive copied from the server did not match its published checksum, so it was not installed.',
+            }
+
+        try:
+            self._validate_portable_update_zip(target)
+        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+            target.unlink(missing_ok=True)
+            return {
+                'status': 'error',
+                'message': f'The update archive on the server was invalid: {exc}',
+            }
+
+        helper_script_path = Path(tempfile.gettempdir()) / (
+            f"acies-portable-update-{os.getpid()}-{uuid.uuid4().hex[:8]}.ps1"
+        )
+        show_dialogs = (os.environ.get("ACIES_NONINTERACTIVE") or "").strip() not in ("1", "true", "yes")
+        ps_script = self._build_portable_update_ps_script(
+            app_pid=os.getpid(),
+            zip_path=target,
+            app_dir=app_dir,
+            exe_path=app_path,
+            relaunch=True,
+            show_dialogs=show_dialogs,
+        )
+        helper_script_path.write_text(ps_script, encoding="utf-8")
+        subprocess.Popen(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(helper_script_path),
+            ],
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+
+        threading.Thread(
+            target=lambda: (time.sleep(1), os._exit(0)),
+            daemon=True,
+        ).start()
+
+        return {
+            'status': 'success',
+            'update_kind': kind,
+            'message': 'Updating in place. The app will reopen automatically.',
+            'archive_path': str(target),
+        }
 
     def check_bundle_installed(self, bundle_name):
         """
@@ -5784,6 +3477,8 @@ try {{
 
         bundle_path = os.path.join(self.app_plugins_folder, bundle_name)
         is_installed = os.path.isdir(bundle_path)
+        if bundle_name == COMBINED_PLUGIN_BUNDLE:
+            is_installed = self._ribbon_ready(Path(bundle_path))
 
         logging.info(
             f"Checking for bundle '{bundle_name}': {'Installed' if is_installed else 'Not Installed'}")
@@ -5816,26 +3511,18 @@ try {{
                 if str(name).endswith('.bundle')
             }
 
-            release_tag = BUNDLE_RELEASE_TAG
+            release_tag = OFFICE_RIBBON_TAG
             assets = []
             notice = ''
             try:
                 release_info = self._fetch_latest_bundle_release()
-                self.release_tag = release_info.get('tag') or BUNDLE_RELEASE_TAG
-                release_tag = self.release_tag
+                release_tag = release_info.get('tag') or OFFICE_RIBBON_TAG
                 assets = release_info.get('assets', []) or []
-                if not assets and release_tag:
-                    api_url = f"{GITHUB_API_BASE}/repos/{self.github_repo}/releases/tags/{release_tag}"
-                    tag_payload = self._github_api_json(api_url)
-                    if tag_payload:
-                        assets = tag_payload.get('assets', [])
             except Exception as e:
-                self.release_tag = release_tag
-                if isinstance(e, GitHubRateLimitError):
-                    # Without this the plugins would read "Release asset not published yet".
-                    notice = str(e)
+                # Without this the ribbon would only read "not available" with no reason.
+                notice = str(e)
                 logging.warning(
-                    f"Could not refresh plugin release assets; falling back to known bundle catalog: {e}"
+                    f"Could not find the ACIES Ribbon on the update server; listing installed bundles only: {e}"
                 )
 
             asset_by_bundle = {}
@@ -5847,26 +3534,9 @@ try {{
                 if bundle_name:
                     asset_by_bundle[bundle_name] = asset
 
-            # Once the release (or this PC) has the combined bundle, it stands in for
-            # every per-plugin bundle; those are no longer listed.
-            combined_mode = (
-                COMBINED_PLUGIN_BUNDLE in asset_by_bundle
-                or COMBINED_PLUGIN_BUNDLE in local_bundles
-            )
             legacy_installed = sorted(local_bundles & LEGACY_PLUGIN_BUNDLES)
-
-            bundle_names = [COMBINED_PLUGIN_BUNDLE] if combined_mode else list(KNOWN_PLUGIN_BUNDLES)
-            for bundle_name in sorted(asset_by_bundle):
-                if bundle_name not in bundle_names:
-                    bundle_names.append(bundle_name)
-            for bundle_name in sorted(local_bundles):
-                if bundle_name not in bundle_names:
-                    bundle_names.append(bundle_name)
-            bundle_names = [
-                bundle_name for bundle_name in bundle_names
-                if bundle_name not in HIDDEN_PLUGIN_BUNDLES
-                and not (combined_mode and bundle_name in LEGACY_PLUGIN_BUNDLES)
-            ]
+            bundle_names = [COMBINED_PLUGIN_BUNDLE] + sorted(
+                local_bundles - LEGACY_PLUGIN_BUNDLES - {COMBINED_PLUGIN_BUNDLE})
 
             def read_local_version(name):
                 version_file = os.path.join(self.app_plugins_folder, name, 'version.txt')
@@ -5883,14 +3553,17 @@ try {{
 
                 if is_installed:
                     local_version = read_local_version(bundle_name)
+                    if bundle_name == COMBINED_PLUGIN_BUNDLE:
+                        is_installed = self._ribbon_ready(Path(self.app_plugins_folder) / bundle_name)
                 elif bundle_name == COMBINED_PLUGIN_BUNDLE and legacy_installed:
-                    # The per-plugin bundles on this PC are an older version of this one.
-                    is_installed = True
+                    # Show the previous version without claiming the ribbon is ready.
                     local_version = next(
                         (v for v in map(read_local_version, legacy_installed) if v), None)
 
                 if asset:
-                    if not is_installed:
+                    if bundle_name == COMBINED_PLUGIN_BUNDLE and legacy_installed:
+                        state = 'update_available'
+                    elif not is_installed:
                         state = 'not_installed'
                     elif local_version != release_tag:
                         state = 'update_available'
@@ -5919,7 +3592,7 @@ try {{
             return {'status': 'error', 'message': str(e)}
 
     def install_single_bundle(self, asset):
-        """Downloads, extracts bundle, and writes version.txt."""
+        """Stage the ribbon release and roll back the previous bundles if the swap fails."""
 
         # 1. Safety Check: AutoCAD locks files (DLLs). It must be closed to Update/Install.
         if self._is_autocad_running():
@@ -5930,27 +3603,42 @@ try {{
                 'message': 'AutoCAD is currently running. Please close AutoCAD and try again to prevent file locking errors.'
             }
 
-        asset_name = asset.get('name')
-        download_url = asset.get('browser_download_url')
-        release_tag = self.release_tag or BUNDLE_RELEASE_TAG
-        bundle_name = asset_name.replace(f"-{release_tag}.zip", ".bundle")
-        if bundle_name == asset_name:
-            bundle_name = asset_name.replace(".zip", ".bundle")
+        # Only the name is taken from the page; the archive itself always comes from
+        # the update server and must match the pinned checksum.
+        asset_name = asset.get('name') if isinstance(asset, dict) else None
+        release_tag = OFFICE_RIBBON_TAG
+        bundle_name = COMBINED_PLUGIN_BUNDLE
+        if asset_name != OFFICE_RIBBON_FILE:
+            return {'status': 'error', 'message': 'Expected an ACIES Ribbon release.'}
         extract_path = os.path.join(self.app_plugins_folder, bundle_name)
 
         logging.info(f"Installing bundle: {bundle_name}")
         try:
-            response = requests.get(download_url, stream=True, timeout=30)
-            response.raise_for_status()
+            package = _read_office_ribbon_package()
 
-            os.makedirs(extract_path, exist_ok=True)
-
-            with zipfile.ZipFile(io.BytesIO(response.content)) as z:
-                z.extractall(extract_path)
-
-            # --- NEW: Write version.txt ---
-            with open(os.path.join(extract_path, 'version.txt'), 'w') as f:
-                f.write(release_tag)
+            plugins = Path(self.app_plugins_folder)
+            plugins.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=plugins) as temp:
+                with zipfile.ZipFile(io.BytesIO(package)) as archive:
+                    archive.extractall(temp)
+                staged = Path(temp) / bundle_name
+                if not self._ribbon_ready(staged):
+                    raise ValueError("The release is missing ACIES Ribbon command files.")
+                if (staged / "version.txt").read_text().strip() != release_tag:
+                    raise ValueError("The ribbon version does not match the release.")
+                previous = []
+                backup = plugins / "_backups" / uuid.uuid4().hex
+                try:
+                    for name in [bundle_name, *sorted(LEGACY_PLUGIN_BUNDLES)]:
+                        if (plugins / name).is_dir():
+                            backup.mkdir(parents=True, exist_ok=True)
+                            (plugins / name).rename(backup / (name + ".old"))
+                            previous.append(name)
+                    staged.rename(extract_path)
+                except Exception:
+                    for name in previous:
+                        (backup / (name + ".old")).rename(plugins / name)
+                    raise
 
             logging.info(
                 f"Successfully installed {bundle_name} version {release_tag}")
@@ -5960,34 +3648,30 @@ try {{
                 'bundlePath': extract_path,
                 'pluginsFolderPath': self.app_plugins_folder,
             }
-            if bundle_name == COMBINED_PLUGIN_BUNDLE:
-                removed, left = self._remove_legacy_plugin_bundles()
-                result['removedLegacyBundles'] = removed
-                if left:
-                    result['legacyBundlesLeft'] = left
+            result['removedLegacyBundles'] = [name for name in previous if name != bundle_name]
             return result
         except Exception as e:
             logging.error(f"Failed to install {bundle_name}: {e}")
             return {'status': 'error', 'message': f"Failed to install {bundle_name}: {e}"}
 
-    def _remove_legacy_plugin_bundles(self):
-        """Delete the per-plugin bundles the combined bundle replaces.
-
-        Returns the names removed and the names that could not be removed.
-        """
-        removed, left = [], []
-        for name in sorted(LEGACY_PLUGIN_BUNDLES):
-            path = os.path.join(self.app_plugins_folder, name)
-            if not os.path.isdir(path):
-                continue
-            try:
-                shutil.rmtree(path)
-                removed.append(name)
-                logging.info(f"Removed superseded plugin bundle: {name}")
-            except Exception as e:
-                left.append(name)
-                logging.error(f"Could not remove superseded plugin bundle {name}: {e}")
-        return removed, left
+    @staticmethod
+    def _ribbon_ready(folder):
+        from xml.etree import ElementTree
+        required = ["PackageContents.xml", "commands.json", "version.txt",
+                    "Contents/lisp/AciesRibbon.AutoLispCommands.lsp"]
+        required.extend(f"Contents/{fw}/{module}.dll"
+                        for fw in ("net48", "net8.0-windows")
+                        for module in ("AciesRibbon", "AciesRibbon.Tools", "AciesRibbon.PublishWorker",
+                                       "AutoCADCommands.GeneralCommands", "AutoCADCommands.Loader",
+                                       "AutoCADCommands.CleanCADCommands", "AutoCADCommands.LFSCommands"))
+        try:
+            manifest = ElementTree.parse(folder / "PackageContents.xml").getroot()
+            if manifest.get("Name") != "AciesRibbon":
+                return False
+            required.extend(entry.attrib["ModuleName"] for entry in manifest.iter("ComponentEntry"))
+            return all((folder / file).is_file() for file in required)
+        except (OSError, ElementTree.ParseError, KeyError):
+            return False
 
     def _plugin_command_settings_path(self):
         folder = getattr(self, 'plugin_settings_folder', None)
@@ -6345,8 +4029,10 @@ try {{
                 last_progress_error = ""
                 last_progress_cancelled = ""
                 # The file log is INFO-level, so the debug line below never reaches it.
-                # Keep the tail to record why a script failed without reporting an error.
+                # Keep the tail plus every PROGRESS: ERROR line so a later passing drawing
+                # cannot push an earlier failure's reason out of the log.
                 output_tail = collections.deque(maxlen=80)
+                progress_errors = []
                 # What AutoCAD itself last said in a failed run; see Write-AcadOutputTail
                 # in scripts/AutoCadDiscovery.ps1.
                 last_acad_output = ""
@@ -6373,8 +4059,10 @@ try {{
                             )
                             continue
                         if message.startswith("ERROR:"):
-                            last_progress_error = message[len(
-                                "ERROR:"):].strip() or message
+                            err_text = message[len("ERROR:"):].strip() or message
+                            last_progress_error = err_text
+                            if len(progress_errors) < 20 and err_text not in progress_errors:
+                                progress_errors.append(err_text)
                         elif message.startswith("CANCELLED:"):
                             last_progress_cancelled = message[len(
                                 "CANCELLED:"):].strip() or "Cancelled by user."
@@ -6436,11 +4124,16 @@ try {{
                         'returnCode': return_code,
                     })
                 else:
+                    error_summary = (
+                        "\n".join(ascii(item) for item in progress_errors)
+                        if progress_errors else "(none)"
+                    )
                     logging.warning(
-                        "CAD script for %r failed (exit code %s). Command: %a. Last output:\n%s",
+                        "CAD script for %r failed (exit code %s). Command: %a.\nErrors:\n%s\nLast output:\n%s",
                         tool_id,
                         return_code,
                         command,
+                        error_summary,
                         "\n".join(ascii(item) for item in output_tail) or "(none)",
                     )
                     if last_progress_error:
@@ -6527,6 +4220,7 @@ try {{
         command = [
             'powershell.exe',
             '-NoProfile',
+            '-STA',
             '-ExecutionPolicy',
             'Bypass',
             '-File',
@@ -6558,7 +4252,7 @@ try {{
             logging.error(f"Error loading user settings from {settings_path}: {e}")
             settings = None
         if settings is None:
-            settings = build_default_user_settings()
+            settings = _load_company_default_user_settings()
 
         settings, sanitized = _sanitize_user_settings_payload(settings)
         repaired_settings, repaired = _merge_missing_user_settings_from_legacy(
@@ -6600,16 +4294,13 @@ try {{
             return {"status": "error", "message": str(e), "files": {}}
 
     def _data_transfer_targets(self):
-        directories = {"page_assets", "page_files", CANVAS_PANEL_SCHEDULES_DIRNAME}
+        directories = set()
         targets = {
             "tasks.json": TASKS_FILE, "notes.json": NOTES_FILE,
             "settings.json": SETTINGS_FILE, "timesheets.json": TIMESHEETS_FILE,
             "templates.json": TEMPLATES_FILE, "checklists.json": CHECKLISTS_FILE,
             "activity_history.json": ACTIVITY_HISTORY_FILE,
-            "lighting_schedules.db": LIGHTING_SCHEDULE_DB_FILE,
-            "lighting_plans.db": LIGHTING_PLAN_DB_FILE,
             "project_checklists.db": PROJECT_CHECKLIST_DB_FILE,
-            "page_file_links.json": self._page_file_links_path(),
             PLUGIN_DISABLED_COMMANDS_FILE: self._plugin_command_settings_path(),
             "acies_project.db": os.environ.get("ACIES_DB_PATH") or (
                 db_layer.DEFAULT_DB_FILE if db_layer else str(Path.home() / ".acies" / "acies_project.db")
@@ -6893,6 +4584,10 @@ try {{
         return True, ""
 
     def _find_desktop_outlook_install_path(self):
+        return self._find_office_app("OUTLOOK.EXE")
+
+    @staticmethod
+    def _find_office_app(executable):
         if sys.platform != "win32":
             return ""
 
@@ -6901,9 +4596,9 @@ try {{
             import winreg
 
             registry_locations = [
-                (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE"),
-                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE"),
-                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE"),
+                (winreg.HKEY_CURRENT_USER, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executable}"),
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executable}"),
+                (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{executable}"),
             ]
             for hive, subkey in registry_locations:
                 try:
@@ -6940,7 +4635,7 @@ try {{
             if not root:
                 continue
             for variant in office_variants:
-                candidate_paths.append(os.path.join(root, *variant, "OUTLOOK.EXE"))
+                candidate_paths.append(os.path.join(root, *variant, executable))
 
         for candidate in candidate_paths:
             full_path = os.path.abspath(str(candidate or "").strip()) if candidate else ""
@@ -8342,26 +6037,16 @@ CURRENT_DELIVERABLES_IN_PERIOD:
     def _request_outlook_scan_batch_suggestions(self, prompt, api_key):
         final_api_key = self._resolve_google_ai_api_key(api_key)
         try:
-            self._ensure_aiohttp()
-            client = genai.Client(
-                api_key=final_api_key,
-                http_options=types.HttpOptions(timeout=EMAIL_INTAKE_REQUEST_TIMEOUT_MS),
-            )
             response = self._generate_email_intake_content_with_retry(
-                client,
+                final_api_key,
                 model=EMAIL_INTAKE_GEMINI_MODEL,
-                contents=[
-                    types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(text=prompt)],
-                    ),
-                ],
-                config=types.GenerateContentConfig(
-                    temperature=0,
-                    response_mime_type="application/json",
-                    automatic_function_calling={"disable": True},
-                    thinking_config={"thinking_level": "LOW"},
-                ),
+                contents=[{"role": "user", "parts": [{"text": prompt}]}],
+                generation_config={
+                    "temperature": 0,
+                    "responseMimeType": "application/json",
+                    "thinkingConfig": {"thinkingLevel": "LOW"},
+                },
+                timeout_ms=EMAIL_INTAKE_REQUEST_TIMEOUT_MS,
             )
 
             raw_text = response.text
@@ -8851,26 +6536,6 @@ CURRENT_DELIVERABLES_IN_PERIOD:
             logging.error(f"Error detecting AutoCAD installations: {e}")
             return {'status': 'error', 'message': str(e), 'versions': []}
 
-    def _ensure_aiohttp(self):
-        """
-        Validate that aiohttp is available with ClientSession. This prevents
-        cryptic AttributeErrors during GenAI calls when the dependency is
-        missing or only partially installed.
-        """
-        try:
-            import aiohttp  # type: ignore
-        except Exception as exc:
-            raise RuntimeError(
-                "Missing dependency: aiohttp. Install/upgrade it (e.g. "
-                "pip install \"aiohttp>=3.13\") and rebuild the app."
-            ) from exc
-
-        if not hasattr(aiohttp, "ClientSession"):
-            raise RuntimeError(
-                "aiohttp is installed but ClientSession is unavailable. "
-                "Reinstall it with `pip install --force-reinstall aiohttp>=3.13`."
-            )
-
     def get_chat_response(self, chat_history):
         settings = self.get_user_settings()
         api_key = settings.get('apiKey', '').strip()
@@ -8898,32 +6563,23 @@ CURRENT_DELIVERABLES_IN_PERIOD:
                 'response': 'Chat history is empty.'
             }
 
-            self._ensure_aiohttp()
-            client = genai.Client(api_key=api_key)
-
-            # Convert JavaScript chat history to Gemini API format
+            # Convert JavaScript chat history to Gemini REST API format
             contents = []
             for msg in chat_history:
                 role = msg.get('role', 'user')
-                # Map 'model' role to 'assistant' if needed
                 if role == 'model':
-                    role = 'model'  # Gemini uses 'model' for assistant responses
-
+                    role = 'model'
                 parts = msg.get('parts', [])
                 if not parts:
                     continue
-
-                # Extract text from parts
                 text_parts = []
                 for part in parts:
                     if isinstance(part, dict) and 'text' in part:
-                        text_parts.append(
-                            types.Part.from_text(text=part['text']))
+                        text_parts.append({"text": str(part['text'])})
                     elif isinstance(part, str):
-                        text_parts.append(types.Part.from_text(text=part))
-
+                        text_parts.append({"text": part})
                 if text_parts:
-                    contents.append(types.Content(role=role, parts=text_parts))
+                    contents.append({"role": role, "parts": text_parts})
 
             if not contents:
                 return {
@@ -8931,22 +6587,16 @@ CURRENT_DELIVERABLES_IN_PERIOD:
                     'response': 'No valid messages found in chat history.'
                 }
 
-            tools = [types.Tool(google_search=types.GoogleSearch())]
-
-            generate_content_config = types.GenerateContentConfig(
-                temperature=0,
-                top_p=0.7,
-                thinking_config=types.ThinkingConfig(
-                    thinking_budget=-1,
-                ),
-                tools=tools,
-            )
-
             response, used_model = self._generate_content_with_model_fallback(
-                client,
+                api_key,
                 AI_ASSISTANT_GEMINI_MODELS,
                 contents=contents,
-                config=generate_content_config,
+                generation_config={
+                    "temperature": 0,
+                    "topP": 0.7,
+                    "thinkingConfig": {"thinkingBudget": -1},
+                },
+                tools=[{"google_search": {}}],
             )
 
             return {'status': 'success', 'response': response.text}
@@ -9050,11 +6700,11 @@ CURRENT_DELIVERABLES_IN_PERIOD:
             "and try again; no project data was changed."
         )
 
-    def _generate_email_intake_content_with_retry(self, client, **request_kwargs):
+    def _generate_email_intake_content_with_retry(self, api_key, **request_kwargs):
         delays = EMAIL_INTAKE_CAPACITY_RETRY_DELAYS_SECONDS
         for attempt in range(len(delays) + 1):
             try:
-                return client.models.generate_content(**request_kwargs)
+                return _gemini_generate_content(api_key, **request_kwargs)
             except Exception as exc:
                 if not self._is_email_intake_retryable_error(exc) or attempt >= len(delays):
                     raise
@@ -9070,7 +6720,7 @@ CURRENT_DELIVERABLES_IN_PERIOD:
 
     def _generate_content_with_model_fallback(
         self,
-        client,
+        api_key,
         models,
         **request_kwargs,
     ):
@@ -9092,7 +6742,8 @@ CURRENT_DELIVERABLES_IN_PERIOD:
             attempted.append(model_name)
             try:
                 logging.info(f"Generating content with model: {model_name}")
-                response = client.models.generate_content(
+                response = _gemini_generate_content(
+                    api_key,
                     model=model_name,
                     **request_kwargs,
                 )
@@ -9288,26 +6939,16 @@ Return ONLY the JSON object.
             project_context,
         )
         try:
-            self._ensure_aiohttp()
-            client = genai.Client(
-                api_key=final_api_key,
-                http_options=types.HttpOptions(timeout=EMAIL_INTAKE_REQUEST_TIMEOUT_MS),
-            )
             response = self._generate_email_intake_content_with_retry(
-                client,
+                final_api_key,
                 model=EMAIL_INTAKE_GEMINI_MODEL,
-                contents=[
-                    types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(text=prompt)],
-                    ),
-                ],
-                config=types.GenerateContentConfig(
-                    temperature=0,
-                    response_mime_type="application/json",
-                    automatic_function_calling={"disable": True},
-                    thinking_config={"thinking_level": "LOW"},
-                ),
+                contents=[{"role": "user", "parts": [{"text": prompt}]}],
+                generation_config={
+                    "temperature": 0,
+                    "responseMimeType": "application/json",
+                    "thinkingConfig": {"thinkingLevel": "LOW"},
+                },
+                timeout_ms=EMAIL_INTAKE_REQUEST_TIMEOUT_MS,
             )
 
             logging.debug(f"AI response object: {response}")
@@ -9372,7 +7013,7 @@ Return ONLY the JSON object.
                 'message': str(e),
                 'path': TASKS_FILE,
             }
-        return _overlay_projects_with_lighting_schedule_records(payload)
+        return payload
 
     def _load_tasks_for_update(self):
         """Returns the project list for backend edits, refusing to work from unreadable data."""
@@ -9430,346 +7071,6 @@ Return ONLY the JSON object.
             return {'status': 'success'}
         except Exception as e:
             logging.error(f"Error in delete_project API: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_panel_schedules(self, project_id):
-        """Retrieves list of panel schedules for a project from unified SQLite DB."""
-        try:
-            if db_layer is None:
-                return {'status': 'error', 'message': 'Database layer is unavailable.', 'panels': []}
-            db_layer.init_db()
-            panels = db_layer.list_panel_schedules(str(project_id or ''))
-            return {'status': 'success', 'panels': panels}
-        except Exception as e:
-            logging.error(f"Error fetching panel schedules: {e}")
-            return {'status': 'error', 'message': str(e), 'panels': []}
-
-    def _get_panel_schedule_manager_service(self):
-        service = getattr(self, '_panel_schedule_manager_service', None)
-        if service is None and panel_sync_engine is not None:
-            service = panel_sync_engine.PanelScheduleSyncService()
-            self._panel_schedule_manager_service = service
-        if service is None:
-            raise RuntimeError('Panel Schedule Manager is unavailable.')
-        return service
-
-    def get_panel_schedule_manager_binding(self, project_id):
-        """Returns the Excel workbook currently linked to a project."""
-        try:
-            binding = self._get_panel_schedule_manager_service().get_binding(
-                str(project_id or '').strip()
-            )
-            return {'status': 'success', 'binding': binding}
-        except Exception as e:
-            logging.error(f"Error loading panel schedule workbook binding: {e}")
-            return {'status': 'error', 'message': str(e), 'binding': None}
-
-    def start_panel_schedule_manager(self, project_id, workbook_path=None):
-        """Starts a synchronized panel-schedule edit session for one project."""
-        try:
-            return self._get_panel_schedule_manager_service().begin_session(
-                str(project_id or '').strip(),
-                str(workbook_path or '').strip() or None,
-            )
-        except Exception as e:
-            logging.error(f"Error starting Panel Schedule Manager: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def poll_panel_schedule_manager(self, session_id, is_dirty=False):
-        """Checks for saved Excel edits without holding the workbook open."""
-        try:
-            return self._get_panel_schedule_manager_service().poll_session(
-                str(session_id or '').strip(),
-                is_dirty=(is_dirty is True),
-            )
-        except Exception as e:
-            logging.error(f"Error polling Panel Schedule Manager: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def save_panel_schedule_manager(self, session_id, panels):
-        """Writes application edits to Excel after an optimistic conflict check."""
-        try:
-            return self._get_panel_schedule_manager_service().save_session(
-                str(session_id or '').strip(),
-                panels if isinstance(panels, list) else [],
-            )
-        except Exception as e:
-            logging.error(f"Error saving Panel Schedule Manager: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def reload_panel_schedule_manager(self, session_id):
-        """Discards local draft state and reloads the latest saved Excel values."""
-        try:
-            return self._get_panel_schedule_manager_service().reload_session(
-                str(session_id or '').strip()
-            )
-        except Exception as e:
-            logging.error(f"Error reloading Panel Schedule Manager: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def close_panel_schedule_manager(self, session_id):
-        """Releases an in-memory panel-schedule edit session."""
-        try:
-            self._get_panel_schedule_manager_service().close_session(
-                str(session_id or '').strip()
-            )
-            return {'status': 'success'}
-        except Exception as e:
-            logging.warning(f"Error closing Panel Schedule Manager: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_panel_schedule_detail(self, panel_id):
-        """Retrieves full panel schedule details with circuits."""
-        try:
-            if db_layer is None:
-                return {'status': 'error', 'message': 'Database layer is unavailable.'}
-            db_layer.init_db()
-            panel = db_layer.get_panel_schedule(str(panel_id or ''))
-            if not panel:
-                return {'status': 'not_found', 'message': f'Panel not found: {panel_id}'}
-            return {'status': 'success', 'panel': panel}
-        except Exception as e:
-            logging.error(f"Error fetching panel schedule detail: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def sync_project_panel_schedules(self, project_id, workbook_path=None):
-        """Syncs panel schedule workbook into unified SQLite DB for a project."""
-        try:
-            if db_layer is None or panel_sync_engine is None:
-                return {'status': 'error', 'message': 'Database or Sync Engine layer is unavailable.'}
-            db_layer.init_db()
-            p_id = str(project_id or '').strip()
-            w_path = str(workbook_path or '').strip()
-            
-            if not w_path:
-                try:
-                    tasks = _read_data_file_with_recovery(TASKS_FILE)
-                except FileNotFoundError:
-                    tasks = []
-                proj = next((p for p in tasks if str(p.get('id') or p.get('number') or '') == p_id), None)
-                if proj and proj.get('path'):
-                    candidate = os.path.join(proj['path'], 'Panels.xlsx')
-                    if os.path.exists(candidate):
-                        w_path = candidate
-                    else:
-                        candidate_elec = os.path.join(proj['path'], 'Electrical', 'Panels.xlsx')
-                        if os.path.exists(candidate_elec):
-                            w_path = candidate_elec
-
-            if not w_path or not os.path.exists(w_path):
-                return {'status': 'error', 'message': f'Panel schedule workbook not found at: {w_path or "default project directory"}'}
-
-            synced = panel_sync_engine.sync_panel_workbook_to_db(p_id, w_path)
-            return {'status': 'success', 'syncedCount': len(synced), 'panels': synced}
-        except Exception as e:
-            logging.error(f"Error syncing panel schedules: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def import_cad_schedule_export(self, project_id, export_json_path):
-        """Imports CAD export JSON generated by EXPORTSCHEDULES command."""
-        try:
-            if db_layer is None:
-                return {'status': 'error', 'message': 'Database layer is unavailable.'}
-            db_layer.init_db()
-            p_id = str(project_id or '').strip()
-            exp_path = str(export_json_path or '').strip()
-            if not os.path.exists(exp_path):
-                return {'status': 'error', 'message': f'Export JSON not found at: {exp_path}'}
-            
-            with open(exp_path, 'r', encoding='utf-8') as f:
-                payload = json.load(f)
-            
-            dwg_path = payload.get('DrawingPath', '')
-            dwg_record = None
-            if dwg_path:
-                dwg_record = db_layer.upsert_drawing(p_id, dwg_path)
-
-            ole_frames = payload.get('OleFrames', [])
-            tables = payload.get('Tables', [])
-            
-            return {
-                'status': 'success',
-                'drawing': dwg_record,
-                'oleCount': len(ole_frames),
-                'tableCount': len(tables),
-                'payload': payload
-            }
-        except Exception as e:
-            logging.error(f"Error importing CAD schedule export: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_lighting_schedule_sync(self, dwg_path):
-        """Read project-specific light fixture schedule sync JSON near the DWG."""
-        try:
-            _, sync_path = _resolve_lighting_schedule_sync_path(dwg_path)
-            exists = os.path.exists(sync_path)
-            modified = None
-            payload = None
-            if exists:
-                payload = _read_json_file_strict(sync_path)
-                mtime = os.path.getmtime(sync_path)
-                modified = datetime.datetime.fromtimestamp(mtime).isoformat()
-
-            result = {
-                'status': 'success',
-                'exists': exists,
-                'path': sync_path,
-                'modified': modified,
-            }
-            if payload is not None:
-                result['data'] = payload
-            return result
-        except ValueError as e:
-            logging.warning(f"Lighting schedule sync read validation failed: {e}")
-            return {'status': 'error', 'message': str(e)}
-        except FileNotFoundError:
-            return {'status': 'success', 'exists': False, 'path': '', 'modified': None}
-        except Exception as e:
-            logging.error(f"Error reading lighting schedule sync: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def save_lighting_schedule_sync(self, dwg_path, payload):
-        """Write project-specific light fixture schedule sync JSON near the DWG."""
-        try:
-            if not isinstance(payload, dict):
-                raise ValueError("Sync payload must be a JSON object.")
-
-            _, sync_path = _resolve_lighting_schedule_sync_path(dwg_path)
-            sync_dir = os.path.dirname(sync_path)
-            if not os.path.isdir(sync_dir):
-                raise ValueError(f"DWG folder does not exist: {sync_dir}")
-
-            try:
-                json.dumps(payload)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Sync payload is not valid JSON: {exc}")
-
-            _atomic_write_json_file(sync_path, payload)
-            mtime = os.path.getmtime(sync_path)
-            modified = datetime.datetime.fromtimestamp(mtime).isoformat()
-            return {
-                'status': 'success',
-                'path': sync_path,
-                'modified': modified,
-            }
-        except ValueError as e:
-            logging.warning(f"Lighting schedule sync save validation failed: {e}")
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.error(f"Error saving lighting schedule sync: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_lighting_schedule_record(self, project_id):
-        """Load the canonical lighting schedule record from SQLite."""
-        try:
-            record = _get_lighting_schedule_record(project_id)
-            return {
-                'status': 'success',
-                'exists': bool(record),
-                'projectId': _resolve_lighting_schedule_project_id(project_id),
-                'data': record,
-            }
-        except Exception as e:
-            logging.error(f"Error loading lighting schedule record: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def save_lighting_schedule_record(self, project_id, payload):
-        """Persist the canonical lighting schedule record to SQLite."""
-        try:
-            safe_payload = payload if isinstance(payload, dict) else {}
-            record = _save_lighting_schedule_record(
-                project_id,
-                safe_payload,
-                updated_by=safe_payload.get('updatedBy', 'desktop'),
-            )
-            return {
-                'status': 'success',
-                'projectId': record['projectId'],
-                'data': record,
-            }
-        except Exception as e:
-            logging.error(f"Error saving lighting schedule record: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_lighting_schedule_version(self, project_id):
-        """Return only the current version metadata for polling."""
-        try:
-            return {
-                'status': 'success',
-                'data': _get_lighting_schedule_version(project_id),
-            }
-        except Exception as e:
-            logging.error(f"Error loading lighting schedule version: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_lighting_schedule_links(self, project_id):
-        """Return linked DWG/table records for a project."""
-        try:
-            return {
-                'status': 'success',
-                'projectId': _resolve_lighting_schedule_project_id(project_id),
-                'data': _get_lighting_schedule_links(project_id),
-            }
-        except Exception as e:
-            logging.error(f"Error loading lighting schedule links: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_lighting_plan_record(self, project_id):
-        """Load the latest Phase 1 lighting-plan scan and analysis."""
-        try:
-            record = _get_lighting_plan_record(project_id)
-            return {
-                'status': 'success',
-                'exists': bool(record),
-                'projectId': _resolve_lighting_schedule_project_id(project_id),
-                'data': record,
-            }
-        except Exception as e:
-            logging.error(f"Error loading lighting plan record: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def import_lighting_plan_snapshot(self, project_id, snapshot_path):
-        """Import an AutoCAD lighting scan and run deterministic Phase 1 analysis."""
-        try:
-            schedule_record = _get_lighting_schedule_record(project_id)
-            schedule_rows = (
-                schedule_record.get('schedule', {}).get('rows', [])
-                if isinstance(schedule_record, dict)
-                else []
-            )
-            record = _import_lighting_plan_snapshot(
-                project_id,
-                snapshot_path,
-                schedule_rows=schedule_rows,
-            )
-            return {
-                'status': 'success',
-                'projectId': record['projectId'],
-                'data': record,
-            }
-        except (FileNotFoundError, ValueError, lighting_plan_module.LightingPlanValidationError) as e:
-            logging.warning(f"Lighting plan import validation failed: {e}")
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.error(f"Error importing lighting plan snapshot: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def export_lighting_plan_instructions(self, project_id):
-        """Write reviewed tag instructions beside the imported AutoCAD snapshot."""
-        try:
-            result = _export_lighting_plan_instructions(project_id)
-            return {
-                'status': 'success',
-                'projectId': _resolve_lighting_schedule_project_id(project_id),
-                'path': result['path'],
-                'tagCount': result['tagCount'],
-                'data': result['record'],
-            }
-        except (ValueError, lighting_plan_module.LightingPlanValidationError) as e:
-            logging.warning(f"Lighting plan instruction export blocked: {e}")
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.error(f"Error exporting lighting plan instructions: {e}")
             return {'status': 'error', 'message': str(e)}
 
     def get_project_checklist_record(self, project_id):
@@ -9840,74 +7141,6 @@ Return ONLY the JSON object.
             logging.error(f"Error saving project checklist link: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    def read_t24_output_json(self, json_path):
-        """Read and validate AREALABEL / SUMTEXT output (AreaLabel.json or T24Output.json)."""
-        try:
-            normalized_path = _normalize_t24_output_json_path(json_path)
-            file_name = os.path.basename(normalized_path)
-            if not os.path.isfile(normalized_path):
-                raise FileNotFoundError(
-                    f"{file_name} was not found at: {normalized_path}")
-
-            payload = _read_json_file_strict(normalized_path)
-            if not isinstance(payload, list):
-                raise ValueError(
-                    f"{file_name} must contain a JSON array of room entries.")
-
-            rows = []
-            explicit_total = None
-            for idx, item in enumerate(payload, start=1):
-                if not isinstance(item, dict):
-                    raise ValueError(
-                        f"Entry #{idx} must be a JSON object with RoomType and SquareFeet.")
-
-                room_type = str(item.get("RoomType") or item.get("RoomName") or "").strip()
-                if not room_type:
-                    raise ValueError(f"Entry #{idx} is missing RoomType.")
-
-                square_feet_raw = item.get("SquareFeet", None)
-                try:
-                    square_feet = float(square_feet_raw)
-                except (TypeError, ValueError):
-                    raise ValueError(
-                        f"Entry #{idx} has invalid SquareFeet value: {square_feet_raw!r}.")
-
-                if not math.isfinite(square_feet) or square_feet < 0:
-                    raise ValueError(
-                        f"Entry #{idx} has non-finite or negative SquareFeet: {square_feet_raw!r}.")
-
-                if room_type.upper() == "TOTAL":
-                    explicit_total = round(square_feet, 4)
-                else:
-                    rows.append({
-                        "roomType": room_type,
-                        "squareFeet": round(square_feet, 4)
-                    })
-
-            calculated_total = round(
-                sum(row["squareFeet"] for row in rows), 4)
-            total_square_feet = explicit_total if explicit_total is not None else calculated_total
-            mtime = os.path.getmtime(normalized_path)
-            modified = datetime.datetime.fromtimestamp(mtime).isoformat()
-
-            return {
-                "status": "success",
-                "path": normalized_path,
-                "modified": modified,
-                "data": {
-                    "rows": rows,
-                    "totalSquareFeet": total_square_feet
-                }
-            }
-        except FileNotFoundError as e:
-            return {"status": "error", "message": str(e)}
-        except ValueError as e:
-            logging.warning(f"Room area JSON validation failed: {e}")
-            return {"status": "error", "message": str(e)}
-        except Exception as e:
-            logging.error(f"Error reading room area JSON: {e}")
-            return {"status": "error", "message": str(e)}
-
     def get_notes(self):
         """Reads and returns the content of notes.json.
 
@@ -9966,6 +7199,27 @@ Return ONLY the JSON object.
         except Exception as e:
             logging.error(f"Error saving timesheets: {e}")
             return {'status': 'error', 'message': str(e)}
+
+    def rank_timesheet_work_suggestions(self, payload=None):
+        """Re-ranks the Add Work picker's local suggestions with gemini-decision-2.
+
+        The UI already shows its local order; any failure just keeps it.
+        """
+        import timesheet_recommendations
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            result, reason = timesheet_recommendations.rank_with_decision_2(
+                payload.get('candidates'),
+                payload.get('weekStart'),
+                payload.get('today'),
+                self._resolve_panel_schedule_api_key(),
+            )
+        except Exception as exc:
+            logging.warning('Timesheet suggestions ranking failed (%s).', type(exc).__name__)
+            result, reason = None, 'unavailable'
+        if not result:
+            return {'status': 'skipped', 'reason': reason}
+        return {'status': 'success', **result}
 
     # ===================== TEMPLATES API =====================
 
@@ -10926,142 +8180,6 @@ Return ONLY the JSON object.
             logging.error(f"Error opening intake queue folder: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    # ===================== GUIDED DESIGN COPILOT API =====================
-
-    def _copilot_app_root(self):
-        base = getattr(sys, '_MEIPASS', None) or os.path.dirname(os.path.abspath(__file__))
-        return Path(base)
-
-    def _copilot_resolve_acad_core(self, settings):
-        configured = str((settings or {}).get('autocadPath') or '').strip()
-        if configured:
-            if configured.lower().endswith('accoreconsole.exe') and os.path.isfile(configured):
-                return configured
-            if os.path.isdir(configured):
-                cand = os.path.join(configured, 'accoreconsole.exe')
-                if os.path.isfile(cand):
-                    return cand
-            if os.path.isfile(configured):
-                cand = os.path.join(os.path.dirname(configured), 'accoreconsole.exe')
-                if os.path.isfile(cand):
-                    return cand
-        installs = discover_autocad_installs() or []
-        return installs[0]['path'] if installs else ''
-
-    def copilot_get_state(self, project_id):
-        """Returns the live Context Pack, recommended step, and persisted state for a project."""
-        try:
-            all_projects = self.get_tasks() or []
-            project = self._find_project_record_by_id(project_id)
-            if not project and all_projects:
-                project = all_projects[0]
-            if not project:
-                return {'status': 'error', 'message': 'No project selected.'}
-            settings = self.get_user_settings()
-            state = guided_copilot_module.inspect_project_context(
-                project, all_projects, settings, self._copilot_app_root()
-            )
-            state['status'] = 'ok'
-            return state
-        except Exception as e:
-            logging.error(f"Error in copilot_get_state: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def copilot_update_state(self, project_id, patch=None):
-        """Persists guided step progress (activeStepId, completedSteps, etc.) for a project."""
-        try:
-            project = self._find_project_record_by_id(project_id)
-            if not project:
-                return {'status': 'error', 'message': 'Project not found.'}
-            proj_path = str(project.get('path') or '').strip()
-            if not proj_path or not os.path.isdir(proj_path):
-                return {'status': 'ok', 'saved': False}
-            current = guided_copilot_module.load_copilot_state(proj_path)
-            if isinstance(patch, dict):
-                current.update(patch)
-            saved = guided_copilot_module.save_copilot_state(proj_path, current)
-            return {'status': 'ok', 'saved': True, 'state': saved}
-        except Exception as e:
-            logging.error(f"Error in copilot_update_state: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def copilot_generate_initial_scope(self, project_id):
-        """Step 1: Generates .acies/initial_scope.md and marks Kickoff & Scope complete."""
-        try:
-            all_projects = self.get_tasks() or []
-            project = self._find_project_record_by_id(project_id)
-            if not project:
-                return {'status': 'error', 'message': 'Project not found.'}
-            settings = self.get_user_settings()
-            return guided_copilot_module.generate_initial_scope(
-                project, all_projects, settings, self._copilot_app_root()
-            )
-        except Exception as e:
-            logging.error(f"Error in copilot_generate_initial_scope: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def copilot_plan_sheet_setup(self, project_id, options=None):
-        """Step 2 Planner: Scans Arch/ PDFs & DWGs and builds a reviewable sheet setup plan."""
-        try:
-            project = self._find_project_record_by_id(project_id)
-            if not project:
-                return {'status': 'error', 'message': 'Project not found.'}
-            settings = self.get_user_settings()
-            return guided_copilot_module.plan_sheet_setup(project, settings, options=options)
-        except Exception as e:
-            logging.error(f"Error in copilot_plan_sheet_setup: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def copilot_run_sheet_setup(self, project_id, plan=None):
-        """Step 2 Executor: Copies templates, stages Xrefs/x-TB, and configures sheets via Core Console."""
-        try:
-            project = self._find_project_record_by_id(project_id)
-            if not project:
-                return {'status': 'error', 'message': 'Project not found.'}
-            settings = self.get_user_settings()
-            effective_plan = plan if isinstance(plan, dict) else guided_copilot_module.plan_sheet_setup(project, settings)
-            if effective_plan.get('status') == 'error':
-                return effective_plan
-            acad_core = self._copilot_resolve_acad_core(settings)
-            return guided_copilot_module.run_sheet_setup(
-                project,
-                effective_plan,
-                settings,
-                self._copilot_app_root(),
-                acad_core=acad_core,
-            )
-        except Exception as e:
-            logging.error(f"Error in copilot_run_sheet_setup: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def copilot_draft_missing_cad_rfi(self, project_id, missing_sheets=None):
-        """Creates an Outlook draft requesting missing Arch CAD files for PDF-only sheets."""
-        try:
-            project = self._find_project_record_by_id(project_id)
-            if not project:
-                return {'status': 'error', 'message': 'Project not found.'}
-            sheets = missing_sheets if isinstance(missing_sheets, list) else []
-            bullets = "\n".join(
-                f"- {s.get('sheetCode') or ''} {s.get('label') or s.get('role') or ''}".strip()
-                for s in sheets
-            ) or "- Architectural background CAD files"
-            subject = f"{project.get('id', '')} {project.get('name', '')} — CAD Background Request".strip()
-            body = (
-                f"Hi,\n\n"
-                f"We received the latest PDF set for {project.get('id', '')} {project.get('name', '')} "
-                f"and are setting up our electrical backgrounds. Could you please send the matching AutoCAD (.dwg) files for:\n\n"
-                f"{bullets}\n\n"
-                f"Thank you!"
-            )
-            return self.ai_agent_create_outlook_draft({
-                'subject': subject,
-                'body': body,
-                'to': '',
-            })
-        except Exception as e:
-            logging.error(f"Error in copilot_draft_missing_cad_rfi: {e}")
-            return {'status': 'error', 'message': str(e)}
-
     # ===================== LOCAL AI AGENTS API (CLAUDE / CODEX / ANTIGRAVITY) =====================
 
     def _stage_ai_agent_proposals(self, raw_json, source_label="AI Assistant"):
@@ -11446,11 +8564,13 @@ Return ONLY the JSON object.
             if cmd == "deliverable_briefing" and proj_folder:
                 extra_files["PROJECT_SUBMITTALS.json"] = {
                     "projectFolder": proj_folder,
-                    "submittals": local_agent_service_module.find_project_submittal_pdfs(proj_folder),
+                    "submittals": local_agent_service_module.find_project_submittal_pdfs(
+                        proj_folder, discipline=self._active_discipline()),
                 }
 
         elif cmd == "review_submittal":
-            submittals = local_agent_service_module.find_project_submittal_pdfs(proj_folder) if proj_folder else []
+            submittals = local_agent_service_module.find_project_submittal_pdfs(
+                proj_folder, discipline=self._active_discipline()) if proj_folder else []
             pdf_exe = local_agent_service_module.find_acies_pdf_editor_exe()
             extra_files["PROJECT_SUBMITTALS.json"] = {
                 "projectFolder": proj_folder,
@@ -11462,7 +8582,7 @@ Return ONLY the JSON object.
         return extra_files
 
     def ai_agent_list_project_submittals(self, project_id=""):
-        """Lists electrical submittal PDFs inside a project's Submittals folder."""
+        """Lists submittal PDFs in a project's Submittals folder, preferring the active discipline's."""
         try:
             proj = self._find_project_record_by_id(project_id)
             proj_folder = ""
@@ -11472,7 +8592,8 @@ Return ONLY the JSON object.
                     if proj.get("workLocally") and proj.get("localProjectPath")
                     else str(proj.get("path") or "").strip()
                 )
-            submittals = local_agent_service_module.find_project_submittal_pdfs(proj_folder) if proj_folder else []
+            submittals = local_agent_service_module.find_project_submittal_pdfs(
+                proj_folder, discipline=self._active_discipline()) if proj_folder else []
             pdf_exe = local_agent_service_module.find_acies_pdf_editor_exe()
             return {
                 'status': 'ok',
@@ -11502,121 +8623,6 @@ Return ONLY the JSON object.
         except Exception as e:
             logging.error(f"Error launching AciesPDFEditor: {e}")
             return {'status': 'error', 'message': str(e)}
-
-    def ai_agent_resolve_panel_schedule_target(self, payload=None):
-        """Resolves the default Excel workbook path for an AI-proposed panel schedule."""
-        try:
-            data = payload if isinstance(payload, dict) else {}
-            project_id = str(data.get("projectId") or "").strip()
-            explicit_path = str(data.get("outputPath") or "").strip()
-            panels = data.get("panels") if isinstance(data.get("panels"), list) else []
-
-            proj = self._find_project_record_by_id(project_id) if project_id else None
-            project_folder = ""
-            if proj:
-                project_folder = (
-                    str(proj.get("localProjectPath") or "").strip()
-                    if proj.get("workLocally") and proj.get("localProjectPath")
-                    else str(proj.get("path") or "").strip()
-                )
-
-            electrical_dir = ""
-            if project_folder:
-                cand_elec = os.path.join(project_folder, "Electrical")
-                electrical_dir = cand_elec if os.path.isdir(cand_elec) else cand_elec
-
-            target_path = ""
-            if explicit_path:
-                norm_explicit = os.path.normpath(explicit_path)
-                if os.path.isdir(norm_explicit) or not norm_explicit.lower().endswith((".xlsx", ".xls")):
-                    base_name = f"{project_id} Panels.xlsx" if project_id else "Panel Schedules.xlsx"
-                    target_path = os.path.normpath(os.path.join(norm_explicit, base_name))
-                else:
-                    target_path = norm_explicit
-                if not electrical_dir:
-                    electrical_dir = os.path.dirname(target_path)
-            elif electrical_dir:
-                clean_pid = re.sub(r'[<>:"/\\|?*]+', "_", project_id).strip() if project_id else ""
-                if clean_pid:
-                    xlsx_cand = os.path.normpath(os.path.join(electrical_dir, f"{clean_pid} Panels.xlsx"))
-                    xls_cand = os.path.normpath(os.path.join(electrical_dir, f"{clean_pid} Panels.xls"))
-                    if os.path.isfile(xlsx_cand):
-                        target_path = xlsx_cand
-                    elif os.path.isfile(xls_cand):
-                        target_path = xls_cand
-                    else:
-                        target_path = xlsx_cand
-                else:
-                    first_name = ""
-                    if len(panels) == 1 and isinstance(panels[0], dict):
-                        first_name = str(panels[0].get("panelName") or panels[0].get("panel_name") or "").strip()
-                    clean_panel = re.sub(r'[<>:"/\\|?*]+', "_", first_name).strip()
-                    fname = f"Panel {clean_panel}.xlsx" if clean_panel else "Panel Schedules.xlsx"
-                    target_path = os.path.normpath(os.path.join(electrical_dir, fname))
-
-            exists = bool(target_path and os.path.isfile(target_path))
-            return {
-                "status": "ok",
-                "outputPath": target_path,
-                "fileName": os.path.basename(target_path) if target_path else "",
-                "electricalDir": electrical_dir,
-                "projectFolder": project_folder,
-                "exists": exists,
-                "suggestedMode": "existing" if exists else "new",
-            }
-        except Exception as e:
-            logging.error(f"Error resolving panel schedule target path: {e}")
-            return {"status": "error", "message": str(e)}
-
-    def ai_agent_export_panel_schedule(self, payload):
-        """Normalizes AI-generated panel schedules and exports them via Template.xlsx."""
-        try:
-            data = payload if isinstance(payload, dict) else {}
-            raw_panels = data.get("panels") if isinstance(data.get("panels"), list) else []
-            if not raw_panels:
-                return {"status": "error", "message": "No panel schedules were provided to export."}
-
-            resolved = self.ai_agent_resolve_panel_schedule_target(data)
-            output_path = str(data.get("outputPath") or resolved.get("outputPath") or "").strip()
-            if not output_path:
-                return {"status": "error", "message": "Choose a destination Excel file path."}
-            output_path = os.path.normpath(output_path)
-
-            requested_mode = str(data.get("mode") or "auto").strip().lower()
-            file_exists = os.path.isfile(output_path)
-            if requested_mode == "existing":
-                effective_mode = "existing" if file_exists else "new"
-            elif requested_mode == "new":
-                effective_mode = "new"
-            else:
-                # Safe default: never wipe existing sheets in a project's Panels workbook
-                effective_mode = "existing" if file_exists else "new"
-
-            replace_existing = bool(data.get("replaceExistingSheets", False))
-            normalized_panels = [
-                panel_ai_module.normalize_extracted_panel(p, fallback_index=idx)
-                for idx, p in enumerate(raw_panels, start=1)
-                if isinstance(p, dict)
-            ]
-            if not normalized_panels:
-                return {"status": "error", "message": "No valid panels were found in the export payload."}
-
-            result = panel_ai_module.export_panels_to_excel(
-                panels=normalized_panels,
-                output_path=output_path,
-                template_path=CB_TEMPLATE_PATH,
-                mode=effective_mode,
-                replace_existing_sheets=replace_existing,
-                excel_converter=self._convert_excel_workbook,
-            )
-            return {
-                "status": "success",
-                "mode": effective_mode,
-                **result,
-            }
-        except Exception as e:
-            logging.exception("AI Assistant panel schedule Excel export failed")
-            return {"status": "error", "message": str(e)}
 
     @staticmethod
     def _find_new_outlook_exe():
@@ -11754,7 +8760,8 @@ Return ONLY the JSON object.
                 },
                 "intakeQueue": {
                     "queueDir": queue_dir,
-                    "codexAutomationPrompt": local_agent_service_module.build_codex_daily_automation_prompt(app_dir),
+                    "codexAutomationPrompt": local_agent_service_module.build_codex_daily_automation_prompt(
+                        app_dir, discipline=self._active_discipline()),
                 },
             }
         except Exception as e:
@@ -11789,7 +8796,18 @@ Return ONLY the JSON object.
                 return self.ai_agent_sign_in(str(data.get("agentKind") or "codex"))
 
             if act == "install_agent":
-                return local_agent_service_module.launch_install_terminal(str(data.get("agentKind") or "codex"))
+                target = str(data.get("agentKind") or "")
+                guides = {
+                    "antigravity": "https://antigravity.google/docs/getting-started/?tab=cli",
+                    "node": "https://nodejs.org/en/download",
+                    "dotnet8": "https://dotnet.microsoft.com/en-us/download/dotnet/8.0",
+                    "claude": "https://code.claude.com/docs/en/setup",
+                }
+                if target in guides and (target == "antigravity" or not shutil.which("winget")):
+                    if not webbrowser.open(guides[target]):
+                        return {"status": "error", "message": "Could not open the installation page."}
+                    return {"status": "ok", "message": "Follow the Windows installation steps in your browser, then refresh."}
+                return local_agent_service_module.launch_install_terminal(target)
 
             if act == "test_desktop_outlook":
                 res = self._collect_agent_outlook_emails(folder_id=6, days_back=7, limit=3)
@@ -11906,6 +8924,7 @@ Return ONLY the JSON object.
                 email_scan_allowed=email_scan_allowed,
                 allow_output_writes=data.get('allowOutputWrites') is True,
                 conversation_history=conversation_history if isinstance(conversation_history, list) else None,
+                discipline=self._active_discipline(),
             )
             if email_notice and isinstance(result, dict):
                 result['notice'] = email_notice
@@ -12352,7 +9371,7 @@ Return ONLY the JSON object.
         if popout is None:
             return {'status': 'closed'}
         action = str(action or '')
-        if action in ('focus', 'open', 'prompt', 'openIntegrations', 'runQuickCommand'):
+        if action in ('focus', 'open', 'prompt', 'openIntegrations', 'runQuickCommand', 'reviewOutlookForIntake'):
             self._ai_bring_to_front(popout, on_top)
         if action != 'focus':
             self._ai_run_js(
@@ -12887,50 +9906,42 @@ Return ONLY the JSON object.
             os.replace(base_pdf_path, final_pdf_path)
             return 0
 
-        import pymupdf as fitz
+        import io as _io
+        from pypdf import PdfReader, PdfWriter
+        import pdf_engine
 
         merged_temp_path = os.path.join(
             os.path.dirname(final_pdf_path),
             f".acies-expense-merged-{uuid.uuid4().hex}.tmp.pdf",
         )
         appended = 0
-        merged_doc = None
         try:
-            merged_doc = fitz.open(base_pdf_path)
+            writer = PdfWriter()
+            writer.append(base_pdf_path)
             for image_path in image_paths or ():
                 with PILImage.open(image_path) as image:
                     landscape = image.width > image.height
+                    rgb = image.convert('RGB')
                 width, height = (792, 612) if landscape else (612, 792)
-                page = merged_doc.new_page(width=width, height=height)
-                page.insert_image(
-                    fitz.Rect(18, 18, width - 18, height - 18),
-                    filename=image_path, keep_proportion=True,
-                )
+                img_pdf = pdf_engine.image_to_pdf_bytes(rgb, page_width=width, page_height=height, margin=18)
+                writer.append(PdfReader(_io.BytesIO(img_pdf)))
             for receipt_path in valid_receipts:
-                receipt_doc = None
                 try:
-                    receipt_doc = fitz.open(receipt_path)
-                    if len(receipt_doc) > 0:
-                        merged_doc.insert_pdf(receipt_doc)
+                    reader = PdfReader(receipt_path)
+                    if len(reader.pages) > 0:
+                        writer.append(reader)
                         appended += 1
                 except Exception as receipt_err:
                     logging.warning(f"Could not append PDF receipt {receipt_path}: {receipt_err}")
-                finally:
-                    if receipt_doc is not None:
-                        try:
-                            receipt_doc.close()
-                        except Exception:
-                            pass
-            merged_doc.save(merged_temp_path, garbage=3, deflate=True)
-            merged_doc.close()
-            merged_doc = None
+            with open(merged_temp_path, 'wb') as fh:
+                writer.write(fh)
             os.replace(merged_temp_path, final_pdf_path)
             merged_temp_path = ""
             return appended
         finally:
-            if merged_doc is not None:
+            if merged_temp_path and os.path.exists(merged_temp_path):
                 try:
-                    merged_doc.close()
+                    os.remove(merged_temp_path)
                 except Exception:
                     pass
             if merged_temp_path and os.path.isfile(merged_temp_path):
@@ -13503,884 +10514,6 @@ Return ONLY the JSON object.
             logging.error(f"Error generating expense image preview: {e}")
             return {'status': 'error', 'message': str(e)}
 
-    def _page_assets_root(self):
-        """Absolute path to the page_assets media folder (created on demand)."""
-        root = get_app_data_path("page_assets")
-        os.makedirs(root, exist_ok=True)
-        return os.path.realpath(root)
-
-    def _safe_page_owner_key(self, owner_key):
-        """Sanitizes an owner key (project/deliverable scope) into a safe folder name."""
-        cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(owner_key or "").strip()).strip("_")
-        return cleaned or "shared"
-
-    def _resolve_page_asset_path(self, asset_path):
-        """Resolves a stored page asset reference to an absolute path strictly inside page_assets."""
-        raw = str(asset_path or "").strip().replace("\\", "/")
-        if not raw:
-            return ""
-        parts = [p for p in raw.split("/") if p not in ("", ".", "..")]
-        if parts and parts[0] == "page_assets":
-            parts = parts[1:]
-        if not parts:
-            return ""
-        root = self._page_assets_root()
-        candidate = os.path.realpath(os.path.join(root, *parts))
-        try:
-            if os.path.commonpath([root, candidate]) != root:
-                return ""
-        except ValueError:
-            return ""
-        return candidate
-
-    def save_page_asset(self, owner_key, data_url, filename=""):
-        """Persists a page image (base64 data URL) to page_assets and returns a relative reference."""
-        try:
-            raw = str(data_url or "")
-            header, _, payload = raw.partition(",")
-            if not payload or "base64" not in header.lower():
-                return {'status': 'error', 'message': 'Unsupported image data.'}
-            mime_match = re.match(r"^data:([^;,]+)", header)
-            mime = (mime_match.group(1).lower() if mime_match else 'image/png')
-            try:
-                blob = base64.b64decode(payload)
-            except Exception:
-                return {'status': 'error', 'message': 'Could not decode image data.'}
-            if not blob:
-                return {'status': 'error', 'message': 'Empty image data.'}
-
-            ext_map = {
-                'image/png': '.png', 'image/jpeg': '.jpg', 'image/jpg': '.jpg',
-                'image/gif': '.gif', 'image/webp': '.webp', 'image/bmp': '.bmp',
-                'image/svg+xml': '.svg', 'image/heic': '.heic', 'image/heif': '.heif',
-            }
-            ext = ext_map.get(mime, '')
-            if not ext:
-                _, guessed = os.path.splitext(str(filename or ''))
-                ext = guessed.lower() if guessed else '.png'
-
-            owner = self._safe_page_owner_key(owner_key)
-            owner_dir = os.path.join(self._page_assets_root(), owner)
-            os.makedirs(owner_dir, exist_ok=True)
-            asset_name = f"{uuid.uuid4().hex}{ext}"
-            with open(os.path.join(owner_dir, asset_name), 'wb') as fh:
-                fh.write(blob)
-
-            return {'status': 'success', 'assetPath': f"page_assets/{owner}/{asset_name}"}
-        except Exception as e:
-            logging.error(f"Error saving page asset: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def get_page_asset(self, asset_path, max_size=1600):
-        """Returns a browser-safe preview data URL for a stored page asset."""
-        try:
-            resolved_path = self._resolve_page_asset_path(asset_path)
-            if not resolved_path or not os.path.isfile(resolved_path):
-                return {'status': 'error', 'message': 'Image file not found.'}
-
-            if resolved_path.lower().endswith('.svg'):
-                with open(resolved_path, 'rb') as fh:
-                    encoded = base64.b64encode(fh.read()).decode('ascii')
-                return {'status': 'success', 'dataUrl': f'data:image/svg+xml;base64,{encoded}'}
-
-            try:
-                preview_max_size = max(1, int(max_size or 1600))
-            except Exception:
-                preview_max_size = 1600
-
-            sig = _data_file_signature(resolved_path)
-            cache_key = ("page_asset", resolved_path, sig, preview_max_size) if sig is not None else None
-            if cache_key is not None:
-                cached = self._get_cached_image_preview(cache_key)
-                if cached is not None:
-                    return cached
-
-            with _open_local_pil_image(resolved_path) as source_img:
-                if hasattr(source_img, 'n_frames') and source_img.n_frames > 1:
-                    source_img.seek(0)
-                preview = ImageOps.exif_transpose(source_img).copy()
-                if preview.mode in ('P', 'LA'):
-                    preview = preview.convert('RGBA')
-                elif preview.mode not in ('RGB', 'RGBA'):
-                    preview = preview.convert('RGB')
-
-            resampling = getattr(
-                getattr(PILImage, 'Resampling', PILImage),
-                'LANCZOS',
-                getattr(PILImage, 'LANCZOS', getattr(PILImage, 'BICUBIC', 3))
-            )
-            preview.thumbnail((preview_max_size, preview_max_size), resampling)
-
-            buffer = io.BytesIO()
-            preview.save(buffer, format='PNG', compress_level=1)
-            encoded = base64.b64encode(buffer.getvalue()).decode('ascii')
-            result = {
-                'status': 'success',
-                'dataUrl': f'data:image/png;base64,{encoded}',
-                'width': preview.width,
-                'height': preview.height,
-            }
-            if cache_key is not None:
-                self._set_cached_image_preview(cache_key, result)
-            return result
-        except ValueError as e:
-            return {'status': 'unsupported', 'message': str(e)}
-        except Exception as e:
-            logging.error(f"Error generating page asset preview: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def _page_files_root(self):
-        """Absolute path to locally managed page file storage."""
-        root = get_app_data_path("page_files")
-        os.makedirs(root, exist_ok=True)
-        return os.path.realpath(root)
-
-    @staticmethod
-    def _page_file_links_path():
-        return get_app_data_path("page_file_links.json")
-
-    def _read_page_file_links(self):
-        path = self._page_file_links_path()
-        if not os.path.isfile(path):
-            return {}
-        payload = _read_json_file_strict(path)
-        if not isinstance(payload, dict) or not isinstance(payload.get("links", {}), dict):
-            raise ValueError("Managed page file link data is invalid.")
-        return payload.get("links", {})
-
-    def _write_page_file_links(self, links):
-        _atomic_write_json_file(self._page_file_links_path(), {
-            "version": 1,
-            "links": links if isinstance(links, dict) else {},
-        })
-
-    @staticmethod
-    def _page_file_link_id(file_ref):
-        match = re.fullmatch(
-            r"page_file_links/([A-Fa-f0-9]{32})",
-            str(file_ref or "").strip().replace("\\", "/"),
-        )
-        return match.group(1).lower() if match else ""
-
-    @staticmethod
-    def _normalize_external_workbook_path(path, require_exists=True):
-        raw = str(path or "").strip().strip('"').strip("'")
-        if not raw:
-            raise ValueError("Workbook path is required.")
-        expanded = os.path.expandvars(os.path.expanduser(raw))
-        normalized = os.path.normpath(expanded)
-        if not os.path.isabs(normalized):
-            raise ValueError("Enter an absolute workbook path.")
-        extension = os.path.splitext(normalized)[1].lower()
-        if extension not in {".xlsx", ".xlsm", ".xls", ".xlsb", ".csv"}:
-            raise ValueError("Choose an Excel workbook or CSV file.")
-        if require_exists and not os.path.isfile(normalized):
-            raise ValueError("Workbook file was not found.")
-        return os.path.abspath(normalized)
-
-    @staticmethod
-    def _safe_page_workbook_filename(filename):
-        """Return a safe .xlsx filename while retaining the user's readable name."""
-        raw = str(filename or "").strip()
-        if raw.lower().endswith(".xlsx"):
-            raw = raw[:-5]
-        raw = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw).strip(" .")
-        if not raw:
-            raise ValueError("Workbook name is required.")
-        reserved = {
-            "CON", "PRN", "AUX", "NUL",
-            *(f"COM{index}" for index in range(1, 10)),
-            *(f"LPT{index}" for index in range(1, 10)),
-        }
-        if raw.split(".", 1)[0].upper() in reserved:
-            raw = f"_{raw}"
-        raw = raw[:120].rstrip(" .")
-        if not raw:
-            raise ValueError("Workbook name is required.")
-        return f"{raw}.xlsx"
-
-    def _resolve_page_file_path(self, file_ref):
-        """Resolve a managed page file reference strictly inside page_files."""
-        raw = str(file_ref or "").strip().replace("\\", "/")
-        if not raw or raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
-            return ""
-        parts = raw.split("/")
-        if any(part in ("", ".", "..") for part in parts):
-            return ""
-        if len(parts) != 4 or parts[0] != "page_files":
-            return ""
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", parts[1]):
-            return ""
-        if not re.fullmatch(r"[A-Fa-f0-9]{32}", parts[2]):
-            return ""
-        if not parts[-1].lower().endswith(".xlsx"):
-            return ""
-        try:
-            if self._safe_page_workbook_filename(parts[-1]) != parts[-1]:
-                return ""
-        except ValueError:
-            return ""
-        root = self._page_files_root()
-        candidate = os.path.realpath(os.path.join(root, *parts[1:]))
-        try:
-            if os.path.commonpath([root, candidate]) != root:
-                return ""
-        except ValueError:
-            return ""
-        return candidate
-
-    def create_page_workbook(self, owner_key, name):
-        """Create a blank workbook in managed local page storage."""
-        target_dir = ""
-        try:
-            file_name = self._safe_page_workbook_filename(name)
-            owner = self._safe_page_owner_key(owner_key)
-            workbook_id = uuid.uuid4().hex
-            target_dir = os.path.join(self._page_files_root(), owner, workbook_id)
-            os.makedirs(target_dir, exist_ok=False)
-            target_path = os.path.join(target_dir, file_name)
-
-            workbook = openpyxl.Workbook()
-            workbook.active.title = "Sheet1"
-            workbook.save(target_path)
-            workbook.close()
-
-            return {
-                'status': 'success',
-                'fileRef': f"page_files/{owner}/{workbook_id}/{file_name}",
-                'fileName': file_name,
-            }
-        except ValueError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            if target_dir:
-                shutil.rmtree(target_dir, ignore_errors=True)
-            logging.error(f"Error creating page workbook: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def link_page_workbook(self, path):
-        """Register an existing local workbook without copying or exposing its path in page HTML."""
-        try:
-            normalized_path = self._normalize_external_workbook_path(path, require_exists=True)
-            link_id = uuid.uuid4().hex
-            links = self._read_page_file_links()
-            links[link_id] = {
-                'path': normalized_path,
-                'fileName': os.path.basename(normalized_path),
-                'createdAt': datetime.datetime.now().isoformat(),
-            }
-            self._write_page_file_links(links)
-            return {
-                'status': 'success',
-                'fileRef': f"page_file_links/{link_id}",
-                'fileName': os.path.basename(normalized_path),
-                'storageType': 'external',
-            }
-        except ValueError as e:
-            return {'status': 'error', 'message': str(e)}
-        except Exception as e:
-            logging.error(f"Error linking page workbook: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def _get_page_file_reference(self, file_ref):
-        resolved_path = self._resolve_page_file_path(file_ref)
-        if resolved_path:
-            return {
-                'storageType': 'managed',
-                'path': resolved_path,
-                'fileName': os.path.basename(resolved_path),
-            }
-
-        link_id = self._page_file_link_id(file_ref)
-        if not link_id:
-            return None
-        links = self._read_page_file_links()
-        entry = links.get(link_id)
-        if not isinstance(entry, dict):
-            return {
-                'storageType': 'external',
-                'path': '',
-                'fileName': '',
-                'linkId': link_id,
-            }
-        try:
-            external_path = self._normalize_external_workbook_path(
-                entry.get('path'),
-                require_exists=False,
-            )
-        except ValueError:
-            external_path = ''
-        return {
-            'storageType': 'external',
-            'path': external_path,
-            'fileName': str(entry.get('fileName') or os.path.basename(external_path)).strip(),
-            'linkId': link_id,
-        }
-
-    def get_page_file_info(self, file_ref):
-        """Return local availability and metadata for a managed page file."""
-        try:
-            reference = self._get_page_file_reference(file_ref)
-            if not reference:
-                return {'status': 'error', 'message': 'Invalid managed page file reference.'}
-            resolved_path = reference.get('path') or ''
-            exists = os.path.isfile(resolved_path)
-            result = {
-                'status': 'success',
-                'exists': exists,
-                'fileName': reference.get('fileName') or os.path.basename(resolved_path),
-                'storageType': reference.get('storageType') or 'managed',
-            }
-            if exists:
-                stat = os.stat(resolved_path)
-                result.update({
-                    'sizeBytes': stat.st_size,
-                    'modified': datetime.datetime.fromtimestamp(stat.st_mtime).isoformat(),
-                })
-            return result
-        except Exception as e:
-            logging.error(f"Error reading page file info: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def open_page_file(self, file_ref):
-        """Open a managed page file with the operating system's registered app."""
-        try:
-            reference = self._get_page_file_reference(file_ref)
-            if not reference:
-                return {'status': 'error', 'message': 'Invalid managed page file reference.'}
-            resolved_path = reference.get('path') or ''
-            if not os.path.isfile(resolved_path):
-                return {'status': 'error', 'message': 'Workbook is unavailable on this device.'}
-            return self.open_path(resolved_path)
-        except Exception as e:
-            logging.error(f"Error opening page file: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def delete_page_file(self, file_ref):
-        """Permanently delete one managed page file and its empty container folders."""
-        try:
-            link_id = self._page_file_link_id(file_ref)
-            if link_id:
-                links = self._read_page_file_links()
-                removed = links.pop(link_id, None)
-                if removed is not None:
-                    self._write_page_file_links(links)
-                return {
-                    'status': 'success',
-                    'deleted': removed is not None,
-                    'storageType': 'external',
-                    'externalFileDeleted': False,
-                }
-
-            resolved_path = self._resolve_page_file_path(file_ref)
-            if not resolved_path:
-                return {'status': 'error', 'message': 'Invalid managed page file reference.'}
-            deleted = False
-            if os.path.isfile(resolved_path):
-                os.remove(resolved_path)
-                deleted = True
-
-            root = self._page_files_root()
-            current = os.path.dirname(resolved_path)
-            while current != root:
-                try:
-                    if os.listdir(current):
-                        break
-                    os.rmdir(current)
-                except FileNotFoundError:
-                    pass
-                current = os.path.dirname(current)
-                if not current or os.path.commonpath([root, current]) != root:
-                    break
-            return {'status': 'success', 'deleted': deleted, 'storageType': 'managed'}
-        except Exception as e:
-            logging.error(f"Error deleting page file: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def delete_page_files(self, file_refs):
-        """Best-effort batch deletion used when pages or projects are removed."""
-        refs = file_refs if isinstance(file_refs, list) else []
-        deleted = 0
-        missing = 0
-        failed = []
-        for file_ref in dict.fromkeys(str(ref or "") for ref in refs if str(ref or "").strip()):
-            result = self.delete_page_file(file_ref)
-            if result.get('status') == 'success':
-                if result.get('deleted'):
-                    deleted += 1
-                else:
-                    missing += 1
-            else:
-                failed.append({
-                    'fileRef': file_ref,
-                    'message': result.get('message') or 'Could not delete workbook.',
-                })
-        return {
-            'status': 'success' if not failed else 'partial',
-            'deleted': deleted,
-            'missing': missing,
-            'failed': failed,
-        }
-
-    def _resolve_project_page_pdf_image(self, attrs):
-        """Returns a browser-safe image source and printable width percentage."""
-        raw_width = str(attrs.get("data-width-percent") or "80").strip().rstrip("%")
-        try:
-            width_percent = int(round(float(raw_width)))
-        except (TypeError, ValueError):
-            width_percent = 80
-        width_percent = max(10, min(100, width_percent))
-
-        asset_path = str(attrs.get("data-asset") or "").strip()
-        if not asset_path:
-            source = str(attrs.get("src") or "").strip()
-            if source.startswith("data:image/"):
-                return source, width_percent
-            if source.startswith("page_assets/"):
-                asset_path = source
-            else:
-                return None
-
-        preview = self.get_page_asset(asset_path, max_size=2400)
-        if preview.get("status") != "success" or not preview.get("dataUrl"):
-            return None
-
-        try:
-            image_width = float(preview.get("width") or 0)
-            image_height = float(preview.get("height") or 0)
-            if image_width > 0 and image_height > image_width:
-                aspect_ratio = image_height / image_width
-                portrait_width_cap = max(15, min(100, int(100 / aspect_ratio)))
-                width_percent = min(width_percent, portrait_width_cap)
-        except (TypeError, ValueError, ZeroDivisionError):
-            pass
-
-        return str(preview["dataUrl"]), width_percent
-
-    def _prepare_project_page_pdf_html(self, raw_html):
-        renderer = _ProjectPagePdfHtmlRenderer(
-            self._resolve_project_page_pdf_image
-        )
-        renderer.feed(str(raw_html or ""))
-        renderer.close()
-        return renderer.rendered_html()
-
-    @staticmethod
-    def _project_page_pdf_css():
-        return """
-            body {
-                color: #172033;
-                font-family: "Segoe UI", Arial, sans-serif;
-                font-size: 10.5pt;
-                font-variant-ligatures: none;
-                line-height: 1.48;
-            }
-            .pdf-kicker {
-                color: #64748b;
-                font-size: 7.5pt;
-                font-weight: 700;
-                letter-spacing: 1.15px;
-                margin: 0 0 3px;
-            }
-            .pdf-title {
-                color: #111827;
-                font-size: 27pt;
-                line-height: 1.12;
-                margin: 0 0 5px;
-            }
-            .pdf-context {
-                color: #64748b;
-                font-size: 9pt;
-                margin: 0 0 18px;
-            }
-            .pdf-empty {
-                color: #64748b;
-                font-style: italic;
-            }
-            h1 {
-                color: #243b66;
-                font-size: 18pt;
-                line-height: 1.2;
-                margin: 18px 0 6px;
-            }
-            h2 {
-                color: #243b66;
-                font-size: 15pt;
-                line-height: 1.25;
-                margin: 15px 0 5px;
-            }
-            h3 {
-                color: #334155;
-                font-size: 12pt;
-                line-height: 1.3;
-                margin: 12px 0 4px;
-            }
-            p {
-                margin: 5px 0;
-            }
-            ul, ol {
-                margin: 6px 0;
-                padding-left: 22px;
-            }
-            a, .page-wiki-link {
-                color: #2563eb;
-                text-decoration: underline;
-            }
-            blockquote {
-                border-left: 3px solid #94a3b8;
-                color: #475569;
-                margin: 9px 0;
-                padding: 2px 0 2px 11px;
-            }
-            hr {
-                border: 0;
-                border-top: 1px solid #cbd5e1;
-                margin: 14px 0;
-            }
-            table {
-                border-collapse: collapse;
-                margin: 9px 0;
-                width: 100%;
-            }
-            th, td {
-                border: 1px solid #cbd5e1;
-                padding: 5px 7px;
-                text-align: left;
-                vertical-align: top;
-            }
-            th {
-                background: #f1f5f9;
-                color: #1e293b;
-                font-weight: 700;
-            }
-            pre {
-                background: #f1f5f9;
-                border: 1px solid #dbe3ee;
-                color: #172033;
-                font-family: Consolas, "Courier New", monospace;
-                font-size: 9pt;
-                line-height: 1.42;
-                margin: 9px 0;
-                padding: 9px 11px;
-                white-space: pre-wrap;
-            }
-            code {
-                background: #f1f5f9;
-                font-family: Consolas, "Courier New", monospace;
-                font-size: 9pt;
-            }
-            mark {
-                background: #fef08a;
-                color: inherit;
-            }
-            .pdf-task-list {
-                margin: 6px 0;
-            }
-            .pdf-task-item {
-                border: 0;
-                margin: 2px 0;
-                width: 100%;
-            }
-            .pdf-task-item td {
-                border: 0;
-                padding: 1px 0;
-                vertical-align: top;
-            }
-            .pdf-task-state {
-                color: #2563eb;
-                font-family: Consolas, "Courier New", monospace;
-                width: 27px;
-            }
-            .pdf-task-content p {
-                margin: 0;
-            }
-            .pdf-task-item.is-complete .pdf-task-content {
-                color: #64748b;
-                text-decoration: line-through;
-            }
-            .page-callout {
-                background: #f1f5f9;
-                border-left: 4px solid #64748b;
-                margin: 9px 0;
-                padding: 8px 11px;
-            }
-            .page-callout[data-callout-color="blue"] {
-                background: #eff6ff;
-                border-left-color: #3b82f6;
-            }
-            .page-callout[data-callout-color="green"] {
-                background: #f0fdf4;
-                border-left-color: #22c55e;
-            }
-            .page-callout[data-callout-color="yellow"] {
-                background: #fefce8;
-                border-left-color: #eab308;
-            }
-            .page-callout[data-callout-color="red"] {
-                background: #fef2f2;
-                border-left-color: #ef4444;
-            }
-            .page-callout[data-callout-color="purple"] {
-                background: #faf5ff;
-                border-left-color: #a855f7;
-            }
-            .pdf-callout-label {
-                color: #475569;
-                font-size: 7pt;
-                font-weight: 700;
-                letter-spacing: 0.7px;
-                margin-bottom: 2px;
-            }
-            .page-important {
-                background: #fffbeb;
-                border-left: 3px solid #f59e0b;
-                padding: 2px 6px;
-            }
-            .pdf-important-flag {
-                color: #b45309;
-            }
-            .page-toggle {
-                border-left: 2px solid #cbd5e1;
-                margin: 9px 0;
-                padding-left: 11px;
-            }
-            .page-toggle-summary {
-                color: #1e293b;
-                font-weight: 700;
-                margin-bottom: 3px;
-            }
-            .pdf-image-wrap {
-                margin: 11px 0;
-            }
-            .pdf-image-wrap img {
-                height: auto;
-                max-width: 100%;
-            }
-            .pdf-image-missing {
-                border: 1px dashed #94a3b8;
-                color: #64748b;
-                margin: 9px 0;
-                padding: 10px;
-            }
-            .pdf-workbook {
-                background: #eef8f1;
-                border: 1px solid #9fc9aa;
-                border-radius: 5px;
-                color: #1f5132;
-                margin: 9px 0;
-                padding: 8px 10px;
-            }
-        """
-
-    def publish_project_page_pdf(self, payload):
-        """Publishes the current project/global page as a polished PDF."""
-        pdf_document = None
-        content_pdf_path = ""
-        temp_pdf_path = ""
-        try:
-            if not isinstance(payload, dict):
-                return {'status': 'error', 'message': 'Invalid page export payload.'}
-
-            import fitz
-
-            title = str(payload.get("title") or "Untitled").strip() or "Untitled"
-            project_name = str(payload.get("projectName") or "").strip()
-            kind = str(payload.get("kind") or "project").strip().lower()
-            kind_labels = {
-                "project": "Project page",
-                "subpage": "Project subpage",
-                "global": "Page",
-            }
-            kind_label = kind_labels.get(kind, "Project page")
-
-            output_path = payload.get("outputPath") or payload.get("filePath")
-            if not output_path:
-                default_directory = self._resolve_dialog_directory(
-                    payload.get("defaultDirectory")
-                )
-                safe_title = self._sanitize_template_filename_stem(
-                    title, "Project Page"
-                )
-                output_path = self._create_file_dialog(
-                    webview.FileDialog.SAVE,
-                    directory=default_directory,
-                    save_filename=f"{safe_title}.pdf",
-                    file_types=("PDF Files (*.pdf)",),
-                )
-                if not output_path:
-                    return {'status': 'cancelled'}
-
-            if isinstance(output_path, (list, tuple)):
-                output_path = output_path[0] if output_path else ""
-            output_path = os.path.abspath(os.path.normpath(str(output_path or "")))
-            if not output_path:
-                return {'status': 'cancelled'}
-            if not output_path.lower().endswith(".pdf"):
-                output_path = f"{output_path}.pdf"
-
-            output_directory = os.path.dirname(output_path)
-            if not os.path.isdir(output_directory):
-                return {
-                    'status': 'error',
-                    'message': 'The selected output folder does not exist.',
-                }
-
-            body_html = self._prepare_project_page_pdf_html(
-                payload.get("html") or ""
-            ).strip()
-            if not body_html:
-                body_html = '<p class="pdf-empty">This page has no content.</p>'
-
-            context_html = ""
-            if project_name and project_name.casefold() != title.casefold():
-                context_html = (
-                    f'<div class="pdf-context">'
-                    f'{html.escape(project_name)}</div>'
-                )
-            document_html = (
-                f'<div class="pdf-kicker">{html.escape(kind_label.upper())}</div>'
-                f'<h1 class="pdf-title">{html.escape(title)}</h1>'
-                f'{context_html}{body_html}'
-            )
-
-            page_rect = fitz.paper_rect("letter")
-            content_rect = fitz.Rect(
-                54,
-                58,
-                page_rect.width - 54,
-                page_rect.height - 58,
-            )
-
-            def rect_function(_rect_number, _filled):
-                return page_rect, content_rect, fitz.Identity
-
-            story = fitz.Story(
-                html=document_html,
-                user_css=self._project_page_pdf_css(),
-            )
-            pdf_document = story.write_with_links(rect_function)
-            page_count = len(pdf_document)
-
-            content_pdf_path = os.path.join(
-                output_directory,
-                f".acies-project-page-content-{uuid.uuid4().hex}.tmp.pdf",
-            )
-            pdf_document.save(
-                content_pdf_path,
-                garbage=4,
-                deflate=True,
-            )
-            pdf_document.close()
-            pdf_document = fitz.open(content_pdf_path)
-
-            running_font_path = os.path.join(
-                os.environ.get("WINDIR", r"C:\Windows"),
-                "Fonts",
-                "segoeui.ttf",
-            )
-            has_running_font_file = os.path.isfile(running_font_path)
-
-            for page_number, page in enumerate(pdf_document, start=1):
-                running_font_kwargs = (
-                    {
-                        "fontname": f"aciespdfsans{page_number}",
-                        "fontfile": running_font_path,
-                    }
-                    if has_running_font_file
-                    else {"fontname": "helv"}
-                )
-                page.draw_line(
-                    fitz.Point(54, 42),
-                    fitz.Point(page_rect.width - 54, 42),
-                    color=(0.80, 0.84, 0.89),
-                    width=0.6,
-                )
-                page.insert_text(
-                    fitz.Point(54, 33),
-                    "ACIES",
-                    fontsize=7,
-                    color=(0.30, 0.36, 0.45),
-                    **running_font_kwargs,
-                )
-                page.insert_textbox(
-                    fitz.Rect(page_rect.width - 240, 22, page_rect.width - 54, 35),
-                    kind_label.upper(),
-                    fontsize=7,
-                    color=(0.39, 0.45, 0.55),
-                    align=fitz.TEXT_ALIGN_RIGHT,
-                    **running_font_kwargs,
-                )
-                page.draw_line(
-                    fitz.Point(54, page_rect.height - 42),
-                    fitz.Point(page_rect.width - 54, page_rect.height - 42),
-                    color=(0.80, 0.84, 0.89),
-                    width=0.6,
-                )
-                page.insert_textbox(
-                    fitz.Rect(
-                        54,
-                        page_rect.height - 34,
-                        page_rect.width - 54,
-                        page_rect.height - 20,
-                    ),
-                    f"Page {page_number} of {page_count}",
-                    fontsize=7.5,
-                    color=(0.39, 0.45, 0.55),
-                    align=fitz.TEXT_ALIGN_RIGHT,
-                    **running_font_kwargs,
-                )
-
-            metadata = dict(pdf_document.metadata or {})
-            metadata.update({
-                "title": title,
-                "author": "ACIES",
-                "subject": kind_label,
-                "creator": "ACIES Desktop Application",
-            })
-            pdf_document.set_metadata(metadata)
-
-            temp_pdf_path = os.path.join(
-                output_directory,
-                f".acies-project-page-{uuid.uuid4().hex}.tmp.pdf",
-            )
-            pdf_document.save(
-                temp_pdf_path,
-                garbage=4,
-                deflate=True,
-            )
-            pdf_document.close()
-            pdf_document = None
-            os.replace(temp_pdf_path, output_path)
-            temp_pdf_path = ""
-            os.remove(content_pdf_path)
-            content_pdf_path = ""
-
-            return {
-                'status': 'success',
-                'path': output_path,
-                'fileName': os.path.basename(output_path),
-                'pageCount': page_count,
-                'sizeBytes': os.path.getsize(output_path),
-            }
-        except Exception as e:
-            logging.error(f"Error publishing project page PDF: {e}")
-            return {'status': 'error', 'message': str(e)}
-        finally:
-            if pdf_document is not None:
-                try:
-                    pdf_document.close()
-                except Exception:
-                    pass
-            if temp_pdf_path and os.path.isfile(temp_pdf_path):
-                try:
-                    os.remove(temp_pdf_path)
-                except Exception:
-                    pass
-            if content_pdf_path and os.path.isfile(content_pdf_path):
-                try:
-                    os.remove(content_pdf_path)
-                except Exception:
-                    pass
 
     def export_expense_sheet_excel(self, data):
         """Exports expense sheet data to an Excel file with images."""
@@ -17195,10 +13328,33 @@ Return ONLY the JSON object.
             }
         return result
 
-    def get_local_project_copy_info(self, server_project_path):
+    def get_local_project_copy_info(self, server_project_path, local_project_path=None):
         """Returns the expected local copy path for a server project and whether it exists."""
         try:
-            target_info = self._get_copy_project_target_info(server_project_path)
+            raw_local = str(local_project_path or '').strip()
+            if raw_local:
+                explicit_local = os.path.normpath(raw_local)
+                if explicit_local and explicit_local != '.' and os.path.isdir(
+                    self._to_windows_extended_path(explicit_local)
+                ):
+                    raw_server = str(server_project_path or '').strip()
+                    return {
+                        'status': 'success',
+                        'serverProjectPath': os.path.normpath(raw_server) if raw_server else '',
+                        'projectName': os.path.basename(explicit_local.rstrip('\\/')),
+                        'path': explicit_local,
+                        'exists': True,
+                    }
+            raw_server = str(server_project_path or '').strip()
+            if not raw_server:
+                return {
+                    'status': 'success',
+                    'serverProjectPath': '',
+                    'projectName': '',
+                    'path': '',
+                    'exists': False,
+                }
+            target_info = self._get_copy_project_target_info(raw_server)
             if target_info.get('status') != 'success':
                 return target_info
             return {
@@ -17560,6 +13716,37 @@ Return ONLY the JSON object.
             'localProjectPath': local_project_path,
             'localProjectExists': local_project_exists,
         }
+
+    def _resolve_copy_project_target_info(
+        self, server_project_path, launch_context=None, local_project_path=None
+    ):
+        """Resolve local copy target, honoring an existing explicit localProjectPath."""
+        raw_local = str(
+            local_project_path
+            if local_project_path is not None
+            else ((launch_context or {}).get('localProjectPath') if isinstance(launch_context, dict) else '')
+            or ''
+        ).strip()
+        if raw_local:
+            explicit_local = os.path.normpath(raw_local)
+            if (
+                explicit_local
+                and explicit_local != '.'
+                and os.path.isdir(self._to_windows_extended_path(explicit_local))
+            ):
+                normalized_server = os.path.normpath(str(server_project_path or '').strip())
+                project_name = os.path.basename(
+                    (normalized_server or explicit_local).rstrip('\\/')
+                )
+                return {
+                    'status': 'success',
+                    'serverProjectPath': normalized_server if normalized_server != '.' else '',
+                    'projectName': project_name,
+                    'localRootPath': os.path.dirname(explicit_local),
+                    'localProjectPath': explicit_local,
+                    'localProjectExists': True,
+                }
+        return self._get_copy_project_target_info(server_project_path)
 
     def _to_windows_extended_path(self, path):
         """Prefix Windows absolute paths so copy operations can exceed MAX_PATH."""
@@ -19909,18 +16096,18 @@ Return ONLY the JSON object.
         return copy_relative_path
 
     def resolve_local_project_manager_conflict(
-        self, local_project_path, server_project_path, relative_path, strategy
+        self, local_project_path, server_project_path, relative_path, strategy, sync_scope=None
     ):
         """Resolve one reviewed file conflict."""
         result = self.resolve_local_project_manager_conflicts(
-            local_project_path, server_project_path, [relative_path], strategy
+            local_project_path, server_project_path, [relative_path], strategy, sync_scope=sync_scope
         )
         if result.get('status') != 'success':
             return result
         return result['resolvedFiles'][0] if result['resolvedFiles'] else result['failedFiles'][0]
 
     def resolve_local_project_manager_conflicts(
-        self, local_project_path, server_project_path, relative_paths, strategy
+        self, local_project_path, server_project_path, relative_paths, strategy, sync_scope=None
     ):
         """Resolve selected conflicts and preserve every replaced file in one backup."""
         try:
@@ -19940,8 +16127,13 @@ Return ONLY the JSON object.
             local_root = pair['localProjectPath']
             server_root = pair['serverProjectPath']
             comparison = self._compare_local_project_manager_files(
-                local_root, server_root, selected_relative_paths=selected_paths
+                local_root,
+                server_root,
+                selected_relative_paths=selected_paths,
+                sync_scope=sync_scope,
             )
+            if comparison.get('status') != 'success':
+                return comparison
             conflicts = {
                 conflict['relativePath'].lower(): conflict
                 for conflict in comparison.get('conflictCandidates', [])
@@ -20067,6 +16259,7 @@ Return ONLY the JSON object.
         self, source_folder, destination_folder, cancel_check=None,
         skip_existing=False, progress_callback=None, exclude_junk=False,
         sync_scope=None, relative_root_prefix='',
+        exclude_archive_folders=False, archive_opt_in_keys=None,
     ):
         """Recursively copy a folder with per-file failure tracking.
 
@@ -20103,17 +16296,24 @@ Return ONLY the JSON object.
                 if normalized_prefix and relative_root
                 else (normalized_prefix or relative_root)
             )
-            if exclude_junk or sync_scope is not None:
+            if exclude_junk or sync_scope is not None or exclude_archive_folders:
+                opt_in_keys = archive_opt_in_keys or set()
                 kept_dirs = []
                 for child_dir in child_dirs:
+                    child_project_rel = (
+                        os.path.join(project_relative_root, child_dir)
+                        if project_relative_root
+                        else child_dir
+                    )
                     if sync_scope is not None:
-                        child_project_rel = (
-                            os.path.join(project_relative_root, child_dir)
-                            if project_relative_root
-                            else child_dir
-                        )
                         if not self._sync_scope_should_descend(child_project_rel, sync_scope):
                             continue
+                    elif (
+                        exclude_archive_folders
+                        and self._is_sync_archive_folder_name(child_dir)
+                        and self._normalize_sync_scope_relative_path(child_project_rel).lower() not in opt_in_keys
+                    ):
+                        continue
                     if exclude_junk:
                         dir_path = os.path.join(current_root, child_dir)
                         try:
@@ -20227,7 +16427,8 @@ Return ONLY the JSON object.
         }
 
     def _copy_folder_direct_files(
-        self, source_folder, destination_folder, skip_existing=False, progress_callback=None, exclude_junk=False
+        self, source_folder, destination_folder, skip_existing=False, progress_callback=None, exclude_junk=False,
+        cancel_check=None,
     ):
         source_display_root = os.path.normpath(source_folder)
         destination_display_root = os.path.normpath(destination_folder)
@@ -20245,6 +16446,15 @@ Return ONLY the JSON object.
         try:
             with os.scandir(source_copy_root) as entries:
                 for entry in entries:
+                    if callable(cancel_check) and cancel_check():
+                        return {
+                            'copiedFileCount': copied_file_count,
+                            'skippedExistingCount': skipped_existing_count,
+                            'failedFiles': failed_files,
+                            'copiedFilePairs': copied_file_pairs,
+                            'sourceFileCount': source_file_count,
+                            'cancelled': True,
+                        }
                     try:
                         entry_stat = entry.stat(follow_symlinks=False)
                     except Exception as e:
@@ -20306,6 +16516,10 @@ Return ONLY the JSON object.
         skip_existing=False,
         progress_callback=None,
         exclude_junk=False,
+        cancel_check=None,
+        exclude_archive_folders=False,
+        archive_opt_in_keys=None,
+        relative_root_prefix='',
     ):
         copied_file_count = 0
         skipped_existing_count = 0
@@ -20313,6 +16527,7 @@ Return ONLY the JSON object.
         copied_file_pairs = []
         missing_child_folders = []
         copied_any_source_content = False
+        cancelled = False
 
         if include_parent_root_files:
             direct_files_result = self._copy_folder_direct_files(
@@ -20321,29 +16536,48 @@ Return ONLY the JSON object.
                 skip_existing=skip_existing,
                 progress_callback=progress_callback,
                 exclude_junk=exclude_junk,
+                cancel_check=cancel_check,
             )
             copied_file_count += int(direct_files_result.get('copiedFileCount', 0) or 0)
             skipped_existing_count += int(direct_files_result.get('skippedExistingCount', 0) or 0)
             failed_files.extend(direct_files_result.get('failedFiles', []))
             copied_file_pairs.extend(direct_files_result.get('copiedFilePairs', []))
             copied_any_source_content = int(direct_files_result.get('sourceFileCount', 0) or 0) > 0
+            if direct_files_result.get('cancelled'):
+                cancelled = True
 
-        for child_name in self._normalize_copy_project_folder_names(selected_child_names):
+        normalized_prefix = self._normalize_sync_scope_relative_path(relative_root_prefix)
+        for child_name in ([] if cancelled else self._normalize_copy_project_folder_names(selected_child_names)):
+            if callable(cancel_check) and cancel_check():
+                cancelled = True
+                break
             source_child_folder = os.path.join(source_folder, child_name)
             destination_child_folder = os.path.join(destination_folder, child_name)
+            child_rel_prefix = (
+                os.path.join(normalized_prefix, child_name)
+                if normalized_prefix
+                else child_name
+            )
             if os.path.isdir(self._to_windows_extended_path(source_child_folder)):
                 copy_result = self._copy_folder_contents(
                     source_child_folder,
                     destination_child_folder,
+                    cancel_check=cancel_check,
                     skip_existing=skip_existing,
                     progress_callback=progress_callback,
                     exclude_junk=exclude_junk,
+                    relative_root_prefix=child_rel_prefix,
+                    exclude_archive_folders=exclude_archive_folders,
+                    archive_opt_in_keys=archive_opt_in_keys,
                 )
                 copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
                 skipped_existing_count += int(copy_result.get('skippedExistingCount', 0) or 0)
                 failed_files.extend(copy_result.get('failedFiles', []))
                 copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
                 copied_any_source_content = True
+                if copy_result.get('cancelled'):
+                    cancelled = True
+                    break
             else:
                 missing_child_folders.append(os.path.join(os.path.basename(source_folder), child_name))
 
@@ -20354,6 +16588,7 @@ Return ONLY the JSON object.
             'copiedFilePairs': copied_file_pairs,
             'missingChildFolders': missing_child_folders,
             'copiedAnySourceContent': copied_any_source_content,
+            **({'cancelled': True} if cancelled else {}),
         }
 
     def _resolve_copy_project_source_path(self, server_project_path, launch_context, settings):
@@ -20634,7 +16869,9 @@ Return ONLY the JSON object.
                     }
                 return {'status': 'error', 'message': 'Server project path does not exist.'}
 
-            target_info = self._get_copy_project_target_info(normalized_server_path)
+            target_info = self._resolve_copy_project_target_info(
+                normalized_server_path, launch_context
+            )
             if target_info.get('status') != 'success':
                 return target_info
 
@@ -20726,7 +16963,9 @@ Return ONLY the JSON object.
                     }
                 return {'status': 'error', 'message': 'Server project path does not exist.'}
 
-            target_info = self._get_copy_project_target_info(normalized_server_path)
+            target_info = self._resolve_copy_project_target_info(
+                normalized_server_path, launch_context
+            )
             if target_info.get('status') != 'success':
                 return target_info
 
@@ -21167,7 +17406,9 @@ Return ONLY the JSON object.
             if not os.path.isdir(self._to_windows_extended_path(normalized_server_path)):
                 return {'status': 'error', 'message': 'Server project path does not exist.'}
 
-            target_info = self._get_copy_project_target_info(normalized_server_path)
+            target_info = self._resolve_copy_project_target_info(
+                normalized_server_path, launch_context
+            )
             if target_info.get('status') != 'success':
                 return target_info
 
@@ -21417,7 +17658,9 @@ Return ONLY the JSON object.
                     }
                 return {'status': 'error', 'message': 'Server project path does not exist.'}
 
-            target_info = self._get_copy_project_target_info(normalized_server_path)
+            target_info = self._resolve_copy_project_target_info(
+                normalized_server_path, launch_context
+            )
             if target_info.get('status') != 'success':
                 return target_info
 
@@ -21453,16 +17696,28 @@ Return ONLY the JSON object.
             has_explicit_folder_selection = (
                 selected_folder_names is not None or selected_folder_requests is not None
             )
+            context_raw_scope = (
+                launch_context.get('syncScope') if isinstance(launch_context, dict) else None
+            )
+            context_normalized_scope = self._normalize_sync_scope(
+                context_raw_scope, settings=settings
+            )
             raw_scope = (
                 sync_scope
                 if sync_scope is not None
-                else (
-                    None
-                    if has_explicit_folder_selection
-                    else (launch_context.get('syncScope') if isinstance(launch_context, dict) else None)
-                )
+                else (None if has_explicit_folder_selection else context_raw_scope)
             )
             normalized_scope = self._normalize_sync_scope(raw_scope, settings=settings)
+            explicit_exclude_archive = bool(
+                normalized_scope is None
+                and context_normalized_scope is not None
+                and context_normalized_scope.get('excludeArchiveFolders', True)
+            )
+            explicit_archive_opt_in_keys = (
+                set(context_normalized_scope.get('_includedKeys') or set())
+                if explicit_exclude_archive
+                else set()
+            )
             if normalized_scope is not None and not has_explicit_folder_selection:
                 root_names = []
                 seen_roots = set()
@@ -21618,6 +17873,10 @@ Return ONLY the JSON object.
                             skip_existing=skip_existing,
                             progress_callback=on_copied_file,
                             exclude_junk=True,
+                            cancel_check=cancel_check,
+                            exclude_archive_folders=explicit_exclude_archive,
+                            archive_opt_in_keys=explicit_archive_opt_in_keys,
+                            relative_root_prefix=folder_name,
                         )
                         if copy_result.get('copiedAnySourceContent'):
                             copied_folders.append(folder_name)
@@ -21626,6 +17885,9 @@ Return ONLY the JSON object.
                         failed_files.extend(copy_result.get('failedFiles', []))
                         copied_file_pairs.extend(copy_result.get('copiedFilePairs', []))
                         missing_server_folders.extend(copy_result.get('missingChildFolders', []))
+                        if copy_result.get('cancelled'):
+                            cancelled = True
+                            break
                     else:
                         copy_result = self._copy_folder_contents(
                             source_folder,
@@ -21636,6 +17898,8 @@ Return ONLY the JSON object.
                             exclude_junk=True,
                             sync_scope=normalized_scope,
                             relative_root_prefix=folder_name,
+                            exclude_archive_folders=explicit_exclude_archive,
+                            archive_opt_in_keys=explicit_archive_opt_in_keys,
                         )
                         copied_folders.append(folder_name)
                         copied_file_count += int(copy_result.get('copiedFileCount', 0) or 0)
@@ -21901,7 +18165,9 @@ Return ONLY the JSON object.
             timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
 
             if backup_type == 'server':
-                backup_root = os.path.join(os.path.dirname(source_path), 'Archive')
+                backup_root = os.path.join(
+                    os.path.dirname(source_path), 'Archive', 'Local Project Manager'
+                )
             else:
                 local_root = os.path.join(_get_windows_documents_dir(), 'Local Projects')
                 backup_root = os.path.join(local_root, '0 Archive')
@@ -21934,23 +18200,24 @@ Return ONLY the JSON object.
             existing_backups = []
             for entry in os.scandir(backup_ext):
                 if entry.is_dir():
+                    stat_result = entry.stat()
                     existing_backups.append({
                         'name': entry.name,
                         'path': entry.path,
-                        'created': entry.stat().st_ctime,
+                        'modified': getattr(stat_result, 'st_mtime', getattr(stat_result, 'st_ctime', 0.0)),
                     })
 
             if len(existing_backups) <= max_backups:
                 return
 
-            existing_backups.sort(key=lambda x: x['created'])
+            existing_backups.sort(key=lambda x: (x['modified'], x['name'].lower()))
             backups_to_delete = existing_backups[:-max_backups]
 
             for backup in backups_to_delete:
                 try:
-                    shutil.rmtree(backup['path'], ignore_errors=True)
-                except Exception:
-                    pass
+                    self._remove_copy_project_tree(backup['path'])
+                except Exception as exc:
+                    logging.warning("Could not remove old backup %s: %s", backup['path'], exc)
         except Exception as e:
             logging.warning(f"Error cleaning up old backups: {e}")
 
@@ -22032,7 +18299,9 @@ Return ONLY the JSON object.
                     backup_result = self._create_local_project_backup(server_folder, backup_type='server')
                     backup_results.append(backup_result)
 
-                    backup_root = os.path.join(normalized_server_path, 'Archive')
+                    backup_root = os.path.join(
+                        normalized_server_path, 'Archive', 'Local Project Manager'
+                    )
                     self._cleanup_old_backups(backup_root, max_backups=5)
 
             local_backup_root = os.path.join(_get_windows_documents_dir(), 'Local Projects', '0 Archive')
@@ -22053,10 +18322,6 @@ Return ONLY the JSON object.
                 is_managed_folder = folder_name.lower() in managed_folder_keys
 
                 if os.path.isdir(self._to_windows_extended_path(source_folder)):
-                    if is_managed_folder:
-                        local_backup = self._create_local_project_backup(destination_folder, backup_type='local')
-                        backup_results.append(local_backup)
-
                     if str(folder_request.get('mode') or '').strip().lower() == 'subset':
                         copy_result = self._copy_folder_selected_children(
                             source_folder,
@@ -22132,351 +18397,6 @@ Return ONLY the JSON object.
         }
 
     # --- Circuit Breaker AI (Panel Schedule) ---
-
-    def _find_free_port(self):
-        """Find an available TCP port."""
-        import socket
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(('127.0.0.1', 0))
-            return s.getsockname()[1]
-
-    def start_circuit_breaker_server(self):
-        """Start the CircuitBreakerAI FastAPI server as a subprocess."""
-        # If already running, return the URL
-        if hasattr(self, '_cb_process') and self._cb_process and self._cb_process.poll() is None:
-            return {'status': 'success', 'url': f'http://127.0.0.1:{self._cb_port}'}
-
-        server_script = BASE_DIR / "CircuitBreakerAI" / "server.py"
-        if not server_script.exists():
-            return {'status': 'error', 'message': 'CircuitBreakerAI server.py not found.'}
-
-        port = self._find_free_port()
-        self._cb_port = port
-
-        python_exe = sys.executable
-
-        # Build environment with API key - prefer user settings, then env vars
-        env = os.environ.copy()
-        settings = self.get_user_settings()
-        api_key = settings.get('apiKey', '').strip()
-        if not api_key:
-            api_key = os.environ.get('GEMINI_API_KEY', os.environ.get('GOOGLE_API_KEY', ''))
-        if api_key:
-            env['GEMINI_API_KEY'] = api_key
-
-        try:
-            startupinfo = None
-            creationflags = 0
-            if sys.platform == "win32":
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = 0  # SW_HIDE
-                creationflags = subprocess.CREATE_NO_WINDOW
-
-            self._cb_process = subprocess.Popen(
-                [python_exe, str(server_script), "--port", str(port)],
-                cwd=str(server_script.parent),
-                startupinfo=startupinfo,
-                creationflags=creationflags,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                env=env,
-            )
-
-            # Wait for server to be ready (poll the port)
-            import socket
-            for _ in range(100):  # 10 seconds max
-                try:
-                    with socket.create_connection(('127.0.0.1', port), timeout=0.1):
-                        return {'status': 'success', 'url': f'http://127.0.0.1:{port}'}
-                except (ConnectionRefusedError, OSError):
-                    time.sleep(0.1)
-
-            return {'status': 'error', 'message': 'CircuitBreakerAI server failed to start.'}
-        except Exception as e:
-            logging.error(f"Error starting CircuitBreakerAI server: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def stop_circuit_breaker_server(self):
-        """Stop the CircuitBreakerAI server subprocess."""
-        if hasattr(self, '_cb_process') and self._cb_process:
-            try:
-                self._cb_process.terminate()
-                self._cb_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self._cb_process.kill()
-            except Exception:
-                pass
-            self._cb_process = None
-        return {'status': 'success'}
-
-    def save_circuit_breaker_schedule(self, suggested_name=None):
-        """Save the CircuitBreakerAI schedule to a user-selected path."""
-        try:
-            if isinstance(suggested_name, dict):
-                suggested_name = suggested_name.get('suggestedName') or suggested_name.get('suggested_name')
-
-            output_path = BASE_DIR / "CircuitBreakerAI" / "ElectricalPanels" / "Filled_Panel_Schedules.xlsx"
-            if not output_path.exists():
-                return {'status': 'error', 'message': 'No schedule file found. Please generate a panel first.'}
-
-            default_name = str(suggested_name or 'Panel_Schedule').strip() or 'Panel_Schedule'
-            selection = self.select_template_save_location(default_name=default_name, file_type='xlsx')
-            if selection.get('status') != 'success':
-                return selection
-
-            dest_path = selection.get('path')
-            if not dest_path:
-                return {'status': 'cancelled', 'path': None}
-
-            if not dest_path.lower().endswith('.xlsx'):
-                dest_path = f"{dest_path}.xlsx"
-
-            dest_dir = os.path.dirname(dest_path)
-            if dest_dir and not os.path.isdir(dest_dir):
-                os.makedirs(dest_dir, exist_ok=True)
-
-            shutil.copy2(str(output_path), dest_path)
-
-            try:
-                os.remove(output_path)
-            except Exception as cleanup_error:
-                logging.warning(f"Could not remove CircuitBreakerAI temp schedule: {cleanup_error}")
-
-            return {'status': 'success', 'path': dest_path}
-        except Exception as e:
-            logging.error(f"Error saving CircuitBreakerAI schedule: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def _ensure_panel_schedule_job_state(self):
-        if not hasattr(self, "_panel_schedule_job_lock") or self._panel_schedule_job_lock is None:
-            self._panel_schedule_job_lock = threading.Lock()
-        if not hasattr(self, "_panel_schedule_job_record"):
-            self._panel_schedule_job_record = None
-
-    def _normalize_panel_schedule_payload(self, payload):
-        data = payload or {}
-        if isinstance(data, str):
-            try:
-                data = json.loads(data)
-            except Exception:
-                data = {}
-        return data if isinstance(data, dict) else {}
-
-    def _count_panel_schedule_payload_panels(self, payload):
-        data = self._normalize_panel_schedule_payload(payload)
-        panels_payload = data.get('panels')
-        if isinstance(panels_payload, list):
-            count = sum(1 for item in panels_payload if isinstance(item, dict))
-            if count > 0:
-                return count
-        return 1
-
-    def _extract_panel_schedule_output_path(self, payload):
-        data = self._normalize_panel_schedule_payload(payload)
-        output_mode = str(
-            data.get('outputMode') or data.get('output_mode') or 'new'
-        ).strip().lower()
-        if output_mode not in ("new", "existing"):
-            output_mode = "new"
-        output_path = (
-            data.get('outputPath')
-            or data.get('output_path')
-            or (data.get('newOutputPath') if output_mode == "new" else data.get('existingOutputPath'))
-            or (data.get('new_output_path') if output_mode == "new" else data.get('existing_output_path'))
-        )
-        output_path = str(output_path or '').strip()
-        return os.path.normpath(output_path) if output_path else ""
-
-    def _build_panel_schedule_job_record(self, job_id, payload, panel_count):
-        output_path = self._extract_panel_schedule_output_path(payload)
-        activity_id = str(
-            (payload or {}).get('activityId') or (payload or {}).get('activity_id') or ''
-        ).strip()
-        return {
-            'jobId': str(job_id or '').strip(),
-            'toolId': 'toolCircuitBreaker',
-            'activityId': activity_id,
-            'status': 'running',
-            'message': f"Running {panel_count} panel{'s' if panel_count != 1 else ''} in background...",
-            'panelCount': max(int(panel_count or 0), 1),
-            'completedCount': 0,
-            'outputPath': output_path,
-            'outputFolder': os.path.dirname(output_path) if output_path else '',
-            'successCount': 0,
-            'failureCount': 0,
-            'results': [],
-            'startedAt': utc_now_iso(),
-            'finishedAt': '',
-        }
-
-    def _store_panel_schedule_job_record(self, record):
-        self._ensure_panel_schedule_job_state()
-        with self._panel_schedule_job_lock:
-            self._panel_schedule_job_record = deepcopy(record) if isinstance(record, dict) else None
-
-    def _get_panel_schedule_job_record(self, job_id=None):
-        self._ensure_panel_schedule_job_state()
-        with self._panel_schedule_job_lock:
-            record = deepcopy(self._panel_schedule_job_record)
-        if not isinstance(record, dict):
-            return None
-        if job_id is not None and str(record.get('jobId') or '') != str(job_id or '').strip():
-            return None
-        return record
-
-    def _build_panel_schedule_terminal_record(self, job_id, result):
-        existing = self._get_panel_schedule_job_record(job_id) or {}
-        payload = result if isinstance(result, dict) else {}
-        status = str(payload.get('status') or 'error').strip().lower()
-        if status not in ('success', 'error'):
-            status = 'error'
-
-        def _coerce_non_negative_int(value, default=0):
-            try:
-                return max(int(value), 0)
-            except Exception:
-                return default
-
-        output_path = str(
-            payload.get('outputPath') or existing.get('outputPath') or ''
-        ).strip()
-        output_path = os.path.normpath(output_path) if output_path else ''
-        panel_count = _coerce_non_negative_int(
-            payload.get('panelCount'),
-            _coerce_non_negative_int(existing.get('panelCount'), 1),
-        ) or 1
-        return {
-            'jobId': str(job_id or '').strip(),
-            'toolId': str(existing.get('toolId') or 'toolCircuitBreaker').strip() or 'toolCircuitBreaker',
-            'activityId': str(
-                payload.get('activityId') or existing.get('activityId') or ''
-            ).strip(),
-            'status': status,
-            'message': str(payload.get('message') or '').strip(),
-            'panelCount': panel_count,
-            'completedCount': _coerce_non_negative_int(
-                payload.get('completedCount'),
-                _coerce_non_negative_int(
-                    payload.get('successCount'),
-                    0,
-                ) + _coerce_non_negative_int(payload.get('failureCount'), 0),
-            ),
-            'outputPath': output_path,
-            'outputFolder': str(
-                payload.get('outputFolder') or existing.get('outputFolder') or (
-                    os.path.dirname(output_path) if output_path else ''
-                )
-            ).strip(),
-            'successCount': _coerce_non_negative_int(payload.get('successCount')),
-            'failureCount': _coerce_non_negative_int(payload.get('failureCount')),
-            'results': deepcopy(payload.get('results') or []) if isinstance(payload.get('results'), list) else [],
-            'startedAt': str(existing.get('startedAt') or utc_now_iso()).strip(),
-            'finishedAt': utc_now_iso(),
-        }
-
-    def get_panel_schedule_background_status(self, job_id):
-        normalized_job_id = str(job_id or '').strip()
-        if not normalized_job_id:
-            return {'status': 'not_found', 'jobId': ''}
-        record = self._get_panel_schedule_job_record(normalized_job_id)
-        if not record:
-            return {'status': 'not_found', 'jobId': normalized_job_id}
-        return record
-
-    def run_panel_schedule_background(self, payload):
-        """Runs Panel Schedule AI in a background thread and notifies the UI."""
-        if getattr(self, "_panel_schedule_running", False):
-            return {'status': 'error', 'message': 'Panel Schedule AI is already running.'}
-
-        normalized_payload = dict(payload or {}) if isinstance(payload, dict) else {}
-        panel_count = self._count_panel_schedule_payload_panels(payload)
-        job_id = uuid.uuid4().hex
-        self._store_panel_schedule_job_record(
-            self._build_panel_schedule_job_record(job_id, normalized_payload, panel_count)
-        )
-        self._panel_schedule_running = True
-        try:
-            thread = threading.Thread(
-                target=self._panel_schedule_worker,
-                args=(job_id, normalized_payload),
-                daemon=True
-            )
-            self._panel_schedule_thread = thread
-            thread.start()
-        except Exception as e:
-            self._panel_schedule_running = False
-            self._store_panel_schedule_job_record(
-                self._build_panel_schedule_terminal_record(
-                    job_id,
-                    {
-                        'status': 'error',
-                        'message': str(e),
-                        'panelCount': panel_count,
-                    },
-                )
-            )
-            return {'status': 'error', 'message': str(e)}
-        return {
-            'status': 'started',
-            'jobId': job_id,
-            'panelCount': panel_count,
-            'activityId': str(
-                normalized_payload.get('activityId') or normalized_payload.get('activity_id') or ''
-            ).strip(),
-        }
-
-    def _panel_schedule_worker(self, job_id, payload):
-        window = webview.windows[0] if webview.windows else None
-        result = {'status': 'error', 'message': 'Panel Schedule AI failed.'}
-        try:
-            result = self._process_panel_schedule_payload(payload, job_id=job_id)
-        except Exception as e:
-            logging.error(f"Panel Schedule AI error: {e}")
-            result = {'status': 'error', 'message': str(e)}
-        finally:
-            self._panel_schedule_running = False
-
-        terminal_record = self._build_panel_schedule_terminal_record(job_id, result)
-        self._store_panel_schedule_job_record(terminal_record)
-
-        if not window:
-            return
-
-        try:
-            js_payload = json.dumps(terminal_record)
-            window.evaluate_js(
-                f"window.handlePanelScheduleResult({js_payload})"
-            )
-        except Exception as e:
-            logging.error(f"Failed to notify Panel Schedule AI result: {e}")
-
-    def _normalize_panel_schedule_paths(self, value):
-        values = value if isinstance(value, (list, tuple)) else [value]
-        normalized = []
-        for raw in values:
-            path = str(raw or '').strip()
-            if path:
-                normalized.append(path)
-        return normalized
-
-    def _normalize_panel_schedule_coverage(self, value):
-        values = value if isinstance(value, (list, tuple)) else [value]
-        return [
-            re.sub(r"\s+", " ", str(raw or "")).strip()[:160]
-            for raw in values
-        ]
-
-    def _get_panel_schedule_path_value(self, data, plural_keys, singular_keys):
-        if not isinstance(data, dict):
-            return None
-        for key in plural_keys:
-            if key in data:
-                return data.get(key)
-        for key in singular_keys:
-            if key in data:
-                return data.get(key)
-        return []
 
     def _decode_data_url(self, data_url):
         if not data_url or "base64," not in data_url:
@@ -22638,1041 +18558,6 @@ Return ONLY the JSON object.
                     except Exception:
                         pass
 
-    def _update_panel_schedule_workbook(self, panel_data, output_path, use_extracted_kva=False):
-        output_extension = self._normalize_panel_schedule_extension(
-            os.path.splitext(str(output_path))[1]
-        )
-        if output_extension == ".xlsx":
-            return cb_update_excel_workbook(
-                panel_data,
-                output_path,
-                use_extracted_kva=use_extracted_kva,
-            )
-        if output_extension != ".xls":
-            raise ValueError("Panel schedule must be an .xlsx or .xls file.")
-
-        temp_xlsx = tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx")
-        temp_xlsx_path = temp_xlsx.name
-        temp_xlsx.close()
-
-        try:
-            self._convert_excel_workbook(output_path, temp_xlsx_path, ".xlsx")
-            sheet_name = cb_update_excel_workbook(
-                panel_data,
-                temp_xlsx_path,
-                use_extracted_kva=use_extracted_kva,
-            )
-            self._convert_excel_workbook(temp_xlsx_path, output_path, ".xls")
-            return sheet_name
-        finally:
-            try:
-                os.remove(temp_xlsx_path)
-            except Exception:
-                pass
-
-    def _build_panel_schedule_prompt(
-        self,
-        panel_name,
-        num_breaker_imgs,
-        num_dir_imgs,
-        breaker_coverage=None,
-        num_label_imgs=0,
-        num_main_breaker_imgs=0,
-    ):
-        coverage_values = breaker_coverage if isinstance(breaker_coverage, (list, tuple)) else []
-        coverage_lines = []
-        for index in range(max(int(num_breaker_imgs or 0), 0)):
-            coverage = re.sub(
-                r"\s+", " ", str(coverage_values[index] if index < len(coverage_values) else "")
-            ).strip()[:160]
-            coverage_lines.append(
-                f'- Breaker image {index + 1}: {coverage or "coverage not provided; infer only from visible numbering"}'
-            )
-        coverage_block = "\n".join(coverage_lines) or "- No breaker images were provided."
-        return f"""
-Analyze these electrical panel photos for Panel: {panel_name}.
-
-You are provided with {num_breaker_imgs} images of the CIRCUIT BREAKERS (first {num_breaker_imgs} images)
-followed by {num_dir_imgs} images of the CIRCUIT DIRECTORY,
-then {num_label_imgs} images of the PANEL LABEL / NAMEPLATE,
-and finally {num_main_breaker_imgs} images of the MAIN BREAKER.
-
-USER-PROVIDED BREAKER PHOTO COVERAGE
-{coverage_block}
-
-IMAGE INTERPRETATION RULES
-- All breaker images belong to the SAME panel.
-- All directory images belong to the SAME panel.
-- Breaker coverage may be split across multiple photos of the same panel, such as upper half, middle, and bottom half images.
-- Directory coverage may be split across multiple photos, such as circuits 1-42 on one image and 43-84 on another.
-- Merge partial and overlapping views into one complete understanding of the panel.
-- Do not treat split photos as separate panels.
-- Reconcile overlapping information by using visible circuit numbers, breaker positions, and the clearest label text.
-- Treat the user-provided breaker-photo coverage above as authoritative image placement guidance. It may list both columns, for example "11-31 and 12-32".
-- Use overlapping breaker views to confirm shared positions, then keep exactly one final breaker record per circuit.
-- Images are grouped in this exact order: breakers, directories, panel labels, main breakers.
-- Do not assume each image shows the entire panel or a complete directory by itself.
-
-TASK 1: HEADER
-- Extract Voltage, Bus Rating, Wire, Phase, Mounting, Enclosure.
-- Use the dedicated PANEL LABEL / NAMEPLATE images as the primary source for these fields when provided. Otherwise use visible labels and directory headers across the other images.
-- Extract the panel AIC rating into JSON field "aic_rating" when visibly shown (examples: "10 KAIC", "22,000 AIC").
-- If AIC is blank, hidden, unreadable, or not present, set "aic_rating" to "".
-- Do not confuse AIC rating with Bus Rating, breaker amperage, voltage, or main requirement.
-- If sources conflict, prefer a legible manufacturer/nameplate value over a handwritten directory value.
-
-TASK 1B: MAIN DEVICE
-- Use the dedicated MAIN BREAKER images as the primary source when provided.
-- Set "main_type" to "MCB" for a main circuit breaker or "MLO" for main-lugs-only. Use another short visible device type only when clearly identified; otherwise use "".
-- Set "main_breaker_amps" to the main breaker handle/nameplate amp rating (examples: "200A", "225A"). If hidden or unreadable, use "".
-- Do not mistake branch breaker ratings, frame size, interrupting rating, voltage, or bus rating for the main breaker amp rating.
-
-TASK 2: CIRCUITS & POLES
-- Identify every breaker visible across the Breaker Images.
-- Use visible breaker positions and circuit numbering to merge split sections from multiple photos.
-- CRITICAL: Determine the 'poles' (1, 2, or 3).
-    - A 1-pole breaker takes up 1 circuit space.
-    - A 2-pole breaker has a tied handle and takes up 2 vertical circuit spaces (e.g. 1 & 3).
-    - A 3-pole breaker has a tied handle and takes up 3 vertical circuit spaces (e.g. 1, 3, & 5).
-- Provide the circuit_number as the TOP-most circuit number the breaker occupies.
-- Extract Amperage and Load Description from the labels (Breaker Images) or circuit directory (Directory Images).
-- Resolve ditto marks (") if seen in the directory.
-- If the same circuit appears in overlapping photos, combine the evidence and keep one final record.
-
-TASK 3: LOAD TYPES
-- LIGHTING -> 'C', RECEPTACLES -> 'G', MOTORS/HVAC -> 'M', KITCHEN -> 'K', DEDICATED -> 'D'
-""".strip()
-
-    def _build_existing_directory_prompt(
-        self,
-        panel_name,
-        num_dir_imgs,
-        num_label_imgs=0,
-        num_main_breaker_imgs=0,
-    ):
-        return f"""
-Analyze these electrical panel schedule directory document photos for Panel: {panel_name}.
-
-You are provided with {num_dir_imgs} images of the existing panel directory document, followed by {num_label_imgs} PANEL LABEL / NAMEPLATE images and {num_main_breaker_imgs} MAIN BREAKER images. The directory document contains the circuit information (circuit numbers, load descriptions, breaker ratings/amperages, poles, and any visible kVA/load values) needed to recreate the panel schedule.
-
-IMAGE INTERPRETATION RULES
-- All directory images belong to the SAME panel directory document.
-- Directory coverage may be split across multiple photos, such as circuits 1-42 on one image and 43-84 on another.
-- Merge partial and overlapping views into one complete understanding of the panel.
-- Reconcile overlapping information by using visible circuit numbers, breaker positions, and the clearest label text.
-
-TASK 1: HEADER
-- Extract Voltage, Bus Rating, Wire, Phase, Mounting, Enclosure, and panel AIC rating from any headers, tables, or title block details.
-- When dedicated PANEL LABEL / NAMEPLATE images are provided, use them as the primary source for voltage, bus rating, wire, phase, enclosure, and AIC. Prefer a legible manufacturer/nameplate value if sources conflict.
-- Set the JSON field "aic_rating" to the visible AIC value (examples: "10 KAIC", "22,000 AIC").
-- If AIC is blank, hidden, unreadable, or not present, set "aic_rating" to "".
-- Do not confuse AIC rating with Bus Rating, breaker amperage, voltage, or main requirement.
-- Use dedicated MAIN BREAKER images as the primary source for the main device. Set "main_type" to "MCB" or "MLO" when established, and set "main_breaker_amps" to the visible main amp rating (examples: "200A", "225A"). Use "" for either field when not visible.
-- Do not mistake branch breaker ratings, frame size, interrupting rating, voltage, or bus rating for the main breaker amp rating.
-
-TASK 2: CIRCUITS & POLES
-- Identify every circuit entry in the directory document.
-- CRITICAL: Determine the 'poles' (1, 2, or 3) for each active circuit breaker.
-    - Look at how descriptions or circuit lines are grouped or span multiple spaces to represent multi-pole breakers.
-    - A 2-pole breaker has tied circuit spaces (e.g., descriptions spanning circuits 1 and 3, or a single breaker amperage serving a 2-circuit load).
-    - Provide the circuit_number as the TOP-most circuit number the breaker occupies.
-- Extract Amperage (e.g. 20A, 30A, 50A), Load Description, and the visible kVA/load values from the directory table.
-- For each circuit, set the JSON field "phase_kva" to an ordered array of visible kVA decimals for the occupied circuit rows, top-to-bottom (examples: ["0.72"] for 1-pole, ["1.20", "1.10"] for 2-pole, ["2.00", "2.10", "2.05"] for 3-pole).
-- If a value is shown in VA, convert it to kVA. If an occupied row's kVA/load value is blank, hidden, unreadable, or not present, use "" for that row in "phase_kva".
-- Do not add, total, or sum phase loads together. Do not repeat a 2-pole or 3-pole total on every occupied row.
-- Keep the legacy JSON field "kva" blank unless only one single visible total is available and there are no row-by-row phase values.
-- Do not estimate kVA and do not infer it from breaker amperage, voltage, load type, or description.
-- Resolve ditto marks (") if seen in the directory.
-- If the same circuit appears in overlapping photos, combine the evidence and keep one final record.
-
-TASK 3: LOAD TYPES
-- LIGHTING -> 'C', RECEPTACLES -> 'G', MOTORS/HVAC -> 'M', KITCHEN -> 'K', DEDICATED -> 'D'
-""".strip()
-
-    def _analyze_panel_schedule_images(
-        self,
-        panel_name,
-        breaker_paths,
-        directory_paths,
-        input_mode="field_photos",
-        breaker_coverage=None,
-        panel_label_paths=None,
-        main_breaker_paths=None,
-    ):
-        api_key = self._resolve_panel_schedule_api_key()
-        if not api_key:
-            raise RuntimeError(
-                'AI API key is not configured. Please add it in Settings or set GOOGLE_API_KEY in your .env.'
-            )
-
-        self._ensure_aiohttp()
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=600000),
-        )
-
-        num_breaker_imgs = len(breaker_paths)
-        num_dir_imgs = len(directory_paths)
-        panel_label_paths = list(panel_label_paths or [])
-        main_breaker_paths = list(main_breaker_paths or [])
-        num_label_imgs = len(panel_label_paths)
-        num_main_breaker_imgs = len(main_breaker_paths)
-        if input_mode == "existing_directory":
-            prompt = self._build_existing_directory_prompt(
-                panel_name,
-                num_dir_imgs,
-                num_label_imgs=num_label_imgs,
-                num_main_breaker_imgs=num_main_breaker_imgs,
-            )
-        else:
-            prompt = self._build_panel_schedule_prompt(
-                panel_name,
-                num_breaker_imgs,
-                num_dir_imgs,
-                breaker_coverage=breaker_coverage,
-                num_label_imgs=num_label_imgs,
-                num_main_breaker_imgs=num_main_breaker_imgs,
-            )
-
-        analysis_paths = (
-            list(directory_paths)
-            if input_mode == "existing_directory"
-            else list(breaker_paths) + list(directory_paths)
-        )
-        analysis_paths.extend(panel_label_paths)
-        analysis_paths.extend(main_breaker_paths)
-
-        gemini_images = []
-        try:
-            for path in analysis_paths:
-                if not os.path.exists(path):
-                    raise ValueError(f"Image not found: {path}")
-                gemini_images.append(_open_panel_schedule_image(path))
-
-            cb_enforce_rate_limit()
-
-            panel_data_cls = _get_panel_schema_models()["PanelData"]
-            response, used_model = self._generate_content_with_model_fallback(
-                client,
-                PANEL_SCHEDULE_GEMINI_MODELS,
-                contents=[prompt, *gemini_images],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=panel_data_cls
-                ),
-            )
-        finally:
-            for img in gemini_images:
-                try:
-                    img.close()
-                except Exception:
-                    pass
-
-        panel_data = response.parsed
-        if panel_data is None:
-            raw_text = response.text or ""
-            if not raw_text.strip():
-                raise RuntimeError("AI returned an empty response. Please try again.")
-            data = json.loads(raw_text)
-            if hasattr(panel_data_cls, "model_validate"):
-                panel_data = panel_data_cls.model_validate(data)
-            else:
-                panel_data = panel_data_cls.parse_obj(data)
-
-        panel_data.panel_name = panel_name
-        return panel_data
-
-    def _sanitize_panel_schedule_filename(self, value, fallback="PANEL"):
-        text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(value or "").strip())
-        text = re.sub(r"\s+", " ", text).strip().strip(".").strip()
-        return (text[:60].strip() or fallback).upper()
-
-    def _resolve_canvas_panel_selection_images(self, images):
-        """Maps canvas image nodes onto absolute page_asset paths, flagging unusable ones."""
-        entries = images if isinstance(images, (list, tuple)) else []
-        resolved = []
-        for index, raw in enumerate(entries):
-            if not isinstance(raw, dict):
-                continue
-            node_id = str(raw.get('nodeId') or raw.get('node_id') or '').strip()
-            asset_path = str(raw.get('assetPath') or raw.get('asset_path') or '').strip()
-            if not node_id or not asset_path:
-                continue
-
-            entry = {
-                'nodeId': node_id,
-                'assetPath': asset_path,
-                'absPath': '',
-                'fileName': os.path.basename(asset_path.replace("\\", "/")),
-                'status': 'ok',
-                'message': '',
-            }
-
-            if len(resolved) >= CANVAS_PANEL_CLASSIFY_MAX_IMAGES:
-                entry['status'] = 'unsupported'
-                entry['message'] = (
-                    f"Only the first {CANVAS_PANEL_CLASSIFY_MAX_IMAGES} images are classified."
-                )
-                resolved.append(entry)
-                continue
-
-            abs_path = self._resolve_page_asset_path(asset_path)
-            if not abs_path or not os.path.isfile(abs_path):
-                entry['status'] = 'missing'
-                entry['message'] = 'Image file not found.'
-            elif os.path.splitext(abs_path)[1].lower() in CANVAS_PANEL_UNSUPPORTED_IMAGE_EXTS:
-                entry['status'] = 'unsupported'
-                entry['message'] = "SVG images can't be read by the panel schedule AI."
-            else:
-                entry['absPath'] = abs_path
-
-            resolved.append(entry)
-        return resolved
-
-    def _normalize_canvas_panel_notes(self, notes):
-        values = notes if isinstance(notes, (list, tuple)) else [notes]
-        normalized = []
-        for raw in values:
-            text = re.sub(r"\s+", " ", str(raw or "")).strip()
-            if not text:
-                continue
-            normalized.append(text[:CANVAS_PANEL_CLASSIFY_MAX_NOTE_CHARS])
-            if len(normalized) >= CANVAS_PANEL_CLASSIFY_MAX_NOTES:
-                break
-        return normalized
-
-    def _build_canvas_panel_classification_prompt(self, image_count, notes):
-        if notes:
-            notes_block = "\n".join(f"- {note}" for note in notes)
-        else:
-            notes_block = "- (no notes provided)"
-        last_index = max(int(image_count or 0) - 1, 0)
-        return f"""
-You are triaging photos an electrical engineer dropped on a design canvas so they can be fed into a panel schedule generator.
-
-You are given {image_count} images, numbered 0 through {last_index} in the order provided. Classify EVERY image and return exactly {image_count} entries in "images", one per input image, using "image_index" to identify which image each entry describes.
-
-ROLE DEFINITIONS
-
-"breaker" - a FIELD PHOTO of the inside of an opened electrical panel showing MULTIPLE BRANCH circuit breakers. Look for:
-- rows of breaker handles or toggle switches
-- amperage numbers stamped or molded into the breaker faces
-- bus bars, conduit, wire nuts, or colored conductors
-- stick-on or handwritten labels beside individual breakers
-
-"as_built_schedule" - a PRINTED OR TYPED PANEL SCHEDULE DOCUMENT. This is a formal drawing or office document, not something filled in at the panel. Look for:
-- typeset uniform text and ruled table borders, with no handwriting in the circuit rows
-- a header block with labelled fields such as VOLTAGE, BUS RATING, AIC, PHASE, WIRE, MOUNTING, or MAINS
-- columns for circuit number, description, trip/amperage, poles, and usually a VA or kVA load column
-- odd and even circuits laid out as the two halves of one table
-- often a title block, sheet number, revision marks, or an "AS-BUILT" or "EXISTING" stamp
-- usually a scan, screenshot, PDF export, or a straight-on photo of a drawing sheet
-If a person could retype the whole circuit list from this image alone without ever seeing the panel, it is an "as_built_schedule".
-
-"field_directory" - the CIRCUIT DIRECTORY CARD that lives inside the panel door. Look for:
-- handwritten, label-maker, or typewriter entries, often in several different hands or pen colors
-- only circuit numbers and short load descriptions: no kVA/VA column and no header block
-- blank rows, crossed-out entries, "SPARE" scribbles, smudges, or water staining
-- photographed at an angle with the metal door, hinges, screws, or panel cover visible around it
-If the list is partial or informal and only makes sense alongside the panel itself, it is a "field_directory".
-
-"panel_label" - a close photo of the panel's MANUFACTURER LABEL or EQUIPMENT NAMEPLATE. Look for:
-- manufacturer/model or catalog information
-- voltage, phase, wire, bus rating, AIC/SCCR, enclosure/type, or serial number fields
-- a compact label without a circuit-by-circuit directory table
-
-"main_breaker" - a close photo centered on the panel's SINGLE MAIN BREAKER or main disconnect. Look for:
-- one large breaker or disconnect handle, often marked MAIN
-- a prominent amp rating such as 200 or 225 on that main handle/device
-- frame, trip, catalog, or interrupting markings belonging to the main device
-- do not use this role for a view dominated by rows of branch breakers
-
-"ignore" - anything else: site photos, unrelated equipment nameplates, one-line or riser diagrams, floor plans, blank or badly blurred images, screenshots of unrelated software.
-
-DECIDING FACTORS - apply in this order
-1. Handwriting anywhere in the circuit rows means "field_directory". A handwritten list is NEVER an "as_built_schedule", no matter how complete it looks.
-2. A single compact equipment nameplate with electrical ratings but no circuit rows means "panel_label".
-3. A close-up dominated by one main breaker or disconnect means "main_breaker"; rows of branch handles mean "breaker".
-4. A kVA or VA load column, or a formal header plus circuit-by-circuit rows, means "as_built_schedule".
-5. A photo of the open door with the card taped to it, where the card text is readable, is "field_directory". If the card text is not readable but rows of breakers are, it is "breaker".
-6. A printed document you cannot read well enough to retype is "ignore", not "as_built_schedule". Being printed is not enough on its own.
-7. Do not guess. Use "ignore" whenever no definition clearly fits.
-
-This distinction matters: an "as_built_schedule" is transcribed exactly as drawn, while a "field_directory" is only used to label circuits that are read off the breaker photos. Choosing the wrong one produces a wrong panel schedule.
-
-PANEL NAME
-- Extract the panel designation. Examples: "MDP", "PANEL A", "LP-1", "H1", "DP2A".
-- Look at stencilled or engraved labels on the panel cover, the title written on the directory card, the header of the schedule document, and the user notes below.
-- Prefer a name stated in the user notes over one you infer from an image.
-- Return it uppercase, with filler words removed ("PANEL SCHEDULE", "PANELBOARD", "DIRECTORY", "SCHEDULE FOR").
-- If no panel name is visible or stated anywhere, return "".
-
-Classify each image on its own merits. Do not try to decide how the panel schedule tool should run - that is worked out from the roles you assign.
-
-USER NOTES
-These notes were attached to the selection. Treat them as authoritative for the panel name, and for which image is which, whenever they conflict with what you see.
-{notes_block}
-
-CONFIDENCE AND REASONS
-- Set "confidence" to "high", "medium", or "low" for each image.
-- Set "reason" to a short phrase under 120 characters naming the visual evidence you used, for example "rows of breaker handles with 20A stamps", "typed table with kVA column and AIC header", or "handwritten card on panel door, no kVA column".
-- Set "notes" to one or two sentences explaining your role decisions, especially any image you found borderline.
-
-Return JSON matching the provided schema exactly, with image_index values 0 through {last_index} and no duplicates.
-""".strip()
-
-    def _classify_canvas_panel_images(self, usable, notes):
-        """Asks Gemini which selected canvas images are breaker photos vs circuit directories."""
-        api_key = self._resolve_panel_schedule_api_key()
-        if not api_key:
-            raise RuntimeError(
-                'AI API key is not configured. Please add it in Settings or set GOOGLE_API_KEY in your .env.'
-            )
-
-        self._ensure_aiohttp()
-        client = genai.Client(
-            api_key=api_key,
-            http_options=types.HttpOptions(timeout=600000),
-        )
-
-        gemini_images = []
-        loaded = []
-        try:
-            for entry in usable:
-                try:
-                    gemini_images.append(_open_panel_schedule_image(
-                        entry['absPath'],
-                        max_edge=CANVAS_PANEL_CLASSIFY_MAX_IMAGE_EDGE,
-                    ))
-                except Exception as exc:
-                    entry['status'] = 'unsupported'
-                    entry['message'] = str(exc) or 'Could not read this image.'
-                    continue
-                loaded.append(entry)
-
-            if not loaded:
-                return None, []
-
-            prompt = self._build_canvas_panel_classification_prompt(len(loaded), notes)
-
-            classification_cls = _get_panel_schema_models()["CanvasPanelClassification"]
-            response, used_model = self._generate_content_with_model_fallback(
-                client,
-                PANEL_SCHEDULE_GEMINI_MODELS,
-                contents=[prompt, *gemini_images],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=classification_cls
-                ),
-            )
-        finally:
-            for img in gemini_images:
-                try:
-                    img.close()
-                except Exception:
-                    pass
-
-        parsed = getattr(response, 'parsed', None)
-        if parsed is None:
-            raw_text = getattr(response, 'text', '') or ""
-            if not raw_text.strip():
-                raise RuntimeError("AI returned an empty response. Please try again.")
-            data = json.loads(raw_text)
-            if hasattr(classification_cls, "model_validate"):
-                parsed = classification_cls.model_validate(data)
-            else:
-                parsed = classification_cls.parse_obj(data)
-        return parsed, loaded
-
-    def _coerce_canvas_panel_classification(self, parsed, resolved, classified):
-        """Turns a raw model answer into per-node roles, deciding the input mode from the counts."""
-        by_node = {}
-        for entry in resolved:
-            entry['role'] = 'ignore'
-            entry['confidence'] = 'low'
-            entry['reason'] = ''
-            if entry['status'] == 'ok':
-                entry['reason'] = 'The AI did not classify this image.'
-                by_node[entry['nodeId']] = entry
-
-        seen_indexes = set()
-        for raw in (getattr(parsed, 'images', None) or []):
-            try:
-                image_index = int(getattr(raw, 'image_index', -1))
-            except Exception:
-                continue
-            if image_index < 0 or image_index >= len(classified):
-                continue
-            if image_index in seen_indexes:
-                continue
-            seen_indexes.add(image_index)
-
-            entry = by_node.get(classified[image_index]['nodeId'])
-            if not entry:
-                continue
-
-            role = str(getattr(raw, 'role', '') or '').strip().lower()
-            entry['role'] = role if role in CANVAS_PANEL_IMAGE_ROLES else 'ignore'
-            confidence = str(getattr(raw, 'confidence', '') or '').strip().lower()
-            entry['confidence'] = (
-                confidence if confidence in CANVAS_PANEL_CONFIDENCE_LEVELS else 'medium'
-            )
-            entry['reason'] = str(getattr(raw, 'reason', '') or '').strip()[:160]
-
-        counts = {role: 0 for role in CANVAS_PANEL_IMAGE_ROLES}
-        for entry in resolved:
-            counts[entry['role']] = counts.get(entry['role'], 0) + 1
-        input_mode, blocking, blocking_message = self._derive_canvas_panel_input_mode(counts)
-
-        panel_name = str(getattr(parsed, 'panel_name', '') or '').strip().upper() or 'PANEL'
-
-        return {
-            'status': 'success',
-            'panelName': panel_name,
-            'inputMode': input_mode,
-            'blocking': blocking,
-            'blockingMessage': blocking_message,
-            'summary': str(getattr(parsed, 'notes', '') or '').strip(),
-            'images': resolved,
-        }
-
-    def _derive_canvas_panel_input_mode(self, counts):
-        """Picks the Panel Schedule AI mode from the image roles.
-
-        The model classifies what each image *is*; the mode follows from that. Asking
-        the model for the mode directly made it key off "are breakers present?" and
-        run field-photo mode over a printed as-built that should have been transcribed.
-        """
-        breaker_count = int(counts.get('breaker') or 0)
-        as_built_count = int(counts.get('as_built_schedule') or 0)
-        field_directory_count = int(counts.get('field_directory') or 0)
-        directory_count = as_built_count + field_directory_count
-
-        if breaker_count == 0 and directory_count == 0:
-            return (
-                'field_photos',
-                'no_usable_images',
-                "None of the selected images look like breaker photos, an as-built schedule, "
-                "or a field directory card. Pick the role for each image manually.",
-            )
-        if as_built_count > 0:
-            # A printed schedule is authoritative: transcribe it rather than re-reading
-            # the breakers and estimating loads, even when breaker photos are present.
-            return ('existing_directory', '', '')
-        if breaker_count == 0:
-            # Only a field card. Nothing to read breakers from, so transcribe what there is.
-            return ('existing_directory', '', '')
-        if directory_count == 0:
-            return (
-                'field_photos',
-                'needs_directory',
-                "Reading circuits off breaker photos also needs a circuit list. Set one image "
-                "to As-built schedule or Field directory card, or remove the breaker photos.",
-            )
-        return ('field_photos', '', '')
-
-    def classify_canvas_panel_selection(self, owner_key, images, notes=None):
-        """Classifies selected canvas image nodes into Panel Schedule AI inputs."""
-        try:
-            resolved = self._resolve_canvas_panel_selection_images(images)
-            if not resolved:
-                return {'status': 'error', 'message': 'Select at least one image.'}
-
-            usable = [entry for entry in resolved if entry['status'] == 'ok']
-            if not usable:
-                return {
-                    'status': 'error',
-                    'message': 'None of the selected images could be read. SVG images and missing files are skipped.',
-                    'images': resolved,
-                }
-
-            if getattr(self, "_canvas_panel_classify_running", False):
-                return {
-                    'status': 'error',
-                    'message': 'Still reading the previous selection. Try again in a moment.',
-                }
-
-            normalized_notes = self._normalize_canvas_panel_notes(notes)
-            self._canvas_panel_classify_running = True
-            try:
-                parsed, classified = self._classify_canvas_panel_images(usable, normalized_notes)
-            finally:
-                self._canvas_panel_classify_running = False
-
-            if parsed is None:
-                return {
-                    'status': 'error',
-                    'message': 'None of the selected images could be read. SVG images and missing files are skipped.',
-                    'images': resolved,
-                }
-
-            return self._coerce_canvas_panel_classification(parsed, resolved, classified)
-        except Exception as e:
-            logging.error(f"Canvas panel classification error: {e}")
-            return {'status': 'error', 'message': self._format_panel_schedule_ai_error(e)}
-
-    def _ensure_canvas_panel_classify_job_state(self):
-        if not hasattr(self, "_canvas_panel_classify_lock") or self._canvas_panel_classify_lock is None:
-            self._canvas_panel_classify_lock = threading.Lock()
-        if not hasattr(self, "_canvas_panel_classify_record"):
-            self._canvas_panel_classify_record = None
-
-    def _store_canvas_panel_classify_record(self, record):
-        self._ensure_canvas_panel_classify_job_state()
-        with self._canvas_panel_classify_lock:
-            self._canvas_panel_classify_record = deepcopy(record) if isinstance(record, dict) else None
-
-    def _get_canvas_panel_classify_record(self, job_id=None):
-        self._ensure_canvas_panel_classify_job_state()
-        with self._canvas_panel_classify_lock:
-            record = deepcopy(self._canvas_panel_classify_record)
-        if not isinstance(record, dict):
-            return None
-        if job_id is not None and str(record.get('jobId') or '') != str(job_id or '').strip():
-            return None
-        return record
-
-    def run_canvas_panel_classification_background(self, owner_key, images, notes=None):
-        """Classifies a canvas selection on a worker thread so the UI stays usable."""
-        if getattr(self, "_canvas_panel_classify_job_running", False):
-            return {
-                'status': 'error',
-                'message': 'Still reading the previous selection. Try again in a moment.',
-            }
-
-        job_id = uuid.uuid4().hex
-        self._store_canvas_panel_classify_record({
-            'jobId': job_id,
-            'status': 'running',
-            'message': 'Reading the selected canvas images...',
-            'ownerKey': str(owner_key or ''),
-            'result': None,
-            'startedAt': utc_now_iso(),
-            'finishedAt': '',
-        })
-        self._canvas_panel_classify_job_running = True
-        try:
-            thread = threading.Thread(
-                target=self._canvas_panel_classify_worker,
-                args=(job_id, owner_key, images, notes),
-                daemon=True
-            )
-            self._canvas_panel_classify_thread = thread
-            thread.start()
-        except Exception as e:
-            self._canvas_panel_classify_job_running = False
-            self._store_canvas_panel_classify_record(
-                self._build_canvas_panel_classify_terminal_record(
-                    job_id, {'status': 'error', 'message': str(e)}
-                )
-            )
-            return {'status': 'error', 'message': str(e)}
-        return {'status': 'started', 'jobId': job_id}
-
-    def _build_canvas_panel_classify_terminal_record(self, job_id, result):
-        existing = self._get_canvas_panel_classify_record(job_id) or {}
-        payload = result if isinstance(result, dict) else {}
-        status = 'success' if str(payload.get('status') or '').strip().lower() == 'success' else 'error'
-        return {
-            'jobId': str(job_id or '').strip(),
-            'status': status,
-            'message': str(payload.get('message') or '').strip(),
-            'ownerKey': str(existing.get('ownerKey') or '').strip(),
-            'result': deepcopy(payload) if payload else None,
-            'startedAt': str(existing.get('startedAt') or utc_now_iso()).strip(),
-            'finishedAt': utc_now_iso(),
-        }
-
-    def get_canvas_panel_classification_status(self, job_id):
-        normalized_job_id = str(job_id or '').strip()
-        if not normalized_job_id:
-            return {'status': 'not_found', 'jobId': ''}
-        record = self._get_canvas_panel_classify_record(normalized_job_id)
-        if not record:
-            return {'status': 'not_found', 'jobId': normalized_job_id}
-        return record
-
-    def _canvas_panel_classify_worker(self, job_id, owner_key, images, notes):
-        window = webview.windows[0] if webview.windows else None
-        result = {'status': 'error', 'message': 'Canvas panel classification failed.'}
-        try:
-            result = self.classify_canvas_panel_selection(owner_key, images, notes)
-        except Exception as e:
-            logging.error(f"Canvas panel classification error: {e}")
-            result = {'status': 'error', 'message': str(e)}
-        finally:
-            self._canvas_panel_classify_job_running = False
-
-        terminal_record = self._build_canvas_panel_classify_terminal_record(job_id, result)
-        self._store_canvas_panel_classify_record(terminal_record)
-
-        if not window:
-            return
-
-        try:
-            js_payload = json.dumps(terminal_record)
-            window.evaluate_js(
-                f"window.handleCanvasPanelClassificationResult({js_payload})"
-            )
-        except Exception as e:
-            logging.error(f"Failed to notify canvas panel classification result: {e}")
-
-    def resolve_canvas_panel_schedule_output(self, panel_name, folder_token=""):
-        """Computes (without creating) the temp workbook path for a canvas panel schedule run."""
-        try:
-            token = re.sub(r"[^A-Za-z0-9_-]+", "", str(folder_token or "").strip())[:40]
-            if not token:
-                token = f"{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
-            safe_name = self._sanitize_panel_schedule_filename(panel_name, "PANEL")
-            folder = os.path.join(get_app_data_path(CANVAS_PANEL_SCHEDULES_DIRNAME), token)
-            return {
-                'status': 'success',
-                'folderToken': token,
-                'outputFolder': os.path.normpath(folder),
-                'outputPath': os.path.normpath(os.path.join(folder, f"{safe_name}.xlsx")),
-            }
-        except Exception as e:
-            logging.error(f"Error resolving canvas panel schedule output: {e}")
-            return {'status': 'error', 'message': str(e)}
-
-    def _process_panel_schedule_payload(self, payload, job_id=None):
-        data = self._normalize_panel_schedule_payload(payload)
-        activity_id = str(
-            data.get('activityId') or data.get('activity_id') or ''
-        ).strip()
-
-        output_mode = str(
-            data.get('outputMode') or data.get('output_mode') or 'new'
-        ).strip().lower()
-        if output_mode not in ("new", "existing"):
-            output_mode = "new"
-
-        output_path = (
-            data.get('outputPath')
-            or data.get('output_path')
-            or (data.get('newOutputPath') if output_mode == "new" else data.get('existingOutputPath'))
-        )
-        output_path = str(output_path or '').strip()
-        if not output_path:
-            raise ValueError("Panel schedule file is required.")
-
-        output_path = os.path.normpath(output_path)
-        output_extension_hint = self._normalize_panel_schedule_extension(
-            data.get('outputExtension') or data.get('output_extension')
-        )
-        output_extension = self._normalize_panel_schedule_extension(
-            os.path.splitext(output_path)[1]
-        )
-
-        created_workbook = False
-
-        if output_mode == "new":
-            if not output_extension:
-                output_extension = output_extension_hint if output_extension_hint in (".xlsx", ".xls") else ".xlsx"
-                output_path = f"{output_path}{output_extension}"
-            if output_extension not in (".xlsx", ".xls"):
-                raise ValueError("Panel schedule must be an .xlsx or .xls file.")
-            if os.path.exists(output_path):
-                raise ValueError("The selected file already exists. Choose a new name or add to the existing schedule.")
-            if not CB_TEMPLATE_PATH.exists():
-                raise ValueError("Panel schedule template not found.")
-            dest_dir = os.path.dirname(output_path)
-            if dest_dir:
-                os.makedirs(dest_dir, exist_ok=True)
-            if output_extension == ".xlsx":
-                shutil.copy2(str(CB_TEMPLATE_PATH), output_path)
-                _clear_readonly_attr(output_path)
-            else:
-                self._convert_excel_workbook(str(CB_TEMPLATE_PATH), output_path, ".xls")
-            created_workbook = True
-        else:
-            if output_extension not in (".xlsx", ".xls"):
-                raise ValueError("Panel schedule must be an .xlsx or .xls file.")
-            if not os.path.exists(output_path):
-                raise ValueError("Selected panel schedule was not found.")
-
-        panels_payload = data.get('panels')
-        panel_requests = []
-        if isinstance(panels_payload, list):
-            for index, raw_panel in enumerate(panels_payload):
-                if not isinstance(raw_panel, dict):
-                    continue
-                panel_name = str(
-                    raw_panel.get('panelName') or raw_panel.get('panel_name') or ''
-                ).strip()
-                if not panel_name:
-                    panel_name = f"PANEL {index + 1}"
-                panel_id = str(
-                    raw_panel.get('panelId') or raw_panel.get('panel_id') or f"panel_{index + 1}"
-                ).strip() or f"panel_{index + 1}"
-                panel_requests.append({
-                    'panel_id': panel_id,
-                    'panel_name': panel_name,
-                    'input_mode': str(raw_panel.get('inputMode') or raw_panel.get('input_mode') or 'field_photos').strip().lower(),
-                    'breaker_paths': self._normalize_panel_schedule_paths(
-                        self._get_panel_schedule_path_value(
-                            raw_panel,
-                            ('breakerPaths', 'breaker_paths'),
-                            ('breakerPath', 'breaker_path'),
-                        )
-                    ),
-                    'directory_paths': self._normalize_panel_schedule_paths(
-                        self._get_panel_schedule_path_value(
-                            raw_panel,
-                            ('directoryPaths', 'directory_paths'),
-                            ('directoryPath', 'directory_path'),
-                        )
-                    ),
-                    'panel_label_paths': self._normalize_panel_schedule_paths(
-                        self._get_panel_schedule_path_value(
-                            raw_panel,
-                            ('panelLabelPaths', 'panel_label_paths'),
-                            ('panelLabelPath', 'panel_label_path'),
-                        )
-                    ),
-                    'main_breaker_paths': self._normalize_panel_schedule_paths(
-                        self._get_panel_schedule_path_value(
-                            raw_panel,
-                            ('mainBreakerPaths', 'main_breaker_paths'),
-                            ('mainBreakerPath', 'main_breaker_path'),
-                        )
-                    ),
-                    'breaker_coverage': self._normalize_panel_schedule_coverage(
-                        raw_panel.get('breakerCoverage') or raw_panel.get('breaker_coverage') or []
-                    ),
-                    'breaker_uploads': raw_panel.get('breakerUploads') or raw_panel.get('breaker_uploads') or [],
-                    'directory_uploads': raw_panel.get('directoryUploads') or raw_panel.get('directory_uploads') or [],
-                    'panel_label_uploads': raw_panel.get('panelLabelUploads') or raw_panel.get('panel_label_uploads') or [],
-                    'main_breaker_uploads': raw_panel.get('mainBreakerUploads') or raw_panel.get('main_breaker_uploads') or [],
-                })
-
-        if not panel_requests:
-            panel_name = str(data.get('panelName') or data.get('panel_name') or '').strip()
-            if not panel_name:
-                panel_name = "PANEL"
-            panel_requests.append({
-                'panel_id': 'panel_1',
-                'panel_name': panel_name,
-                'input_mode': str(data.get('inputMode') or data.get('input_mode') or 'field_photos').strip().lower(),
-                'breaker_paths': self._normalize_panel_schedule_paths(
-                    self._get_panel_schedule_path_value(
-                        data,
-                        ('breakerPaths', 'breaker_paths'),
-                        ('breakerPath', 'breaker_path'),
-                    )
-                ),
-                'directory_paths': self._normalize_panel_schedule_paths(
-                    self._get_panel_schedule_path_value(
-                        data,
-                        ('directoryPaths', 'directory_paths'),
-                        ('directoryPath', 'directory_path'),
-                    )
-                ),
-                'panel_label_paths': self._normalize_panel_schedule_paths(
-                    self._get_panel_schedule_path_value(
-                        data,
-                        ('panelLabelPaths', 'panel_label_paths'),
-                        ('panelLabelPath', 'panel_label_path'),
-                    )
-                ),
-                'main_breaker_paths': self._normalize_panel_schedule_paths(
-                    self._get_panel_schedule_path_value(
-                        data,
-                        ('mainBreakerPaths', 'main_breaker_paths'),
-                        ('mainBreakerPath', 'main_breaker_path'),
-                    )
-                ),
-                'breaker_coverage': self._normalize_panel_schedule_coverage(
-                    data.get('breakerCoverage') or data.get('breaker_coverage') or []
-                ),
-                'breaker_uploads': data.get('breakerUploads') or data.get('breaker_uploads') or [],
-                'directory_uploads': data.get('directoryUploads') or data.get('directory_uploads') or [],
-                'panel_label_uploads': data.get('panelLabelUploads') or data.get('panel_label_uploads') or [],
-                'main_breaker_uploads': data.get('mainBreakerUploads') or data.get('main_breaker_uploads') or [],
-            })
-
-        results = []
-        success_count = 0
-        failure_count = 0
-        panel_count = len(panel_requests)
-
-        def _store_running_record(message, completed_count):
-            if not job_id:
-                return
-            existing = self._get_panel_schedule_job_record(job_id) or {}
-            self._store_panel_schedule_job_record({
-                'jobId': str(job_id or '').strip(),
-                'toolId': 'toolCircuitBreaker',
-                'activityId': activity_id or str(existing.get('activityId') or '').strip(),
-                'status': 'running',
-                'message': str(message or '').strip(),
-                'panelCount': max(int(panel_count or 0), 1),
-                'completedCount': max(int(completed_count or 0), 0),
-                'outputPath': output_path,
-                'outputFolder': os.path.dirname(output_path) if output_path else '',
-                'successCount': success_count,
-                'failureCount': failure_count,
-                'results': deepcopy(results),
-                'startedAt': str(existing.get('startedAt') or utc_now_iso()).strip(),
-                'finishedAt': '',
-            })
-
-        for index, panel_request in enumerate(panel_requests):
-            panel_id = str(panel_request.get('panel_id') or f"panel_{index + 1}").strip() or f"panel_{index + 1}"
-            panel_name = str(panel_request.get('panel_name') or '').strip() or f"PANEL {index + 1}"
-            input_mode = str(panel_request.get('input_mode') or 'field_photos').strip().lower()
-            breaker_paths = list(panel_request.get('breaker_paths') or [])
-            directory_paths = list(panel_request.get('directory_paths') or [])
-            panel_label_paths = list(panel_request.get('panel_label_paths') or [])
-            main_breaker_paths = list(panel_request.get('main_breaker_paths') or [])
-            breaker_coverage = list(panel_request.get('breaker_coverage') or [])
-            breaker_uploads = panel_request.get('breaker_uploads') or []
-            directory_uploads = panel_request.get('directory_uploads') or []
-            panel_label_uploads = panel_request.get('panel_label_uploads') or []
-            main_breaker_uploads = panel_request.get('main_breaker_uploads') or []
-            temp_paths = []
-            _store_running_record(
-                f"Processing panel {index + 1} of {panel_count}: {panel_name}",
-                success_count + failure_count,
-            )
-
-            try:
-                if breaker_uploads:
-                    uploaded_paths, created = self._panel_schedule_save_uploads(
-                        breaker_uploads, "breaker"
-                    )
-                    breaker_paths.extend(uploaded_paths)
-                    temp_paths.extend(created)
-                if directory_uploads:
-                    uploaded_paths, created = self._panel_schedule_save_uploads(
-                        directory_uploads, "directory"
-                    )
-                    directory_paths.extend(uploaded_paths)
-                    temp_paths.extend(created)
-                if panel_label_uploads:
-                    uploaded_paths, created = self._panel_schedule_save_uploads(
-                        panel_label_uploads, "panel-label"
-                    )
-                    panel_label_paths.extend(uploaded_paths)
-                    temp_paths.extend(created)
-                if main_breaker_uploads:
-                    uploaded_paths, created = self._panel_schedule_save_uploads(
-                        main_breaker_uploads, "main-breaker"
-                    )
-                    main_breaker_paths.extend(uploaded_paths)
-                    temp_paths.extend(created)
-
-                if input_mode == "existing_directory":
-                    if not directory_paths:
-                        raise ValueError(
-                            "At least one directory photo is required for existing directory mode."
-                        )
-                else:
-                    if not breaker_paths or not directory_paths:
-                        raise ValueError(
-                            "At least one breaker photo and at least one directory photo are required."
-                        )
-
-                try:
-                    panel_data = self._analyze_panel_schedule_images(
-                        panel_name,
-                        breaker_paths,
-                        directory_paths,
-                        input_mode=input_mode,
-                        breaker_coverage=breaker_coverage,
-                        panel_label_paths=panel_label_paths,
-                        main_breaker_paths=main_breaker_paths,
-                    )
-                except Exception as e:
-                    raise RuntimeError(self._format_panel_schedule_ai_error(e)) from e
-
-                sheet_name = self._update_panel_schedule_workbook(
-                    panel_data,
-                    output_path,
-                    use_extracted_kva=input_mode == "existing_directory",
-                )
-                success_count += 1
-                results.append({
-                    'panelId': panel_id,
-                    'panelName': panel_name,
-                    'status': 'success',
-                    'sheetName': sheet_name,
-                    'message': f"Panel '{sheet_name}' added to schedule."
-                })
-            except Exception as e:
-                failure_count += 1
-                results.append({
-                    'panelId': panel_id,
-                    'panelName': panel_name,
-                    'status': 'error',
-                    'message': str(e)
-                })
-            finally:
-                for temp_path in temp_paths:
-                    try:
-                        os.remove(temp_path)
-                    except Exception:
-                        pass
-            _store_running_record(
-                f"Processed {success_count + failure_count} of {panel_count} panels...",
-                success_count + failure_count,
-            )
-
-        output_folder = os.path.dirname(output_path)
-        first_success = next(
-            (item for item in results if item.get('status') == 'success'),
-            None
-        )
-
-        if success_count == 0:
-            if created_workbook:
-                try:
-                    os.remove(output_path)
-                except Exception:
-                    pass
-            first_error_message = next(
-                (item.get('message') for item in results if item.get('message')),
-                "Panel Schedule AI failed."
-            )
-            return {
-                'status': 'error',
-                'message': first_error_message,
-                'toolId': 'toolCircuitBreaker',
-                'activityId': activity_id,
-                'outputPath': output_path,
-                'outputFolder': output_folder,
-                'panelCount': panel_count,
-                'completedCount': success_count + failure_count,
-                'successCount': success_count,
-                'failureCount': failure_count,
-                'results': results
-            }
-
-        if failure_count > 0:
-            message = (
-                f"Added {success_count} panel sheet{'s' if success_count != 1 else ''}; "
-                f"{failure_count} panel{'s' if failure_count != 1 else ''} failed."
-            )
-        else:
-            message = (
-                f"Added {success_count} panel sheet{'s' if success_count != 1 else ''} to schedule."
-            )
-
-        return {
-            'status': 'success',
-            'message': message,
-            'toolId': 'toolCircuitBreaker',
-            'activityId': activity_id,
-            'outputPath': output_path,
-            'outputFolder': output_folder,
-            'sheetName': first_success.get('sheetName') if first_success else '',
-            'panelCount': panel_count,
-            'completedCount': success_count + failure_count,
-            'successCount': success_count,
-            'failureCount': failure_count,
-            'results': results
-        }
-
     def _normalize_launch_context(self, launch_context):
         if isinstance(launch_context, dict):
             return launch_context
@@ -23701,17 +18586,10 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         return {}
 
     def _primary_discipline_from_settings(self, settings):
-        discipline = settings.get('discipline', 'Electrical')
-        if isinstance(discipline, list):
-            discipline = next((d for d in discipline if d), 'Electrical')
-        discipline = str(discipline or 'Electrical').strip()
-        discipline_map = {
-            'electrical': 'Electrical',
-            'mechanical': 'Mechanical',
-            'plumbing': 'Plumbing',
-            'general': 'Electrical'
-        }
-        return discipline_map.get(discipline.lower(), 'Electrical')
+        """The discipline switched on in the header (M/E/P), else the first configured one."""
+        settings = settings if isinstance(settings, dict) else {}
+        return _normalize_active_discipline(
+            settings.get('activeDiscipline'), settings.get('discipline'))
 
     def _get_settings_workroom_disciplines(self, settings):
         discipline_map = {
@@ -23769,12 +18647,10 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         ).strip()
         root_project_path = str(context.get('rootProjectPath') or '').strip()
         effective_project_path = root_project_path or project_path
-        if source in ('workroom', 'projects-tab'):
-            discipline, discipline_source = self._resolve_workroom_discipline(
-                settings, launch_context)
-        else:
-            discipline = self._primary_discipline_from_settings(settings)
-            discipline_source = 'settings_primary'
+        # Any launch that names a discipline (workroom, Projects tab, a manually
+        # picked folder) uses it; otherwise the header's active discipline wins.
+        discipline, discipline_source = self._resolve_workroom_discipline(
+            settings, launch_context)
         normalized_project_path = os.path.normpath(
             effective_project_path) if effective_project_path else ''
         logging.info(
@@ -23973,6 +18849,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             if key in seen:
                 continue
             seen.add(key)
+            if raw_source.get('addOnly') is True:
+                source['addOnly'] = True
             normalized_sources.append(source)
         return normalized_sources
 
@@ -23989,13 +18867,30 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         return temp_file.name
 
     def _find_missing_dwg_file_sources(self, sources):
-        """Names of the requested DWG sources whose file or ZIP is no longer on disk."""
+        """Names of the requested DWG sources whose file, ZIP, or ZIP entry is no longer present."""
         missing = []
+        zip_entries_cache = {}
         for source in self._normalize_dwg_file_sources(sources, require_exists=False):
             if source['kind'] == 'zipEntry':
-                if not os.path.isfile(source['zipPath']):
+                zip_path = source['zipPath']
+                entry_name = source['entryName']
+                if not os.path.isfile(zip_path):
                     missing.append(
-                        f"{os.path.basename(source['zipPath'])}::{source['entryName']}")
+                        f"{os.path.basename(zip_path)}::{entry_name}")
+                    continue
+                cache_key = os.path.normcase(os.path.normpath(zip_path))
+                if cache_key not in zip_entries_cache:
+                    try:
+                        with zipfile.ZipFile(zip_path, 'r') as archive:
+                            zip_entries_cache[cache_key] = {
+                                str(name or '').replace('\\', '/').lower()
+                                for name in archive.namelist()
+                            }
+                    except Exception:
+                        zip_entries_cache[cache_key] = set()
+                if entry_name.replace('\\', '/').lower() not in zip_entries_cache[cache_key]:
+                    missing.append(
+                        f"{os.path.basename(zip_path)}::{entry_name}")
             elif not os.path.isfile(source['path']):
                 missing.append(os.path.basename(source['path']))
         return missing
@@ -24024,18 +18919,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             for part in parts
         )
 
-    def _resolve_workflow_electrical_dwg_files(self, settings, launch_context):
-        project_path = self._get_workflow_project_path(settings, launch_context)
-        if not project_path:
-            return []
-        folder_resolution = self._resolve_workroom_discipline_folder(
-            project_path, 'Electrical')
-        electrical_folder = folder_resolution.get('resolved_folder') or ''
-        if not electrical_folder:
-            return []
-        return self._list_base_level_dwgs(electrical_folder)
-
-    def _read_workflow_xref_scan_results(self, settings, dwg_files, notify=None):
+    def _read_workflow_xref_scan_results(self, settings, dwg_files, notify=None, activity_id=None):
         dwg_paths = self._normalize_dwg_file_paths(dwg_files, require_exists=True)
         if not dwg_paths:
             return []
@@ -24053,7 +18937,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 files_list_path,
             )
             timeout = max(60, min(600, len(dwg_paths) * 45))
-            if notify is None:
+            if notify is None and not activity_id:
                 run_kwargs = {
                     'cwd': tempfile.gettempdir(),
                     'capture_output': True,
@@ -24068,7 +18952,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 output = (result.stdout or '') + '\n' + (result.stderr or '')
             else:
                 result, output = self._run_xref_scan_with_progress(
-                    command, timeout, notify)
+                    command, timeout, notify or (lambda message: None), activity_id=activity_id)
             for line in reversed(output.splitlines()):
                 line = line.strip()
                 if line.startswith('XREF_JSON:'):
@@ -24093,8 +18977,15 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 pass
         return []
 
-    def _run_xref_scan_with_progress(self, command, timeout, notify):
-        """Runs the XREF scan, passing each of its progress lines to notify."""
+    def _run_xref_scan_with_progress(self, command, timeout, notify, activity_id=None):
+        """Runs the XREF scan, forwarding progress lines and supporting cancellation + tree kill."""
+        self._ensure_script_worker_state()
+        normalized_activity_id = str(activity_id or '').strip()
+        if (
+            self._script_shutdown_event.is_set()
+            or self._is_activity_cancel_requested(normalized_activity_id)
+        ):
+            raise InterruptedError("Activity cancelled by user.")
         startupinfo = None
         if sys.platform == "win32":
             startupinfo = subprocess.STARTUPINFO()
@@ -24110,20 +19001,48 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             errors='replace',
             startupinfo=startupinfo,
         )
-        timer = threading.Timer(timeout, process.kill)
+        with self._script_worker_lock:
+            self._script_processes.add(process)
+            if normalized_activity_id:
+                self._script_processes_by_activity[normalized_activity_id] = process
+        timed_out = threading.Event()
+
+        def _kill_tree():
+            timed_out.set()
+            self._terminate_script_process(process)
+
+        timer = threading.Timer(timeout, _kill_tree)
         timer.daemon = True
         timer.start()
         lines = []
         try:
+            if (
+                self._script_shutdown_event.is_set()
+                or self._is_activity_cancel_requested(normalized_activity_id)
+            ):
+                self._terminate_script_process(process)
             for line in iter(process.stdout.readline, ''):
                 lines.append(line)
                 text = line.strip()
                 if text.startswith('PROGRESS:') and 'ERROR' not in text:
-                    notify(text[len('PROGRESS:'):].strip())
+                    if (
+                        not self._script_shutdown_event.is_set()
+                        and not self._is_activity_cancel_requested(normalized_activity_id)
+                    ):
+                        notify(text[len('PROGRESS:'):].strip())
             process.stdout.close()
             process.wait()
         finally:
             timer.cancel()
+            with self._script_worker_lock:
+                self._script_processes.discard(process)
+                if (
+                    normalized_activity_id
+                    and self._script_processes_by_activity.get(normalized_activity_id) is process
+                ):
+                    self._script_processes_by_activity.pop(normalized_activity_id, None)
+        if timed_out.is_set():
+            logging.warning("ListDwgXrefs.ps1 timed out after %ss and was terminated.", timeout)
         return process, ''.join(lines)
 
     def _extract_xref_target_basenames(self, scan_results):
@@ -24236,11 +19155,16 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                             if self._path_has_archive_part(entry_name):
                                 continue
                             entry_base = os.path.basename(entry_name)
+                            info_ts = (
+                                self._zipinfo_timestamp(info)
+                                if getattr(info, 'date_time', (1980,))[0] > 1980
+                                else 0
+                            )
                             candidates.append({
                                 'matchKey': os.path.splitext(entry_base)[0].lower(),
                                 'package': package or filename,
                                 'folderMtime': folder_mtime,
-                                'fileMtime': max(zip_mtime, self._zipinfo_timestamp(info)),
+                                'fileMtime': info_ts if info_ts > 0 else zip_mtime,
                                 'sizeBytes': int(getattr(info, 'file_size', 0) or 0),
                                 'source': {
                                     'kind': 'zipEntry',
@@ -24388,14 +19312,6 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             })
         result['sources'] = self._normalize_dwg_file_sources(selected, require_exists=True)
         return result
-
-    def _resolve_workflow_clean_xref_sources(self, settings, launch_context):
-        context = self._resolve_workroom_context(settings, launch_context)
-        discipline = context.get('discipline') or self._primary_discipline_from_settings(settings)
-        return self._resolve_clean_xref_sources(
-            settings, launch_context, 'Electrical',
-            discipline_short=self._clean_xrefs_discipline_short(discipline),
-        )['sources']
 
     def _trace_cad_auto_select(self, event, **fields):
         try:
@@ -24816,16 +19732,22 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             'selection': selection,
         }
 
-    def get_publish_excel_workbook(self, launch_context=None):
-        """Newest Excel workbook in the publish's discipline folder, for the
-        "Refresh Excel links or quick print?" question Publish asks at launch.
+    def get_publish_excel_workbook(self, launch_context=None, cad_file_paths=None):
+        """Newest Excel workbook in the publish's discipline folder and whether
+        selected drawings need an automatic Excel link refresh.
 
         PlotDWGs.ps1 looks in the same folder: the nearest discipline-named folder
         above the selected DWGs, else the project's discipline folder.
         """
+        close_call_seconds = 120
         try:
             folder = ''
-            cad_files = self._get_launch_context_cad_file_paths(launch_context)
+            explicit_files = (
+                self._normalize_dwg_file_paths(cad_file_paths, require_exists=True)
+                if isinstance(cad_file_paths, (list, tuple))
+                else []
+            )
+            cad_files = explicit_files or self._get_launch_context_cad_file_paths(launch_context)
             if cad_files:
                 folder = os.path.dirname(cad_files[0])
                 candidate = folder
@@ -24849,6 +19771,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             if not folder or not os.path.isdir(folder):
                 return {'status': 'none'}
             names = os.listdir(folder)
+            lock_names = {name[2:].lower() for name in names if name.startswith('~$')}
             workbooks = [
                 os.path.join(folder, name) for name in names
                 if os.path.splitext(name)[1].lower() in ('.xls', '.xlsx', '.xlsm', '.xlsb')
@@ -24856,19 +19779,62 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 and os.path.isfile(os.path.join(folder, name))
             ]
             if not workbooks:
-                return {'status': 'none', 'folder': folder}
+                return {'status': 'none', 'folder': folder, 'hasLockFile': bool(lock_names)}
             newest = max(workbooks, key=os.path.getmtime)
             newest_name = os.path.basename(newest)
-            lock_names = {name[2:].lower() for name in names if name.startswith('~$')}
+            newest_mtime = os.path.getmtime(newest)
+
+            def _is_wb_open(wb_path):
+                wb_name = os.path.basename(wb_path)
+                return (
+                    wb_name.lower() in lock_names
+                    or (len(wb_name) > 2 and wb_name[2:].lower() in lock_names)
+                )
+
+            open_workbooks = [wb for wb in workbooks if _is_wb_open(wb)]
+            open_workbook_name = (
+                newest_name
+                if any(os.path.basename(wb) == newest_name for wb in open_workbooks)
+                else (os.path.basename(open_workbooks[0]) if open_workbooks else '')
+            )
+
+            target_dwgs = cad_files or self._list_base_level_dwgs(folder)
+            stale_files = []
+            open_stale_files = []
+            compared_count = 0
+            for dwg_path in target_dwgs:
+                try:
+                    dwg_mtime = os.path.getmtime(dwg_path)
+                except OSError:
+                    continue
+                compared_count += 1
+                # Refresh if workbook is newer than DWG or within the 120s close-call window.
+                if (newest_mtime - dwg_mtime) > -close_call_seconds:
+                    dwg_name = os.path.basename(dwg_path)
+                    stale_files.append(dwg_name)
+                    if self._is_dwg_open_in_autocad(dwg_path):
+                        open_stale_files.append(dwg_name)
+
+            if compared_count == 0:
+                auto_decision = 'unsure'
+            elif stale_files:
+                auto_decision = 'refresh'
+            else:
+                auto_decision = 'skip'
+
             return {
                 'status': 'success',
                 'folder': folder,
                 'name': newest_name,
-                'savedAt': datetime.datetime.fromtimestamp(
-                    os.path.getmtime(newest)).isoformat(timespec='seconds'),
+                'savedAt': datetime.datetime.fromtimestamp(newest_mtime).isoformat(timespec='seconds'),
                 # Excel keeps ~$<name> beside an open workbook (Word-style drops two characters).
-                'openInExcel': newest_name.lower() in lock_names
-                or newest_name[2:].lower() in lock_names,
+                'openInExcel': bool(open_workbooks),
+                'openWorkbookName': open_workbook_name,
+                'autoDecision': auto_decision,
+                'staleFiles': stale_files,
+                'openStaleFiles': open_stale_files,
+                'checkedFileCount': compared_count,
+                'hasLockFile': bool(lock_names),
             }
         except Exception as e:
             logging.warning("get_publish_excel_workbook failed: %s", e)
@@ -25362,13 +20328,42 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 continue
             try:
                 if sys.platform == 'win32':
+                    import ctypes
                     import msvcrt
-                    with open(lock_path, 'r+b') as fh:
-                        try:
-                            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
-                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-                        except OSError:
+                    try:
+                        with open(lock_path, 'r+b') as fh:
+                            try:
+                                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                            except OSError:
+                                return True
+                    except PermissionError:
+                        # Distinguish an active sharing lock from a read-only or
+                        # access-denied stale crash lock file (matches PlotDWGs.ps1).
+                        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+                        kernel32.CreateFileW.argtypes = [
+                            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+                            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                            ctypes.c_void_p,
+                        ]
+                        kernel32.CreateFileW.restype = ctypes.c_void_p
+                        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+                        handle = kernel32.CreateFileW(
+                            lock_path,
+                            0xC0000000,  # GENERIC_READ | GENERIC_WRITE
+                            0,           # exclusive check
+                            None,
+                            3,           # OPEN_EXISTING
+                            0x80,        # FILE_ATTRIBUTE_NORMAL
+                            None,
+                        )
+                        invalid_handle = ctypes.c_void_p(-1).value
+                        if handle is not None and handle != invalid_handle:
+                            kernel32.CloseHandle(handle)
+                            continue
+                        if ctypes.get_last_error() in (32, 33):  # SHARING/LOCK_VIOLATION
                             return True
+                        continue
                 else:
                     with open(lock_path, 'r+b'):
                         pass
@@ -25488,7 +20483,14 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             logging.error("save_publish_paper_size failed: %s", e)
             return {'status': 'error', 'message': str(e)}
 
-    def get_environment_readiness(self):
+    def get_ai_setup_readiness(self):
+        """Check local sign-ins separately from CAD, Outlook and network drives."""
+        agents = local_agent_service_module.detect_installed_agents()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            items = list(pool.map(local_agent_service_module.setup_agent_check, agents))
+        return {"status": "success", "items": items}
+
+    def get_environment_readiness(self, onboarding=False):
         """Returns a structured setup health check for new and daily users."""
         try:
             settings = self.get_user_settings()
@@ -25524,38 +20526,39 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'actionLabel': 'Select AutoCAD',
                 })
 
-            # 2. Plot style table (510-monochrome.ctb)
-            plot_check = find_plot_style_table(acad_path) if (acad_path and os.path.isfile(acad_path)) else {'status': 'unknown'}
-            if plot_check.get('status') == 'found':
-                items.append({
-                    'id': 'plotStyle',
-                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
-                    'status': 'ok',
-                    'detail': f"Installed in {os.path.dirname(plot_check.get('path') or '')}",
-                    'action': '',
-                })
-            elif plot_check.get('status') == 'missing':
-                searched = plot_check.get('searched') or []
-                target_dir = searched[0] if searched else ''
-                items.append({
-                    'id': 'plotStyle',
-                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
-                    'status': 'missing',
-                    'detail': (
-                        f'Missing for AutoCAD {plot_check.get("year")}. Import a copy from a coworker or network drive.'
-                    ),
-                    'targetDir': target_dir,
-                    'action': 'import-ctb' if target_dir else '',
-                    'actionLabel': 'Import .ctb…',
-                })
-            else:
-                items.append({
-                    'id': 'plotStyle',
-                    'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
-                    'status': 'info',
-                    'detail': 'Select an AutoCAD install to verify plot style availability.',
-                    'action': '',
-                })
+            if not onboarding:
+                # 2. Plot style table (510-monochrome.ctb)
+                plot_check = find_plot_style_table(acad_path) if (acad_path and os.path.isfile(acad_path)) else {'status': 'unknown'}
+                if plot_check.get('status') == 'found':
+                    items.append({
+                        'id': 'plotStyle',
+                        'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                        'status': 'ok',
+                        'detail': f"Installed in {os.path.dirname(plot_check.get('path') or '')}",
+                        'action': '',
+                    })
+                elif plot_check.get('status') == 'missing':
+                    searched = plot_check.get('searched') or []
+                    target_dir = searched[0] if searched else ''
+                    items.append({
+                        'id': 'plotStyle',
+                        'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                        'status': 'missing',
+                        'detail': (
+                            f'Missing for AutoCAD {plot_check.get("year")}. Import a copy from a coworker or network drive.'
+                        ),
+                        'targetDir': target_dir,
+                        'action': 'import-ctb' if target_dir else '',
+                        'actionLabel': 'Import .ctb…',
+                    })
+                else:
+                    items.append({
+                        'id': 'plotStyle',
+                        'label': f'Plot style ({PUBLISH_PLOT_STYLE_NAME})',
+                        'status': 'info',
+                        'detail': 'Select an AutoCAD install to verify plot style availability.',
+                        'action': '',
+                    })
 
             # 3. ACIES AutoCAD Plugins
             try:
@@ -25565,63 +20568,83 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                     'ApplicationPlugins',
                     COMBINED_PLUGIN_BUNDLE,
                 )
-                plugins_ok = bool(os.environ.get('APPDATA')) and os.path.isdir(plugin_dir)
+                plugins_ok = bool(os.environ.get('APPDATA')) and self._ribbon_ready(Path(plugin_dir))
             except Exception:
                 plugins_ok = False
             items.append({
                 'id': 'plugins',
-                'label': 'ACIES AutoCAD Plugins',
+                'label': 'ACIES Ribbon',
                 'status': 'ok' if plugins_ok else 'warn',
                 'detail': 'Installed in AutoCAD ApplicationPlugins.' if plugins_ok else 'Not installed yet (install from the Tools tab).',
                 'action': '' if plugins_ok else 'open-tools-plugins',
                 'actionLabel': '' if plugins_ok else 'Go to Plugins',
             })
 
-            # 4. CAD Template Folder (Start Project)
-            import project_setup
-            setup_prefs = settings.get('projectSetup') if isinstance(settings.get('projectSetup'), dict) else {}
-            tpl_folder = str(setup_prefs.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
-            tpl_ok = bool(tpl_folder) and os.path.isdir(tpl_folder)
-            items.append({
-                'id': 'cadTemplate',
-                'label': 'CAD Template Folder',
-                'status': 'ok' if tpl_ok else 'warn',
-                'detail': tpl_folder if tpl_ok else f'Not found at {tpl_folder}',
-                'action': '' if tpl_ok else 'pick-cad-template',
-                'actionLabel': '' if tpl_ok else 'Choose folder…',
-            })
+            if not onboarding:
+                # 4. CAD Template Folder (Start Project)
+                import project_setup
+                setup_prefs = settings.get('projectSetup') if isinstance(settings.get('projectSetup'), dict) else {}
+                tpl_folder = str(setup_prefs.get('templateFolder') or '').strip() or project_setup.DEFAULT_TEMPLATE_FOLDER
+                tpl_ok = bool(tpl_folder) and os.path.isdir(tpl_folder)
+                items.append({
+                    'id': 'cadTemplate',
+                    'label': 'CAD Template Folder',
+                    'status': 'ok' if tpl_ok else 'warn',
+                    'detail': tpl_folder if tpl_ok else f'Not found at {tpl_folder}',
+                    'action': '' if tpl_ok else 'pick-cad-template',
+                    'actionLabel': '' if tpl_ok else 'Choose folder…',
+                })
 
-            # 5. Gemini API Key
-            has_key = bool(str(self._resolve_panel_schedule_api_key() or '').strip())
-            items.append({
-                'id': 'geminiApiKey',
-                'label': 'Gemini API Key (AI Tools)',
-                'status': 'ok' if has_key else 'warn',
-                'detail': 'Configured for Panel Schedule AI, RFI/Submittal, and Start Project.' if has_key else 'Not set — add a key in Account / Integrations for AI tools.',
-                'action': '' if has_key else 'focus-api-key',
-                'actionLabel': '' if has_key else 'Add API key',
-            })
+                # 5. Gemini API Key
+                has_key = bool(str(self._resolve_panel_schedule_api_key() or '').strip())
+                items.append({
+                    'id': 'geminiApiKey',
+                    'label': 'Gemini API Key (AI Tools)',
+                    'status': 'ok' if has_key else 'info',
+                    'detail': 'Configured for Gemini API tools.' if has_key else 'Optional for Outlook AI scans and project setup. Add in Account & AI.',
+                    'action': '' if has_key else 'focus-api-key',
+                    'actionLabel': '' if has_key else 'Add API key',
+                })
 
             # 6. ACIES PDF Editor (optional, for Submittal / RFI Reviews)
             pdf_editor_path = ''
             try:
-                import submittal_reviews
-                pdf_editor_path = str(submittal_reviews.find_pdf_editor() or '')
+                pdf_editor_path = local_agent_service_module.find_acies_pdf_editor_exe()
             except Exception:
                 pdf_editor_path = ''
             items.append({
                 'id': 'pdfEditor',
                 'label': 'ACIES PDF Editor (Reviews)',
                 'status': 'ok' if pdf_editor_path else 'info',
-                'detail': 'Available for Submittal and RFI markup reviews.' if pdf_editor_path else 'Not found on this PC (only needed for Submittal / RFI PDF markups).',
+                'detail': 'Installed for submittal and RFI markups.' if pdf_editor_path else 'Missing. Ask IT for the ACIES build with the PDF editor.',
                 'action': '',
             })
+
+            dotnet = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "dotnet"
+            runtime = dotnet / "shared" / "Microsoft.WindowsDesktop.App"
+            has_runtime = any(runtime.glob("8.*/PresentationFramework.dll"))
+            items.append({
+                "id": "dotnet8", "label": ".NET 8 Desktop Runtime",
+                "status": "ok" if has_runtime else "warn",
+                "detail": "Installed for PDF markups." if has_runtime else "Required to open the ACIES PDF Editor.",
+                "action": "" if has_runtime else "install", "actionLabel": "Install", "target": "dotnet8",
+            })
+            for key, app, exe, purpose in [
+                ("outlook", "Classic Outlook", "OUTLOOK.EXE", "desktop email access"),
+                ("excel", "Excel", "EXCEL.EXE", "spreadsheet automation"),
+            ]:
+                installed = bool(self._find_office_app(exe))
+                items.append({
+                    "id": key, "label": app, "status": "ok" if installed else "info",
+                    "detail": f"Installed for {purpose}." if installed else f"Ask IT for {app} to enable {purpose}.",
+                })
 
             ready_count = sum(1 for item in items if item['status'] == 'ok')
             missing_core = [item for item in items if item['status'] in ('missing', 'warn')]
             return {
                 'status': 'success',
                 'items': items,
+                'autocadVersions': discovered,
                 'readyCount': ready_count,
                 'totalCount': len(items),
                 'issueCount': len(missing_core),
@@ -25981,9 +21004,12 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         ) is True
         auto_detect = publish_options.get('autoDetectPaperSize', True)
         paper_size = str(publish_options.get('paperSize') or '').strip()
-        shrink_percent = publish_options.get('shrinkPercent', 100)
+        shrink_percent = _normalize_publish_shrink_percent(
+            publish_options.get('shrinkPercent', 100), default=100
+        )
         strip_pdf_layers = publish_options.get('stripPdfLayers', True)
         refresh_excel_ole_links = publish_options.get('refreshExcelOleLinks', True)
+        plot_model_extents = publish_options.get('plotModelExtents', False) is True
 
         def _ps_bool(value):
             return "1" if value else "0"
@@ -26134,6 +21160,11 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             command.extend([
                 '-PaperSize',
                 paper_size,
+            ])
+        if plot_model_extents:
+            command.extend([
+                '-PlotModelExtents',
+                _ps_bool(plot_model_extents),
             ])
         if auto_selection:
             command.extend([
@@ -26633,16 +21664,21 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             project = context.get('project_path')
             if not project:
                 return {'status': 'error', 'message': "Select a project first (using 'Runs on' or from the Projects tab) before running Clean Drawings."}
+            discipline = context.get('discipline') or 'Electrical'
+            discipline_folder = self._resolve_workroom_discipline_folder(
+                project, discipline).get('resolved_folder') or ''
             with self._clean_activity_cancel_event(activity_id) as cancel_event:
                 return dict(clean_drawings.preview(
                     project, self.get_user_settings().get('autocadPath', ''),
                     notify=lambda message: self._notify_tool_status(
                         'toolCleanDrawings', message, activity_id=activity_id),
-                    cancel_event=cancel_event), status='success')
+                    cancel_event=cancel_event,
+                    discipline=discipline,
+                    discipline_folder=discipline_folder), status='success')
         except clean_drawings.CancelledError:
             return {'status': 'cancelled', 'message': 'Clean Drawings cancelled.', 'activityId': activity_key}
         except Exception as exc:
-            return {'status': 'error', 'message': str(exc)}
+            return {'status': 'error', 'message': str(exc), 'activityId': activity_key}
 
     def run_clean_drawings(self, selection, launch_context=None, activity_id=None):
         import clean_drawings
@@ -26681,7 +21717,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         except clean_drawings.CancelledError:
             return {'status': 'cancelled', 'message': 'Clean Drawings cancelled.', 'activityId': activity_key}
         except Exception as exc:
-            return {'status': 'error', 'message': str(exc)}
+            return {'status': 'error', 'message': str(exc), 'activityId': activity_key}
 
     def run_repair_xref_paths_script(self, launch_context=None, activity_id=None):
         """Runs ManageXrefPathsDWGs.ps1 to find and repoint the XREFs of the selected DWGs."""
@@ -26827,6 +21863,21 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         return []
 
     # --- Start Project: CAD templates, Panels workbook and standard folders ---
+    def _start_project_discipline_error(self, settings, launch_context=None):
+        """Start Project only has Electrical templates; refuse other disciplines."""
+        discipline = self._resolve_workroom_context(settings, launch_context).get('discipline') or 'Electrical'
+        if discipline == 'Electrical':
+            return None
+        return {
+            'status': 'error',
+            'code': 'discipline_unsupported',
+            'discipline': discipline,
+            'message': (
+                f"Start Project only sets up Electrical drawings. There are no {discipline} "
+                "CAD templates yet. Switch to Electrical (E) in the header to use it."
+            ),
+        }
+
     def _project_setup_paths(self, project_root):
         import project_setup
 
@@ -26909,6 +21960,9 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         try:
             options = dict(options or {})
             settings = self.get_user_settings()
+            discipline_error = self._start_project_discipline_error(settings, launch_context)
+            if discipline_error:
+                return discipline_error
             source = self._resolve_copy_project_source_path(project_root_path, launch_context, settings)
             if source.get('status') != 'success':
                 return source
@@ -27090,6 +22144,9 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
 
         try:
             request = dict(request or {})
+            discipline_error = self._start_project_discipline_error(self.get_user_settings())
+            if discipline_error:
+                return discipline_error
             project_root = os.path.normpath(str(request.get('projectRoot') or '').strip())
             if not project_root or not os.path.isdir(self._to_windows_extended_path(project_root)):
                 return {'status': 'error', 'message': 'Project folder not found.'}
@@ -27275,11 +22332,6 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             folder_resolution = self._resolve_workroom_discipline_folder(project_path, discipline)
             discipline_folder = folder_resolution.get('resolved_folder') or ''
             discipline_dwgs = self._list_base_level_dwgs(discipline_folder) if discipline_folder else []
-            if not discipline_dwgs:
-                return {
-                    'status': 'fallback_manual',
-                    'reason': f"No {discipline} DWG files were found in this project. Choose files manually.",
-                }
 
             arch_resolution = self._resolve_workroom_discipline_folder(project_path, 'Arch')
             arch_folder = arch_resolution.get('resolved_folder') or ''
@@ -27295,9 +22347,29 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             )
             xrefs_folder = self._resolve_project_xrefs_folder(project_root)
 
-            notify(f"Scanning {len(discipline_dwgs)} {discipline} drawing(s) for XREFs in use...")
-            scan_results = self._read_workflow_xref_scan_results(
-                settings, discipline_dwgs, notify=notify)
+            if discipline_dwgs:
+                notify(f"Scanning {len(discipline_dwgs)} {discipline} drawing(s) for XREFs in use...")
+            normalized_activity_id = str(activity_id or '').strip()
+            self._ensure_script_worker_state()
+            if (
+                self._script_shutdown_event.is_set()
+                or self._is_activity_cancel_requested(normalized_activity_id)
+            ):
+                return {'status': 'cancelled', 'message': 'Prepare New Backgrounds was cancelled.'}
+            scan_results = []
+            if discipline_dwgs:
+                try:
+                    scan_results = self._read_workflow_xref_scan_results(
+                        settings, discipline_dwgs, notify=notify, activity_id=normalized_activity_id)
+                except TypeError:
+                    # Preserve compatibility with test mocks that don't accept activity_id.
+                    scan_results = self._read_workflow_xref_scan_results(
+                        settings, discipline_dwgs, notify=notify)
+            if (
+                self._script_shutdown_event.is_set()
+                or self._is_activity_cancel_requested(normalized_activity_id)
+            ):
+                return {'status': 'cancelled', 'message': 'Prepare New Backgrounds was cancelled.'}
 
             include_zips = _normalize_workflow_cad_defaults(
                 (settings or {}).get('workflowCadDefaults')
@@ -27308,6 +22380,11 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             for candidate in raw_candidates:
                 candidate['targetKey'] = self._clean_xrefs_target_basename(
                     candidate.get('matchKey'), discipline_short).lower()
+            if (
+                self._script_shutdown_event.is_set()
+                or self._is_activity_cancel_requested(normalized_activity_id)
+            ):
+                return {'status': 'cancelled', 'message': 'Prepare New Backgrounds was cancelled.'}
 
             api_key = self._resolve_panel_schedule_api_key()
             if api_key and raw_candidates and scan_results:
@@ -27330,15 +22407,28 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 api_key=api_key,
                 use_ai=True,
             )
+            if (
+                self._script_shutdown_event.is_set()
+                or self._is_activity_cancel_requested(normalized_activity_id)
+            ):
+                return {'status': 'cancelled', 'message': 'Prepare New Backgrounds was cancelled.'}
 
-            if not preview.get('items'):
+            if not preview.get('items') and not preview.get('candidates'):
                 return {
                     'status': 'fallback_manual',
-                    'reason': f"The {discipline} drawings do not reference any external DWGs. Choose files manually.",
+                    'reason': f"No referenced DWGs or Arch backgrounds were found. Choose files manually.",
                 }
 
-            notify("Waiting for background replacement verification...")
+            preview['existingXrefNames'] = [
+                os.path.basename(path) for path in self._list_base_level_dwgs(xrefs_folder)
+            ]
+            for candidate in preview['candidates']:
+                candidate['targetBaseName'] = self._clean_xrefs_target_basename(
+                    candidate['baseName'], discipline_short)
+            notify("Waiting for background selection...")
             return preview
+        except InterruptedError:
+            return {'status': 'cancelled', 'message': 'Prepare New Backgrounds was cancelled.'}
         except Exception as exc:
             logging.error("preview_new_backgrounds failed: %s", exc)
             return {'status': 'error', 'message': str(exc)}
@@ -27422,8 +22512,17 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             )
             context = self._resolve_workroom_context(settings, launch_context)
             if force_manual:
+                arch_dir = ''
+                project_path = str(context.get('project_path') or '').strip()
+                if project_path and os.path.isdir(project_path):
+                    arch_resolution = self._resolve_workroom_discipline_folder(
+                        project_path, 'Arch')
+                    candidate_arch = arch_resolution.get('resolved_folder') or ''
+                    if candidate_arch and os.path.isdir(candidate_arch):
+                        arch_dir = candidate_arch
                 default_directory = (
-                    self._resolve_workroom_arch_folder(settings, launch_context)
+                    arch_dir
+                    or self._resolve_workroom_arch_folder(settings, launch_context)
                     or self._resolve_launch_context_default_directory(launch_context)
                 )
             elif self._should_force_workroom_clean_xrefs_manual_selection(context):
@@ -27528,7 +22627,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
         """Runs the removeXREFPaths.ps1 PowerShell script with progress updates.
 
         params_override (dict, optional): per-invocation overrides for cleanDwgOptions keys
-        (stripXrefs, setByLayer, purge, audit, hatchColor). Used by the workflow runner.
+        (stripXrefs, setByLayer, purge, audit, hatchColor, matchLayerState). Used by the workflow runner.
         """
         try:
             script_path = os.path.join(BASE_DIR, "scripts", "removeXREFPaths.ps1")
@@ -27570,6 +22669,7 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
             purge = _bool_setting('purge', True)
             audit = _bool_setting('audit', True)
             hatch_color = _bool_setting('hatchColor', True)
+            match_layer_state = _bool_setting('matchLayerState', True)
 
             def _ps_bool(value):
                 return "1" if value else "0"
@@ -27669,6 +22769,8 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 _ps_bool(audit),
                 '-HatchColor',
                 _ps_bool(hatch_color),
+                '-MatchLayerState',
+                _ps_bool(match_layer_state),
             )
             if source_manifest_path:
                 command.extend(['-SourceManifestPath', source_manifest_path])
@@ -27708,362 +22810,6 @@ Return JSON matching the provided schema exactly, with image_index values 0 thro
                 activity_id=activity_id,
             )
             return {'status': 'error', 'message': str(e)}
-
-    def get_workflow_tools(self):
-        """Returns the JSON-safe registry of tools available as workflow steps."""
-        return {'status': 'success', 'tools': get_workflow_tool_descriptors()}
-
-    def _build_workflow_step_launch_context(self, base_launch_context, inputs, required):
-        """Construct a per-step launch_context that injects pre-flight user inputs.
-
-        Does NOT mutate `base_launch_context`. Maps the schema-declared input keys onto
-        the launch_context fields the existing tool methods already consume:
-          - 'projectFolder' -> ctx['project_path'], ctx['projectPath'], ctx['rootProjectPath']
-          - 'dwgFiles'      -> ctx['cadFilePaths']
-        For projectFolder, when no `source` is set on the base context, marks the
-        derived context as 'manual' so downstream code treats it as an explicit path
-        instead of an unresolved Workroom reference.
-        """
-        ctx = dict(base_launch_context or {})
-        if not isinstance(inputs, dict):
-            return ctx
-        required_keys = {
-            str(spec.get('key') or '').strip()
-            for spec in (required or [])
-            if isinstance(spec, dict)
-        }
-
-        if 'projectFolder' in required_keys and inputs.get('projectFolder'):
-            folder = str(inputs['projectFolder']).strip()
-            if folder:
-                ctx['project_path'] = folder
-                ctx['projectPath'] = folder
-                ctx['rootProjectPath'] = folder
-                if not str(ctx.get('source') or '').strip():
-                    ctx['source'] = 'manual'
-
-        if 'dwgFiles' in required_keys:
-            raw_files = inputs.get('dwgFiles')
-            if isinstance(raw_files, (list, tuple)):
-                cleaned = [str(p).strip() for p in raw_files if str(p or '').strip()]
-                if cleaned:
-                    ctx['cadFilePaths'] = cleaned
-                    raw_sources = inputs.get('dwgFileSources')
-                    sources = self._normalize_dwg_file_sources(
-                        raw_sources, require_exists=False)
-                    if not sources:
-                        sources = self._normalize_dwg_file_sources(
-                            [{'kind': 'file', 'path': path} for path in cleaned],
-                            require_exists=False,
-                        )
-                    if sources:
-                        ctx['dwgFileSources'] = sources
-                    ctx['workflowPreselectedDwgFiles'] = True
-        return ctx
-
-    def resolve_workflow_defaults(self, workflow_id, launch_context=None):
-        """Read-only: suggest pre-flight input values for each step that needs them.
-
-        Returns {'status': 'success', 'defaults': {<stepIndex>: {<key>: value}}}
-        Uses the same Workroom-resolution helpers individual tools already use so the
-        user sees the same auto-resolved values they'd get if they ran each tool alone.
-        Does not fire any PowerShell scripts or write activity events.
-        """
-        try:
-            workflow_id_str = str(workflow_id or '').strip()
-            if not workflow_id_str:
-                return {'status': 'error', 'message': 'Workflow id is required.'}
-            settings = self.get_user_settings()
-            workflows = settings.get('workflows') or []
-            workflow = next(
-                (w for w in workflows
-                 if isinstance(w, dict) and str(w.get('id') or '').strip() == workflow_id_str),
-                None,
-            )
-            if not workflow:
-                return {'status': 'error', 'message': f'Workflow not found: {workflow_id_str}'}
-
-            steps = workflow.get('steps') or []
-            defaults = {}
-            workflow_cad_defaults = _normalize_workflow_cad_defaults(
-                settings.get('workflowCadDefaults'))
-
-            workroom_ctx = None
-            workroom_files_cache = None  # cached resolution; reused for every dwgFiles step
-            electrical_files_cache = None
-            clean_xref_sources_cache = None
-
-            def _get_workroom_ctx():
-                nonlocal workroom_ctx
-                if workroom_ctx is None:
-                    try:
-                        workroom_ctx = self._resolve_workroom_context(settings, launch_context) or {}
-                    except Exception:
-                        workroom_ctx = {}
-                return workroom_ctx
-
-            def _get_workroom_files():
-                nonlocal workroom_files_cache
-                if workroom_files_cache is not None:
-                    return workroom_files_cache
-                workroom_files_cache = []
-                try:
-                    selection = self._resolve_workroom_auto_file_selection(
-                        settings, launch_context, 'run_publish_script')
-                except Exception:
-                    selection = None
-                if selection and selection.get('files_list_path'):
-                    try:
-                        with open(selection['files_list_path'], 'r', encoding='utf-8') as fh:
-                            workroom_files_cache = [
-                                line.strip() for line in fh if line.strip()
-                            ]
-                    except Exception:
-                            workroom_files_cache = []
-                return workroom_files_cache
-
-            def _get_electrical_files():
-                nonlocal electrical_files_cache
-                if electrical_files_cache is None:
-                    try:
-                        electrical_files_cache = self._resolve_workflow_electrical_dwg_files(
-                            settings, launch_context)
-                    except Exception:
-                        electrical_files_cache = []
-                return electrical_files_cache
-
-            def _get_clean_xref_sources():
-                nonlocal clean_xref_sources_cache
-                if clean_xref_sources_cache is None:
-                    try:
-                        clean_xref_sources_cache = self._resolve_workflow_clean_xref_sources(
-                            settings, launch_context)
-                    except Exception:
-                        logging.exception("Failed to resolve workflow clean-xrefs defaults.")
-                        clean_xref_sources_cache = []
-                return clean_xref_sources_cache
-
-            for index, step in enumerate(steps):
-                if not isinstance(step, dict):
-                    continue
-                tool_id = str(step.get('toolId') or '').strip()
-                entry = WORKFLOW_TOOL_REGISTRY.get(tool_id)
-                if not entry:
-                    continue
-                required = entry.get('requiredInputs') or []
-                if not required:
-                    continue
-
-                step_defaults = {}
-                for spec in required:
-                    key = str(spec.get('key') or '').strip()
-                    if key == 'projectFolder':
-                        ctx = _get_workroom_ctx()
-                        candidate = (
-                            str(ctx.get('project_path') or '').strip()
-                            or str((launch_context or {}).get('project_path') or '').strip()
-                        )
-                        if candidate:
-                            step_defaults['projectFolder'] = candidate
-                    elif key == 'dwgFiles':
-                        if (
-                            tool_id == 'manageLayers'
-                            and workflow_cad_defaults.get('manageLayersDwgSource') == 'electricalTopLevel'
-                        ):
-                            files = _get_electrical_files()
-                        elif (
-                            tool_id == 'cleanXrefs'
-                            and workflow_cad_defaults.get('cleanXrefsDwgSource') == 'electricalXrefsToNewestArch'
-                        ):
-                            sources = _get_clean_xref_sources()
-                            files = [self._source_display_path(source) for source in sources]
-                            if files:
-                                step_defaults['dwgFileSources'] = list(sources)
-                        else:
-                            files = _get_workroom_files()
-                        if files:
-                            step_defaults['dwgFiles'] = list(files)
-                if step_defaults:
-                    defaults[str(index)] = step_defaults
-
-            return {'status': 'success', 'defaults': defaults}
-        except Exception as exc:
-            logging.exception("resolve_workflow_defaults failed.")
-            return {'status': 'error', 'message': str(exc)}
-
-    def run_workflow(self, workflow_id, launch_context=None, activity_id=None, step_inputs=None):
-        """Sequentially run the steps of a saved workflow. Stops on first failure.
-
-        Each step dispatches to a callable in WORKFLOW_TOOL_REGISTRY. The parent
-        activity_id receives high-level progress messages; each step is given its own
-        sub-activity id so per-step progress shows as a distinct row in the activity tray.
-
-        step_inputs (dict, optional): JSON-safe per-step pre-flight inputs collected
-        by the workflow UI before dispatch. Keys are stringified step indices (0-based);
-        values are dicts like {'projectFolder': '...', 'dwgFiles': [...]}. When provided,
-        each step's launch_context is augmented with the matching input fields so the
-        tool methods don't need to prompt the user again.
-        """
-        try:
-            workflow_id_str = str(workflow_id or '').strip()
-            if not workflow_id_str:
-                return {'status': 'error', 'message': 'Workflow id is required.'}
-            settings = self.get_user_settings()
-            workflows = settings.get('workflows') or []
-            workflow = next(
-                (w for w in workflows
-                 if isinstance(w, dict) and str(w.get('id') or '').strip() == workflow_id_str),
-                None,
-            )
-            if not workflow:
-                return {'status': 'error', 'message': f'Workflow not found: {workflow_id_str}'}
-
-            name = str(workflow.get('name') or 'Unnamed workflow').strip() or 'Unnamed workflow'
-            steps = workflow.get('steps') or []
-            if not isinstance(steps, list) or not steps:
-                return {'status': 'error', 'message': 'Workflow has no steps.'}
-
-            parent_activity_id = str(activity_id or '').strip()
-            total = len(steps)
-
-            def _post_parent(message, *, status=None, progress=None):
-                if not parent_activity_id:
-                    return
-                payload = {
-                    'toolId': 'toolWorkflow',
-                    'activityId': parent_activity_id,
-                    'message': message,
-                    'label': f'Workflow: {name}',
-                    'workflowTitle': name,
-                }
-                if progress is not None:
-                    payload['progress'] = progress
-                if status:
-                    payload['status'] = status
-                self._notify_activity_status(payload)
-
-            _post_parent(f'Starting workflow: {name}', progress=3)
-
-            for index, step in enumerate(steps, start=1):
-                if (
-                    parent_activity_id
-                    and self._is_activity_cancel_requested(parent_activity_id)
-                ):
-                    message = 'Workflow cancelled by user.'
-                    _post_parent(message, status='cancelled')
-                    return {
-                        'status': 'cancelled',
-                        'activityId': parent_activity_id,
-                        'message': message,
-                    }
-                if not isinstance(step, dict):
-                    msg = f'Step {index} is malformed.'
-                    _post_parent(f'ERROR: {msg}', status='error')
-                    return {'status': 'error', 'failedStep': index, 'message': msg}
-
-                tool_id = str(step.get('toolId') or '').strip()
-                entry = WORKFLOW_TOOL_REGISTRY.get(tool_id)
-                if not entry:
-                    msg = f'Unknown tool "{tool_id}" in step {index}.'
-                    _post_parent(f'ERROR: {msg}', status='error')
-                    return {'status': 'error', 'failedStep': index, 'message': msg}
-
-                step_params = step.get('params')
-                if not isinstance(step_params, dict):
-                    step_params = {}
-                display = entry.get('displayName') or tool_id
-                progress = int(5 + (index - 1) * 90 / max(total, 1))
-                _post_parent(f'Step {index}/{total}: {display}…', progress=progress)
-                step_activity_id = (
-                    f'{parent_activity_id}-step{index}' if parent_activity_id else ''
-                )
-                inputs_for_step = {}
-                if isinstance(step_inputs, dict):
-                    candidate = step_inputs.get(str(index - 1))
-                    if isinstance(candidate, dict):
-                        inputs_for_step = candidate
-                per_step_context = self._build_workflow_step_launch_context(
-                    base_launch_context=launch_context,
-                    inputs=inputs_for_step,
-                    required=entry.get('requiredInputs') or [],
-                )
-                per_step_context['workflowBlocking'] = True
-                try:
-                    result = entry['invoke'](self, per_step_context, step_activity_id, step_params)
-                except Exception as exc:
-                    logging.exception(
-                        f"run_workflow: step {index} ({tool_id}) raised an exception.")
-                    msg = str(exc) or 'Unknown error.'
-                    _post_parent(
-                        f'ERROR: workflow halted at step {index} ({display}): {msg}',
-                        status='error',
-                    )
-                    return {
-                        'status': 'error',
-                        'failedStep': index,
-                        'tool': tool_id,
-                        'message': msg,
-                    }
-
-                result_status = (
-                    str(result.get('status') or '').strip().lower()
-                    if isinstance(result, dict)
-                    else ''
-                )
-                if result_status == 'cancelled':
-                    msg = str(result.get('message') or 'Workflow cancelled by user.').strip()
-                    _post_parent(msg, status='cancelled')
-                    return {
-                        'status': 'cancelled',
-                        'cancelledStep': index,
-                        'tool': tool_id,
-                        'message': msg,
-                        'activityId': parent_activity_id,
-                        'stepResult': result,
-                    }
-                if result_status == 'error':
-                    msg = str(result.get('message') or 'Step reported an error.').strip()
-                    _post_parent(
-                        f'ERROR: workflow halted at step {index} ({display}): {msg}',
-                        status='error',
-                    )
-                    return {
-                        'status': 'error',
-                        'failedStep': index,
-                        'tool': tool_id,
-                        'message': msg,
-                        'stepResult': result,
-                    }
-
-            _post_parent(
-                f'Workflow "{name}" complete ({total}/{total} steps).',
-                status='success',
-                progress=100,
-            )
-            return {
-                'status': 'success',
-                'workflowId': workflow_id_str,
-                'stepCount': total,
-                'activityId': parent_activity_id,
-            }
-        except Exception as exc:
-            logging.exception("run_workflow failed unexpectedly.")
-            if activity_id:
-                try:
-                    workflow_title = str(locals().get('name') or '').strip()
-                    payload = {
-                        'toolId': 'toolWorkflow',
-                        'activityId': str(activity_id).strip(),
-                        'message': f'ERROR: {exc}',
-                        'status': 'error',
-                    }
-                    if workflow_title:
-                        payload['label'] = f'Workflow: {workflow_title}'
-                        payload['workflowTitle'] = workflow_title
-                    self._notify_activity_status(payload)
-                except Exception:
-                    pass
-            return {'status': 'error', 'message': str(exc)}
 
     def select_files(self, options):
         """Shows a file dialog and returns selected paths."""
@@ -28326,9 +23072,6 @@ def _preload_slow_modules(stop_event, delay_seconds=2.0, page_loaded_event=None)
         ("PIL.Image", PILImage.preload),
         ("requests", requests.preload),
         ("openpyxl", openpyxl.preload),
-        ("google.genai", genai.preload),
-        ("google.genai.types", types.preload),
-        ("symbol counter dependencies", symbol_counter_module.preload_dependencies),
     )
     started = time.monotonic()
     for name, load in loaders:
@@ -28453,7 +23196,6 @@ def run():
         api.begin_shutdown()
         # Stop worker-owned subprocesses before Python begins interpreter shutdown.
         api.stop_script_workers()
-        api.stop_circuit_breaker_server()
 
     # pywebview creates a non-daemon thread for each JavaScript API request. A
     # network request or native dialog that is still unwinding after the Form
@@ -28483,21 +23225,8 @@ def run():
 
 def __getattr__(name):
     """Lazily expose heavy optional symbols on `main` without eager startup imports."""
-    if name in (
-        "BaseModel",
-        "Field",
-        "CircuitItem",
-        "PanelData",
-        "CanvasPanelImageRole",
-        "CanvasPanelClassification",
-    ):
-        return _get_panel_schema_models()[name]
     if name == "UnidentifiedImageError":
         return _get_unidentified_image_error()
-    if name in ("LightingPlanValidationError", "analyze_lighting_plan"):
-        return getattr(lighting_plan_module.preload(), name)
-    if name in ("SymbolCounterError", "SymbolCounterService"):
-        return getattr(symbol_counter_module.preload(), name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

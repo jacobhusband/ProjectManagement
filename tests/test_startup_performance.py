@@ -35,47 +35,6 @@ def _init_function_source():
     return SCRIPT_JS[start:end]
 
 
-class LightingScheduleOverlayTests(unittest.TestCase):
-    def test_overlay_shares_one_connection_across_all_projects(self):
-        with tempfile.TemporaryDirectory(prefix="acies-startup-") as temp_dir:
-            db_path = str(Path(temp_dir) / "lighting_schedules.db")
-            project_ids = [f"26000{index}" for index in range(6)]
-            with patch.object(main_module, "LIGHTING_SCHEDULE_DB_FILE", db_path):
-                for project_id in project_ids:
-                    main_module._save_lighting_schedule_record(
-                        project_id,
-                        {"schedule": {"rows": [{"mark": f"L{project_id}"}]}},
-                    )
-                projects = [{"id": project_id, "name": project_id} for project_id in project_ids]
-
-                with patch.object(
-                    main_module,
-                    "_open_lighting_schedule_db",
-                    wraps=main_module._open_lighting_schedule_db,
-                ) as open_db:
-                    main_module._overlay_projects_with_lighting_schedule_records(projects)
-
-            # One connection per project cost ~1.6s for a 194-project tasks.json.
-            self.assertEqual(1, open_db.call_count)
-            for project, project_id in zip(projects, project_ids):
-                schedule = project["lightingSchedule"]
-                self.assertEqual(f"L{project_id}", schedule["rows"][0]["mark"])
-                self.assertIn("_storeVersion", schedule)
-
-    def test_single_lookups_still_open_their_own_connection(self):
-        with tempfile.TemporaryDirectory(prefix="acies-startup-") as temp_dir:
-            db_path = str(Path(temp_dir) / "lighting_schedules.db")
-            with patch.object(main_module, "LIGHTING_SCHEDULE_DB_FILE", db_path):
-                main_module._save_lighting_schedule_record(
-                    "260100", {"schedule": {"rows": [{"mark": "A"}]}}
-                )
-                record = main_module._get_lighting_schedule_record("260100")
-                missing = main_module._get_lighting_schedule_record("does-not-exist")
-
-            self.assertEqual("A", record["schedule"]["rows"][0]["mark"])
-            self.assertIsNone(missing)
-
-
 class LazyModuleTests(unittest.TestCase):
     def test_module_loads_once_on_first_use(self):
         calls = []
@@ -164,14 +123,8 @@ class PageStartupMarkupTests(unittest.TestCase):
 
     def test_heavy_feature_bundles_load_on_demand(self):
         for asset in (
-            "project-pages-editor/dist/project-pages-editor.js",
-            "project-pages-editor/dist/project-pages-editor-project-pages-editor.css",
             "panel_schedule_ai_ui.js",
             "panel_schedule_ai.css",
-            "symbol_counter_ui.js",
-            "symbol_counter.css",
-            "panel_schedule_export_ui.js",
-            "panel_schedule_export.css",
         ):
             with self.subTest(asset=asset):
                 self.assertNotIn(f'src="{asset}', INDEX_HTML)
@@ -235,17 +188,17 @@ class LogoAssetTests(unittest.TestCase):
     def test_logo_is_the_cropped_wordmark_and_stays_small(self):
         from PIL import Image
 
-        logo = REPO_ROOT / "assets" / "acies-modern-logo.png"
+        filename = "acies-engineering.png"
+        logo = REPO_ROOT / "assets" / filename
         with Image.open(logo) as image:
             size = image.size
-        # It used to be a 1.4 MB, 1774x887 bitmap of which the page showed 1110x390.
         self.assertLess(logo.stat().st_size, 100 * 1024)
-        tags = re.findall(r'<img src="assets/acies-modern-logo\.png"[^>]*>', INDEX_HTML)
+        self.assertNotIn("acies-modern-logo.png", INDEX_HTML)
+        tags = re.findall(rf'<img src="assets/{re.escape(filename)}"[^>]*>', INDEX_HTML)
         self.assertEqual(2, len(tags))
         for tag in tags:
-            with self.subTest(tag=tag):
-                self.assertIn(f'width="{size[0]}"', tag)
-                self.assertIn(f'height="{size[1]}"', tag)
+            self.assertIn(f'width="{size[0]}"', tag)
+            self.assertIn(f'height="{size[1]}"', tag)
 
     def test_logo_css_fills_the_box_instead_of_cropping_a_larger_bitmap(self):
         css = (REPO_ROOT / "modern-workspace.css").read_text(encoding="utf-8")
@@ -253,7 +206,7 @@ class LogoAssetTests(unittest.TestCase):
         self.assertIn("width: 100%;", rule)
         self.assertIn("left: 0;", rule)
         self.assertIn("top: 0;", rule)
-        self.assertIn("filter: url(#acies-logo-ink);", rule)
+        self.assertIn("filter: url(#acies-header-ink);", rule)
 
     def test_boot_has_no_google_sign_in_or_token_renewal(self):
         init = _init_function_source()

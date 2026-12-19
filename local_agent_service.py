@@ -43,7 +43,7 @@ AGENT_DISPLAY_NAMES = {
 AGENT_LOGIN_HINTS = {
     AGENT_CLAUDE: "claude auth login",
     AGENT_CODEX: "codex login",
-    AGENT_ANTIGRAVITY: "agy",
+    AGENT_ANTIGRAVITY: "agy login",
 }
 
 AUTH_FAILURE_PATTERNS = (
@@ -246,18 +246,17 @@ def _extract_eml_text(path: str) -> str:
 
 
 def _extract_pdf_text(path: str) -> str:
-    import fitz  # PyMuPDF
+    import pdf_engine
 
     parts: List[str] = []
     total = 0
-    with fitz.open(path) as doc:
-        for page_no, page in enumerate(doc, 1):
-            text = page.get_text().strip()
-            if text:
-                parts.append(f"--- Page {page_no} ---\n{text}")
-                total += len(text)
-            if total > MAX_ATTACHMENT_TEXT_CHARS:
-                break
+    for page_no, raw_text in enumerate(pdf_engine.extract_all_pages_text(path), 1):
+        text = raw_text.strip()
+        if text:
+            parts.append(f"--- Page {page_no} ---\n{text}")
+            total += len(text)
+        if total > MAX_ATTACHMENT_TEXT_CHARS:
+            break
     return "\n\n".join(parts)
 
 
@@ -1063,7 +1062,8 @@ def _list_project_folder_shallow(folder_path: str) -> List[str]:
         if os.path.isdir(full):
             entries.append(f"{name}/")
             # Peek one level inside common ACIES subfolders
-            if name.lower() in ("electrical", "submittals", "pdf", "rfi", "survey", "arch", "documents"):
+            if name.lower() in ("electrical", "mechanical", "plumbing", "submittals", "pdf", "rfi",
+                                "survey", "arch", "documents"):
                 try:
                     sub_items = sorted(os.listdir(full))[:15]
                     for sub in sub_items:
@@ -1384,7 +1384,22 @@ Whenever the engineer asks to save, file, or archive emails or their attachments
 
 
 def find_acies_pdf_editor_exe(search_roots: Optional[Sequence[str]] = None) -> Optional[str]:
-    """Locates the newest built AciesPdfEditor.App.exe on this workstation."""
+    """Locates AciesPdfEditor.App.exe (bundled copy first when frozen, else newest dev build)."""
+    bundled_candidates: List[str] = []
+    if not search_roots:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled_candidates.append(os.path.join(str(meipass), "AciesPdfEditor", "AciesPdfEditor.App.exe"))
+        if getattr(sys, "frozen", False):
+            bundled_candidates.append(
+                os.path.join(os.path.dirname(os.path.abspath(sys.executable)), "_internal", "AciesPdfEditor", "AciesPdfEditor.App.exe")
+            )
+        bundled_candidates.append(os.path.join(str(Path(__file__).resolve().parent), "AciesPdfEditor", "AciesPdfEditor.App.exe"))
+        if getattr(sys, "frozen", False):
+            for bundled in bundled_candidates:
+                if os.path.isfile(bundled):
+                    return os.path.normpath(bundled)
+
     candidates: List[str] = []
     roots = list(search_roots or [])
     if not roots:
@@ -1418,20 +1433,47 @@ def find_acies_pdf_editor_exe(search_roots: Optional[Sequence[str]] = None) -> O
         candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
         return candidates[0]
 
+    for bundled in bundled_candidates:
+        if os.path.isfile(bundled):
+            return os.path.normpath(bundled)
+
     on_path = find_on_path(("AciesPdfEditor.App.exe", "AciesPdfEditor.exe"))
     return on_path
 
 
-def find_project_submittal_pdfs(project_path: str, max_results: int = 25) -> List[Dict[str, Any]]:
-    """Scans a project's Submittals folder (preferring Submittals/Electrical) for PDF files."""
+AGENT_DISCIPLINES = ("Electrical", "Mechanical", "Plumbing")
+
+
+def normalize_agent_discipline(value: Any) -> str:
+    """'Electrical', 'Mechanical' or 'Plumbing'; '' when unknown."""
+    lookup = {name.lower(): name for name in AGENT_DISCIPLINES}
+    return lookup.get(str(value or "").strip().lower(), "")
+
+
+def find_project_submittal_pdfs(
+    project_path: str, max_results: int = 25, discipline: str = "Electrical"
+) -> List[Dict[str, Any]]:
+    """Scans a project's Submittals folder for PDF files.
+
+    Prefers Submittals/<discipline> (the engineer's active discipline) when it exists.
+    """
     if not project_path or not os.path.isdir(project_path):
         return []
     submittals_root = os.path.join(project_path, "Submittals")
     if not os.path.isdir(submittals_root):
         return []
 
-    elec_root = os.path.join(submittals_root, "Electrical")
-    scan_root = elec_root if os.path.isdir(elec_root) else submittals_root
+    discipline_name = normalize_agent_discipline(discipline) or "Electrical"
+    discipline_root = next(
+        (
+            os.path.join(submittals_root, entry)
+            for entry in sorted(os.listdir(submittals_root))
+            if entry.lower() == discipline_name.lower()
+            and os.path.isdir(os.path.join(submittals_root, entry))
+        ),
+        "",
+    )
+    scan_root = discipline_root or submittals_root
 
     found: List[Dict[str, Any]] = []
     try:
@@ -2826,8 +2868,17 @@ class LocalAgentService:
         if resume_note:
             parts.extend([resume_note, ""])
         if not is_resuming:
+            parts.append(
+                "You are the AI assistant built into **ACIES Project Management**, a desktop app used by ACIES Engineering MEP (mechanical, electrical, and plumbing) engineers to track projects, deliverables, due dates, notes, pages, and timesheets."
+            )
+            discipline = normalize_agent_discipline(context_info.get("discipline"))
+            if discipline:
+                parts.append(
+                    f"The engineer you are helping works in **{discipline}**. Favor the project's "
+                    f"{discipline} folder, {discipline.lower()} sheets, and {discipline} submittals "
+                    "unless they ask about another discipline."
+                )
             parts.extend([
-                "You are the AI assistant built into **ACIES Project Management**, a desktop app used by ACIES Engineering electrical engineers to track projects, deliverables, due dates, notes, pages, and timesheets.",
                 f"Today's date is {date.today().strftime('%A, %B %d, %Y')} ({date.today().isoformat()}).",
                 "",
             ])
@@ -3089,7 +3140,7 @@ class LocalAgentService:
         if agent.kind == AGENT_CODEX:
             return f'"{exe}" login'
         if agent.kind == AGENT_ANTIGRAVITY:
-            return f'"{exe}"'
+            return f'"{exe}" login' if agent.is_cli_headless else f'"{exe}"'
         raise ValueError(f"Unsupported local agent kind: {agent.kind}")
 
     def launch_cli_login(self, agent_kind: str) -> Dict[str, Any]:
@@ -3128,6 +3179,7 @@ class LocalAgentService:
             tuple(context_info.get("contextSources") or ()),
             tuple(context_info.get("extraReadableDirs") or ()),
             context_info.get("outputDir"),
+            context_info.get("discipline") or "",
         )
 
     def clear_session_continuity(self, session_id: Optional[str] = None) -> None:
@@ -3155,6 +3207,7 @@ class LocalAgentService:
         email_scan_allowed: bool = True,
         allow_output_writes: bool = False,
         conversation_history: Optional[Sequence[Dict[str, Any]]] = None,
+        discipline: str = "",
     ) -> Dict[str, Any]:
         """Starts a CLI run. `email_scan_allowed=False` keeps a message that merely
         mentions email and deliverables from being treated as an inbox scan (the app
@@ -3194,6 +3247,7 @@ class LocalAgentService:
             context_sources=context_sources,
         )
         run_workspace_dir = context_info["workspaceDir"]
+        context_info["discipline"] = normalize_agent_discipline(discipline)
 
         if allow_output_writes and agent.is_cli_headless:
             output_dir = Path(run_workspace_dir).resolve() / "outputs"
@@ -3681,7 +3735,7 @@ def evaluate_headless_run_result(
 CODEX_CONNECTORS_URL = "https://chatgpt.com/#settings/Connectors"
 CLAUDE_CONNECTORS_URL = "https://claude.ai/settings/connectors"
 ANTIGRAVITY_DOCS_URL = "https://antigravity.google/"
-CLAUDE_INSTALL_CMD = "winget install Anthropic.ClaudeCode"
+CLAUDE_INSTALL_CMD = "winget install --id Anthropic.ClaudeCode --exact"
 CODEX_INSTALL_CMD = "npm install -g @openai/codex"
 
 
@@ -3711,6 +3765,59 @@ def _run_quick_cli(exe: str, args: Sequence[str], timeout: float = 8.0) -> Tuple
         return (124, "", "Timed out")
     except OSError as exc:
         return (1, "", str(exc))
+
+
+def codex_installer_ready() -> bool:
+    """Pick up a standard Windows Node install completed while ACIES was open."""
+    if os.name == "nt" and not shutil.which("node"):
+        node_dir = Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "nodejs"
+        if (node_dir / "node.exe").is_file() and (node_dir / "npm.cmd").is_file():
+            os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(node_dir)
+    return bool(shutil.which("node") and shutil.which("npm"))
+
+
+def setup_agent_check(agent: DetectedLocalAgent) -> Dict[str, str]:
+    """Check local login only. Never send prompts or enumerate connected services."""
+    kind = agent.kind
+    label = {
+        AGENT_CODEX: "ChatGPT via Codex",
+        AGENT_ANTIGRAVITY: "Gemini via Antigravity",
+        AGENT_CLAUDE: "Claude Code",
+    }[kind]
+    row = {"id": kind, "label": label, "status": "info"}
+    if not agent.is_installed or not agent.is_cli_headless:
+        if kind == AGENT_CODEX and not codex_installer_ready():
+            return dict(row, detail="Install Node.js with npm first, then refresh to install Codex.",
+                        action="install", target="node", actionLabel="Install Node.js")
+        if kind == AGENT_ANTIGRAVITY:
+            detail = "Desktop only. " if agent.is_installed else ""
+            return dict(row, detail=detail + "Install the CLI using Google's Windows instructions.",
+                        action="install", target=kind, actionLabel="Install guide")
+        return dict(row, detail="Not installed.", action="install", target=kind, actionLabel="Install")
+
+    args = {AGENT_CODEX: ["login", "status"], AGENT_CLAUDE: ["auth", "status"],
+            AGENT_ANTIGRAVITY: ["login", "--status"]}[kind]
+    rc, out, err = _run_quick_cli(agent.executable_path, args, timeout=6.0)
+    signed_in = None
+    if kind == AGENT_ANTIGRAVITY and rc in (0, 1):
+        signed_in = rc == 0
+    elif kind == AGENT_CODEX:
+        result = (out + "\n" + err).lower()
+        if "not logged in" in result:
+            signed_in = False
+        elif rc == 0 and "logged in" in result:
+            signed_in = True
+    elif kind == AGENT_CLAUDE:
+        try:
+            data = json.loads(out)
+            if isinstance(data, dict) and isinstance(data.get("loggedIn"), bool):
+                signed_in = data["loggedIn"]
+        except ValueError:
+            pass
+    if signed_in:
+        return dict(row, status="ok", detail="Signed in.", action="choose", actionLabel="Use in chat")
+    detail = "Installed. Sign in to use chat." if signed_in is False else "Installed. Could not verify sign-in."
+    return dict(row, detail=detail, action="sign_in", actionLabel="Sign in")
 
 
 def _read_codex_apps_flag(config_toml_path: str) -> Optional[bool]:
@@ -3985,13 +4092,15 @@ def sync_acies_skills_across_agents(
     }
 
 
-def build_codex_daily_automation_prompt(app_data_dir: str) -> str:
+def build_codex_daily_automation_prompt(app_data_dir: str, discipline: str = "") -> str:
     """Returns a ready-to-paste Codex Automation prompt for daily Outlook -> AI Intake staging."""
     tasks_path = os.path.join(app_data_dir, "tasks.json")
     queue_dir = os.path.join(app_data_dir, "intake_queue")
+    discipline_name = normalize_agent_discipline(discipline)
+    work = f"{discipline_name.lower()} engineering" if discipline_name else "MEP engineering"
     return (
         "Check my Outlook Email connector for messages received in the last 24 hours that request "
-        "new electrical engineering projects, new deliverables, revised deadlines, submittals, RFIs, "
+        f"new {work} projects, new deliverables, revised deadlines, submittals, RFIs, "
         "or plan-check updates.\n\n"
         f"1. Read my active projects (read-only) from `{tasks_path}` to match existing project IDs, names, and deliverables.\n"
         f"2. NEVER edit `tasks.json` directly. Instead, write a JSON file named `YYYY-MM-DD-outlook-intake.json` into `{queue_dir}` matching the `proposals` schema in `AGENTS.md` (with `type`, `confidence`, `summary`, `project`, `targetDeliverableName`, `deliverable`, and `email` including subject, sender, receivedAt, Outlook web URL, and excerpt).\n"
@@ -4001,18 +4110,24 @@ def build_codex_daily_automation_prompt(app_data_dir: str) -> str:
 
 
 def launch_install_terminal(agent_kind: str) -> Dict[str, Any]:
-    """Opens a terminal ready to install Claude Code or Codex CLI."""
+    """Only launch known installers. Let the user respond to installer prompts."""
     kind = str(agent_kind or "").strip().lower()
-    if kind == AGENT_CLAUDE:
-        cmd = CLAUDE_INSTALL_CMD
-    elif kind == AGENT_CODEX:
-        cmd = CODEX_INSTALL_CMD
-    else:
-        return {"status": "error", "message": f"No CLI install command configured for {agent_kind}."}
-
+    commands = {
+        AGENT_CLAUDE: CLAUDE_INSTALL_CMD,
+        AGENT_CODEX: CODEX_INSTALL_CMD,
+        "node": "winget install --id OpenJS.NodeJS.LTS --exact",
+        "dotnet8": "winget install --id Microsoft.DotNet.DesktopRuntime.8 --exact",
+    }
+    cmd = commands.get(kind)
+    if not cmd:
+        return {"status": "error", "message": "Unknown installer."}
+    if cmd.startswith("winget ") and not shutil.which("winget"):
+        return {"status": "error", "message": "Install App Installer from Microsoft Store for WinGet, then restart ACIES."}
+    if kind == AGENT_CODEX and not codex_installer_ready():
+        return {"status": "error", "message": "Install Node.js with npm and restart ACIES first."}
     if os.name == "nt":
         subprocess.Popen(
-            f'cmd.exe /k "echo Running: {cmd} && {cmd}"',
+            f'cmd.exe /d /k "{cmd}"',
             creationflags=subprocess.CREATE_NEW_CONSOLE,
         )
     else:

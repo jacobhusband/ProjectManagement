@@ -14,10 +14,12 @@ before reuse:
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -49,6 +51,109 @@ def make_key(stage: str, inputs: dict) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _registry_subkey_names(winreg_mod, key) -> list[str]:
+    names = []
+    index = 0
+    while True:
+        try:
+            names.append(winreg_mod.EnumKey(key, index))
+            index += 1
+        except OSError:
+            return names
+
+
+def _profile_plot_style_dirs(acad_path: Path) -> list[tuple[str, str, list[str]]]:
+    """Return (year, release, PrinterStyleSheetDir values) for the matching AutoCAD install."""
+    if os.name != 'nt':
+        return []
+    import winreg
+    install_folder = os.path.normcase(os.path.dirname(os.path.abspath(str(acad_path))))
+    results: list[tuple[str, str, list[str]]] = []
+    base = r'Software\Autodesk\AutoCAD'
+    try:
+        root_key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base)
+    except OSError:
+        return []
+    with root_key:
+        for release in _registry_subkey_names(winreg, root_key):
+            try:
+                rel_key = winreg.OpenKey(root_key, release)
+            except OSError:
+                continue
+            with rel_key:
+                for product in _registry_subkey_names(winreg, rel_key):
+                    try:
+                        with winreg.OpenKey(rel_key, product) as prod_key:
+                            acad_location = winreg.QueryValueEx(prod_key, 'AcadLocation')[0]
+                    except OSError:
+                        continue
+                    if not isinstance(acad_location, str):
+                        continue
+                    if os.path.normcase(os.path.abspath(acad_location)) != install_folder:
+                        continue
+                    year_match = re.search(r'20\d{2}', install_folder)
+                    year = year_match.group(0) if year_match else ''
+                    dirs: list[str] = []
+                    try:
+                        profiles_key = winreg.OpenKey(rel_key, rf'{product}\Profiles')
+                    except OSError:
+                        profiles_key = None
+                    if profiles_key is not None:
+                        with profiles_key:
+                            for profile in _registry_subkey_names(winreg, profiles_key):
+                                try:
+                                    with winreg.OpenKey(profiles_key, rf'{profile}\General') as gen_key:
+                                        value = winreg.QueryValueEx(gen_key, 'PrinterStyleSheetDir')[0]
+                                except OSError:
+                                    continue
+                                if isinstance(value, str):
+                                    dirs.append(value)
+                    results.append((year, release, dirs))
+    return results
+
+
+def _find_plot_style_files(acad_path: Path, style_name: str = '510-monochrome.ctb',
+                           appdata: str | None = None,
+                           profile_entries: list[tuple[str, str, list[str]]] | None = None) -> tuple[Path | None, list[Path]]:
+    """Locate 510-monochrome.ctb across all language folders and profile PrinterStyleSheetDir paths."""
+    appdata_val = os.environ.get('APPDATA') if appdata is None else appdata
+    autodesk_dir = Path(appdata_val) / 'Autodesk' if appdata_val else None
+    candidates: list[Path] = []
+    if autodesk_dir is not None and autodesk_dir.is_dir():
+        for match in sorted(autodesk_dir.glob(f'AutoCAD */*/*/Plotters/Plot Styles/{style_name}')):
+            candidates.append(match)
+    entries = _profile_plot_style_dirs(acad_path) if profile_entries is None else profile_entries
+    for year, release, configured_list in entries:
+        roots: list[str] = []
+        if appdata_val and year and release:
+            roots = glob.glob(os.path.join(glob.escape(appdata_val), 'Autodesk', f'AutoCAD {year}', glob.escape(release), '*'))
+        for configured in configured_list:
+            for part in configured.split(';'):
+                part = part.strip()
+                if not part:
+                    continue
+                if re.search(r'%RoamableRootFolder%', part, re.IGNORECASE):
+                    expansions = [
+                        re.sub(r'%RoamableRootFolder%', lambda _m, r=root: os.path.join(r, ''), part, flags=re.IGNORECASE)
+                        for root in roots
+                    ]
+                else:
+                    expansions = [part]
+                for expanded in expansions:
+                    candidates.append(Path(os.path.expandvars(expanded)) / style_name)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        key = os.path.normcase(os.path.normpath(str(candidate)))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return autodesk_dir, unique
+
+
 def compute_environment_signature(acad, dll) -> dict:
     """Capture AutoCAD, worker DLL, and CTB identities so upgrades invalidate cache."""
     acad_path = Path(acad)
@@ -64,17 +169,21 @@ def compute_environment_signature(acad, dll) -> dict:
     except OSError:
         dll_sig = str(dll)
 
-    # Hash 510-monochrome.ctb across installed AutoCAD roaming plot styles if present.
+    # Hash 510-monochrome.ctb across all installed language folders and custom profile paths.
     ctb_hashes = {}
-    appdata = os.environ.get('APPDATA')
-    if appdata:
-        autodesk_dir = Path(appdata) / 'Autodesk'
-        if autodesk_dir.is_dir():
-            for ctb in sorted(autodesk_dir.glob('AutoCAD */*/enu/Plotters/Plot Styles/510-monochrome.ctb')):
+    autodesk_dir, ctb_files = _find_plot_style_files(acad_path)
+    for ctb in sorted(ctb_files, key=lambda p: str(p).casefold()):
+        try:
+            if autodesk_dir is not None:
                 try:
-                    ctb_hashes[str(ctb.relative_to(autodesk_dir)).casefold()] = file_sha256(ctb)
-                except OSError:
-                    continue
+                    label = str(ctb.relative_to(autodesk_dir)).casefold()
+                except ValueError:
+                    label = str(ctb.resolve()).casefold()
+            else:
+                label = str(ctb.resolve()).casefold()
+            ctb_hashes[label] = file_sha256(ctb)
+        except OSError:
+            continue
 
     return {'acad': acad_sig, 'dllSha256': dll_sig, 'ctb': ctb_hashes}
 

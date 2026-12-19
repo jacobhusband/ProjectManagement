@@ -148,22 +148,30 @@ test('a later run cannot jump ahead of an earlier run waiting for the same proje
   assert.equal(later.value, true);
 });
 
-test('Freeze / Thaw and Clean Xrefs run one at a time even for different projects', async () => {
+test('Freeze / Thaw, Clean Xrefs, and Publish run one at a time even for different projects', async () => {
   const { context, launch, activity } = setup();
   const lanesFor = (projectPath) =>
     context.getActivityLanes({ toolIds: ['toolManageLayers'], launchContext: { projectPath } });
   const first = launch('a', lanesFor('M:\\BofA\\2026\\250597 Bank Remodel'), { label: 'Freeze / Thaw', toolId: 'toolManageLayers' });
   const second = launch('b', lanesFor('M:\\CU\\2026\\250601 Credit Union'), { label: 'Freeze / Thaw', toolId: 'toolManageLayers' });
-  const publish = launch('c', context.getActivityLanes({
+  const publish1 = launch('c', context.getActivityLanes({
     toolIds: ['toolPublishDwgs'], launchContext: { projectPath: 'M:\\X\\250777 Other' },
+  }));
+  const publish2 = launch('d', context.getActivityLanes({
+    toolIds: ['toolPublishDwgs'], launchContext: { projectPath: 'M:\\Y\\250888 Another' },
   }));
   await settle();
   assert.equal(first.value, true);
   assert.equal(second.value, 'waiting');
-  assert.equal(publish.value, true);
+  assert.equal(publish1.value, true);
+  assert.equal(publish2.value, 'waiting');
   assert.equal(
     activity('b').message,
     'Waiting for the other Freeze / Thaw run to finish. Freeze / Thaw runs one at a time.'
+  );
+  assert.equal(
+    activity('d').message,
+    'Waiting for the other Publish run to finish. Publish runs one at a time.'
   );
 });
 
@@ -177,7 +185,7 @@ test('a project lane follows its number, so server and local copies share it', (
         cadFilePaths: ['C:\\Users\\Me\\Local\\250597 Bank Remodel\\Electrical\\E01.dwg'],
       },
     }),
-    ['project:250597']
+    ['project:250597', 'tool:toolPublishDwgs']
   );
   assert.deepEqual(lanesOf(context, { launchContext: { projectId: '250601' } }), ['project:250601']);
   assert.deepEqual(
@@ -186,7 +194,7 @@ test('a project lane follows its number, so server and local copies share it', (
   );
   assert.deepEqual(
     lanesOf(context, { toolIds: ['publishDwgs', 'manageLayers', 'cleanXrefs', 'constructor'] }),
-    ['tool:toolCleanXrefs', 'tool:toolManageLayers']
+    ['tool:toolCleanXrefs', 'tool:toolManageLayers', 'tool:toolPublishDwgs']
   );
   assert.deepEqual(lanesOf(context, {}), [], 'a run with no known project waits for nothing');
 });

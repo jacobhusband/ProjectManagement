@@ -1,7 +1,7 @@
 """Console entry point that runs the PDF helper scripts without a system Python.
 
 PlotDWGs.ps1 merges, shrinks and strips the published PDFs with small Python
-scripts. The installed app cannot assume the user has Python (or PyMuPDF) on
+scripts. The installed app cannot assume the user has Python (or pypdf/Pillow) on
 PATH, so the PyInstaller build ships this file as acies-pdf-tools.exe next to
 the app. The app points the PowerShell scripts at it through ACIES_PDF_PYTHON,
 and it accepts the same arguments as `python <script> <args>`:
@@ -9,7 +9,7 @@ and it accepts the same arguments as `python <script> <args>`:
     acies-pdf-tools.exe merge_pdfs.py <output_pdf> <input_pdf> [<input_pdf> ...]
 
 Only the four helper scripts can be run. They are imported here (not loaded
-from disk) so PyInstaller traces their imports and bundles PyMuPDF for them.
+from disk) so PyInstaller traces their imports and bundles pypdf/Pillow for them.
 """
 import os
 import runpy

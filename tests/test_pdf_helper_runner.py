@@ -11,7 +11,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import pymupdf as fitz  # PyMuPDF, also what the helper scripts use
+import pypdf
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 import main as main_module
 
@@ -21,12 +22,23 @@ RUNNER = SCRIPTS_DIR / "pdf_helper_runner.py"
 
 
 def make_pdf(path, pages=1, size=(2592, 3456)):
-    document = fitz.open()
+    writer = pypdf.PdfWriter()
+    font = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    }))
     for index in range(pages):
-        page = document.new_page(width=size[0], height=size[1])
-        page.insert_text((72, 72), f"page {index + 1}")
-    document.save(str(path))
-    document.close()
+        page = pypdf.PageObject.create_blank_page(width=size[0], height=size[1])
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 {size[1] - 72} Td (page {index + 1}) Tj ET".encode("latin-1"))
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        writer.add_page(page)
+    with open(path, "wb") as fh:
+        writer.write(fh)
     return path
 
 
@@ -52,8 +64,7 @@ class PdfHelperRunnerTests(unittest.TestCase):
 
             self.assertEqual(0, result.returncode, result.stdout + result.stderr)
             self.assertIn("Successfully merged 2 PDF(s)", result.stdout)
-            with fitz.open(str(merged)) as document:
-                self.assertEqual(3, len(document))
+            self.assertEqual(3, len(pypdf.PdfReader(str(merged)).pages))
 
     def test_shrinks_a_pdf(self):
         with tempfile.TemporaryDirectory(prefix="acies-pdf-runner-") as temp_dir:

@@ -210,7 +210,7 @@ class LocalAgentCommandAndDetectionTests(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            f'"{fake_agy}"',
+            f'"{fake_agy}" login',
             las.LocalAgentService.build_cli_login_command(
                 las.DetectedLocalAgent(las.AGENT_ANTIGRAVITY, "Antigravity CLI", fake_agy, True)
             ),
@@ -963,6 +963,45 @@ class IntegrationsHelperTests(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_setup_checks_only_probe_sign_in_and_never_expose_cli_output(self):
+        for kind, args, response in [
+            ("codex", ["login", "status"], (0, "", "Logged in with ChatGPT")),
+            ("claude", ["auth", "status"], (0, '{"loggedIn":true,"email":"private"}', "")),
+            ("antigravity", ["login", "--status"], (0, "private", "")),
+        ]:
+            agent = las.DetectedLocalAgent(kind, kind, __file__, True)
+            with self.subTest(kind=kind), patch.object(las, "_run_quick_cli", return_value=response) as run:
+                row = las.setup_agent_check(agent)
+                run.assert_called_once_with(__file__, args, timeout=6.0)
+                self.assertEqual(row["action"], "choose")
+                self.assertNotIn("private", str(row))
+                run.return_value = (124, "", "private")
+                row = las.setup_agent_check(agent)
+                self.assertEqual(row["action"], "sign_in")
+                self.assertIn("Could not verify", row["detail"])
+                self.assertNotIn("private", str(row))
+
+    def test_missing_cli_and_codex_prerequisites(self):
+        codex = las.DetectedLocalAgent("codex", "Codex CLI", None, True)
+        desktop = las.DetectedLocalAgent("antigravity", "Antigravity", __file__, False)
+        with patch.object(las, "_run_quick_cli") as probe, patch.object(las, "codex_installer_ready") as ready:
+            ready.return_value = False
+            self.assertEqual(las.setup_agent_check(codex)["target"], "node")
+            ready.return_value = True
+            self.assertEqual(las.setup_agent_check(codex)["target"], "codex")
+            self.assertEqual(las.setup_agent_check(desktop)["action"], "install")
+            probe.assert_not_called()
+
+    def test_fixed_installer_commands(self):
+        with patch.object(las.subprocess, "Popen") as launch, patch.object(las.shutil, "which", return_value="installed"):
+            self.assertEqual(las.launch_install_terminal("node & other")["status"], "error")
+            launch.assert_not_called()
+            for kind, package in [("dotnet8", "Microsoft.DotNet.DesktopRuntime.8"),
+                                  ("node", "OpenJS.NodeJS.LTS"), ("claude", "Anthropic.ClaudeCode"),
+                                  ("codex", "@openai/codex")]:
+                self.assertEqual(las.launch_install_terminal(kind)["status"], "ok")
+                self.assertIn(package, launch.call_args.args[0])
 
     def test_parse_claude_mcp_list_detects_m365_status(self):
         sample = (

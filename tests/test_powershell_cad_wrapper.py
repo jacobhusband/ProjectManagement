@@ -342,6 +342,8 @@ class PowerShellCadWrapperTests(unittest.TestCase):
             New-Case -Name "missing" -DwgFolder "" -WorkbookOffsetSeconds 0 -WorkbookName ""
             New-Case -Name "lockonly" -DwgFolder "" -WorkbookOffsetSeconds 0 -WorkbookName "" -ExtraFiles @('~$12345 Panels.xlsx')
             New-Case -Name "open" -DwgFolder "" -WorkbookOffsetSeconds -3600 -ExtraFiles @('~$12345 Panels.xlsx')
+            New-Case -Name "open_newer" -DwgFolder "" -WorkbookOffsetSeconds 60 -ExtraFiles @('~$12345 Panels.xlsx')
+            New-Case -Name "open_close" -DwgFolder "" -WorkbookOffsetSeconds -30 -ExtraFiles @('~$12345 Panels.xlsx')
             New-Case -Name "nested" -DwgFolder "Sheets" -WorkbookOffsetSeconds 60 -WorkbookName "Panels.xls"
         ''')
         with tempfile.TemporaryDirectory(prefix="acies-excel-link-") as temp_dir:
@@ -362,7 +364,9 @@ class PowerShellCadWrapperTests(unittest.TestCase):
             "close=unsure|Electrical",
             "missing=unsure|Electrical",
             "lockonly=unsure|Electrical",
-            "open=unsure|Electrical",
+            "open=skip|Electrical",
+            "open_newer=refresh|Electrical",
+            "open_close=unsure|Electrical",
             "nested=refresh|Electrical",
         ):
             self.assertIn(f"RESULT:{expected}", output)
@@ -386,11 +390,13 @@ class PowerShellCadWrapperTests(unittest.TestCase):
 
         for expected in (
             "async function askPublishExcelRefresh(launchContext, { requireSelection = false, allowExcelRefresh = true } = {}) {",
-            "partialPrint || userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;",
+            "userSettings.publishDwgOptions?.refreshExcelOleLinks !== false;",
             "const excelChoice = await askPublishExcelRefresh(launchContext, {",
             "if (!excelChoice) return;",
             "publishParams = { refreshExcelOleLinks: excelChoice.refresh };",
-            "window.pywebview?.api?.get_publish_excel_workbook?.(launchContext)",
+            "plotModelExtents: Boolean(modelExtentsCheckbox?.checked),",
+            "api.get_publish_excel_workbook(launchContext, paths)",
+            "publishBtn.onclick = () => choose(allowExcelRefresh);",
         ):
             self.assertIn(expected, script)
         # The choice must reach the backend as a per-run override.
@@ -398,16 +404,19 @@ class PowerShellCadWrapperTests(unittest.TestCase):
         self.assertIn("run_publish_script(\n          launchContext || null,\n          activityId,\n          publishParams\n        )", launch)
         for control_id in (
             "publishExcelRefreshDlg",
-            "publishExcelRefreshRefresh",
-            "publishExcelRefreshQuick",
+            "publishExcelRefreshPublish",
             "publishExcelRefreshCancel",
             "publishExcelRefreshWorkbook",
+            "publishPrintModelExtents",
             "publishPrintList",
             "publishPrintBrowse",
             "publishPrintAll",
             "publishPrintNone",
         ):
             self.assertIn(f'id="{control_id}"', html)
+        # Two-button user choice is replaced by automatic intelligent refresh.
+        self.assertNotIn('id="publishExcelRefreshRefresh"', html)
+        self.assertNotIn('id="publishExcelRefreshQuick"', html)
         # Publish and the Partial Print shortcut share the ordered list.
         self.assertNotIn("publishPartialDlg", html)
         self.assertNotIn("askPublishPartialPrint", script)
@@ -516,7 +525,8 @@ class PowerShellCadWrapperTests(unittest.TestCase):
             "-PreserveSuffix $parentDir.Name",
             "$combinedPdfName = Resolve-CombinedPdfName -DwgPath ([string]$files[0]) -OutputDirectory $batchOutputDir -MaxFullPathLength $MaxCombinedPdfFullPathLength",
             '"Combined PDF Name: $combinedPdfName" | Out-File -LiteralPath $logFile -Append',
-            '$pythonArgs = @($combinedPdfPath) + @($allGeneratedPdfs | ForEach-Object { [string]$_ })',
+            "$pdfPathsList = @($allGeneratedPdfs | ForEach-Object { [string]$_ })",
+            "$pythonArgs = @($combinedPdfPath) + $pdfPathsList",
             '$mergeOutput = & $pythonExecutable $pythonScriptPath @pythonArgs 2>&1',
             '$stripOutput = & $pythonExecutable $stripPdfLayersScriptPath $combinedPdfPath 2>&1',
             '$shrinkOutput = & $pythonExecutable $shrinkScriptPath $combinedPdfPath $shrunkPath $shrinkPercentInt 2>&1',
@@ -580,7 +590,8 @@ class PowerShellCadWrapperTests(unittest.TestCase):
         for expected in (
             'last_progress_error = ""',
             'if message.startswith("ERROR:"):',
-            'last_progress_error = message[len(',
+            'err_text = message[len("ERROR:"):].strip() or message',
+            'last_progress_error = err_text',
             'f"{last_progress_error} (exit code {return_code})."',
             'error_message = f"Script finished with error code {return_code}."',
         ):

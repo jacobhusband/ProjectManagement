@@ -10,7 +10,34 @@ build_config_dir = os.path.join(project_root, 'build-config')
 if build_config_dir not in sys.path:
     sys.path.insert(0, build_config_dir)
 
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 from version_info import build_version_info
+
+
+def _collect_acies_pdf_editor_datas(project_root):
+    """Bundle AciesPdfEditor Release output (win-x64 only, no PDB/XML docs)."""
+    override = os.environ.get('ACIES_PDF_EDITOR_DIR')
+    editor_dir = override or os.path.join(
+        os.path.dirname(project_root),
+        'AciesPDFEditor', 'src', 'AciesPdfEditor.App', 'bin', 'Release', 'net8.0-windows10.0.19041.0',
+    )
+    if not os.path.isfile(os.path.join(editor_dir, 'AciesPdfEditor.App.exe')):
+        return []
+    out = []
+    for root, dirs, files in os.walk(editor_dir):
+        rel_dir = os.path.relpath(root, editor_dir)
+        norm_rel = rel_dir.replace('\\', '/').lower()
+        if norm_rel == 'runtimes':
+            dirs[:] = [d for d in dirs if d.lower() not in ('win-x86', 'win-arm64')]
+        dest_dir = 'AciesPdfEditor' if rel_dir == '.' else os.path.join('AciesPdfEditor', rel_dir)
+        for fname in files:
+            low = fname.lower()
+            if low.endswith('.pdb'):
+                continue
+            if low.startswith('microsoft.web.webview2.') and low.endswith('.xml'):
+                continue
+            out.append((os.path.join(root, fname), dest_dir))
+    return out
 
 main_version_info = build_version_info(
     project_root,
@@ -45,11 +72,39 @@ MAIN_EXCLUDES = [
     'pywin',
     'pythonwin',
     'win32ui',
+    'onnxruntime',
+    'tokenizers',
+    'numpy',
+    'pillow_heif',
+    '_pillow_heif',
+    'cryptography',
+    'aiohttp',
+    'yarl',
+    'multidict',
+    'frozenlist',
+    'propcache',
+    'aiohappyeyeballs',
+    'aiosignal',
+    'google',
+    'google.genai',
+    'google.auth',
+    'pydantic',
+    'pydantic_core',
+    'httpx',
+    'httpcore',
+    'websockets',
+    'anyio',
+    'sniffio',
+    'h11',
+    'tenacity',
+    'distro',
+    'pyasn1',
+    'pymupdf',
+    'fitz',
 ]
 
 HELPER_EXCLUDES = MAIN_EXCLUDES + [
     'numpy',
-    'PIL',
     'onnxruntime',
     'tokenizers',
     'scipy',
@@ -72,14 +127,16 @@ HELPER_EXCLUDES = MAIN_EXCLUDES + [
     'pythoncom',
     'pywintypes',
     'pillow_heif',
+    'pypdfium2',
+    'pypdfium2_raw',
 ]
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
-    datas=[('assets/acies-modern-logo.png', 'assets'), ('modern-workspace.css', '.'), ('deliverables-workspace.css', '.'), ('industry.css', '.'), ('industry-projects.js', '.'), ('industry-shell.js', '.'), ('VERSION', '.'), ('index.html', '.'), ('app-bootstrap.js', '.'), ('styles.css', '.'), ('script.js', '.'), ('symbol_counter.css', '.'), ('symbol_counter_ui.js', '.'), ('panel_schedule_export.css', '.'), ('panel_schedule_export_ui.js', '.'), ('panel_schedule_ai.css', '.'), ('panel_schedule_ai_ui.js', '.'), ('intake_proposals.css', '.'), ('intake_proposals_ui.js', '.'), ('ai_assistant.css', '.'), ('ai_assistant_ui.js', '.'), ('guided_copilot.css', '.'), ('guided_copilot_ui.js', '.'), ('ai_assistant_popout.html', '.'),('vendor/chart.umd.min.js', 'vendor'), (os.environ.get('ACIES_BUILD_ENV_FILE') or '.env', '.'), ('assets\\acies.png', 'assets'), ('assets\\acies.ico', 'assets'), ('assets\\lighting', 'assets\\lighting'), ('assets\\title24', 'assets\\title24'), ('scripts\\merge_pdfs.py', 'scripts'), ('scripts\\shrink_pdf.py', 'scripts'), ('scripts\\strip_pdf_layers.py', 'scripts'), ('scripts\\detect_pdf_size.py', 'scripts'), ('scripts\\PlotDWGs.ps1', 'scripts'), ('scripts\\ManageLayersDWGs.ps1', 'scripts'), ('scripts\\ManageXrefPathsDWGs.ps1', 'scripts'), ('scripts\\ManageXrefsAndLayersDWGs.ps1', 'scripts'), ('scripts\\ListDwgXrefs.ps1', 'scripts'), ('scripts\\AutoCadDiscovery.ps1', 'scripts'), ('scripts\\removeXREFPaths.ps1', 'scripts'), ('scripts\\RunSheetSetup.ps1', 'scripts'), ('scripts\\StripRefPaths.dll', 'scripts'), ('scripts/PrepareXrefs-bin', 'scripts/PrepareXrefs-bin'), ('scripts/SheetSetup-bin', 'scripts/SheetSetup-bin'), ('scripts/CleanCAD-bin', 'scripts/CleanCAD-bin'), ('scripts/XrefsAndLayersWorker-bin', 'scripts/XrefsAndLayersWorker-bin'), ('templates', 'templates'), ('CircuitBreakerAI\\ElectricalPanels\\Template.xlsx', 'CircuitBreakerAI\\ElectricalPanels'), ('WireSizerApplication\\\\dist', 'WireSizerApplication\\\\dist'), ('project-pages-editor\\\\dist', 'project-pages-editor\\\\dist')],
-    hiddenimports=['pillow_heif', '_pillow_heif'],
+    binaries=collect_dynamic_libs('pypdfium2_raw'),
+    datas=[('assets/acies-engineering.png', 'assets'), ('modern-workspace.css', '.'), ('timesheet-minimal.css', '.'), ('projects-minimal.css', '.'), ('deliverables-workspace.css', '.'), ('industry.css', '.'), ('industry-projects.js', '.'), ('industry-shell.js', '.'), ('VERSION', '.'), ('index.html', '.'), ('app-bootstrap.js', '.'), ('styles.css', '.'), ('script.js', '.'), ('project_setup_ui.js', '.'), ('project_setup.css', '.'), ('intake_proposals.css', '.'), ('intake_proposals_ui.js', '.'), ('ai_assistant.css', '.'), ('ai_assistant_ui.js', '.'), ('ai_assistant_popout.html', '.'),('vendor/chart.umd.min.js', 'vendor'), (os.environ.get('ACIES_BUILD_ENV_FILE') or '.env', '.'), ('assets\\acies.png', 'assets'), ('assets\\acies.ico', 'assets'), ('scripts\\merge_pdfs.py', 'scripts'), ('scripts\\shrink_pdf.py', 'scripts'), ('scripts\\strip_pdf_layers.py', 'scripts'), ('scripts\\detect_pdf_size.py', 'scripts'), ('scripts\\PlotDWGs.ps1', 'scripts'), ('scripts\\ManageLayersDWGs.ps1', 'scripts'), ('scripts\\ManageXrefPathsDWGs.ps1', 'scripts'), ('scripts\\ManageXrefsAndLayersDWGs.ps1', 'scripts'), ('scripts\\ListDwgXrefs.ps1', 'scripts'), ('scripts\\AutoCadDiscovery.ps1', 'scripts'), ('scripts\\removeXREFPaths.ps1', 'scripts'), ('scripts\\RunSheetSetup.ps1', 'scripts'), ('scripts\\StripRefPaths.dll', 'scripts'), ('scripts/PrepareXrefs-bin', 'scripts/PrepareXrefs-bin'), ('scripts/SheetSetup-bin', 'scripts/SheetSetup-bin'), ('scripts/CleanCAD-bin', 'scripts/CleanCAD-bin'), ('scripts/XrefsAndLayersWorker-bin', 'scripts/XrefsAndLayersWorker-bin'), ('templates', 'templates'), ('WireSizerApplication\\\\dist', 'WireSizerApplication\\\\dist')] + collect_data_files('pypdfium2', includes=['*.json']) + collect_data_files('pypdfium2_raw', includes=['*.json']) + _collect_acies_pdf_editor_datas(project_root),
+    hiddenimports=['pypdfium2', 'pypdfium2_raw'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -122,7 +179,7 @@ helper_a = Analysis(
     pathex=['scripts'],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=['pypdf', 'PIL', 'PIL.Image', 'PIL.ImageOps'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -130,6 +187,11 @@ helper_a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Drop unused Pillow AVIF native extension (7.5 MB) if pulled in by a hook.
+helper_a.binaries = [
+    entry for entry in helper_a.binaries
+    if not os.path.basename(entry[0]).lower().startswith('_avif')
+]
 helper_pyz = PYZ(helper_a.pure)
 helper_exe = EXE(
     helper_pyz,

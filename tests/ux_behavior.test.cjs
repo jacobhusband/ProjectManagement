@@ -26,7 +26,7 @@ function context(extra = {}) {
     ...extra,
   });
   for (const name of ['parseDueStr', 'getWeekStartDate', 'isEarlierDay', 'getActiveDueField', 'getEffectiveDueStr', 'getLegacyDueDates',
-    'deliverableNeedsAttention', 'filterPanelScheduleProjects', 'toggleProjectAttentionView', 'areProjectFiltersPausedForSearch']) {
+    'deliverableNeedsAttention', 'toggleProjectAttentionView', 'areProjectFiltersPausedForSearch']) {
     vm.runInContext(extract(name), scope);
   }
   return scope;
@@ -128,42 +128,6 @@ test('leaving attention restores filters, sort and board week', () => {
   assert.equal(renders, 2);
 });
 
-test('project search supports ID, nickname, full address and combined case-insensitive terms', () => {
-  const c = context();
-  const options = [
-    { id: '260487', label: 'Atherton', project: { name: '207 Atherton Ave, Atherton CA', nick: 'Home' } },
-    { id: '260765', label: 'School', project: { name: 'San Mateo HS Pool' } },
-  ];
-  for (const q of ['260487', 'ATHERTON 207', 'Home']) {
-    assert.deepEqual(Array.from(c.filterPanelScheduleProjects(options, q), x => x.id), ['260487']);
-  }
-  assert.equal(c.filterPanelScheduleProjects(options, 'missing').length, 0);
-  assert.equal(c.filterPanelScheduleProjects(options, '  ').length, 2);
-  assert.equal(options.length, 2);
-});
-
-test('searching project options never changes the current project binding', () => {
-  const elements = {
-    psmProjectSearch: { value: 'missing' }, psmProjectLabel: {}, psmProjectResultCount: {},
-    psmProjectSelect: { children: [], replaceChildren() { this.children = []; }, appendChild(x) { this.children.push(x); } },
-  };
-  const c = context({
-    document: { getElementById: id => elements[id] },
-    panelScheduleManagerState: { projectId: '260487', projectPath: 'original-path' },
-    getPanelScheduleManagerProjectOptions: () => [{ id: '260487', label: 'Atherton', project: {} }],
-    el: (tag, props) => ({ tag, ...props }),
-  });
-  vm.runInContext(extract('renderPanelScheduleManagerProjects'), c);
-  c.renderPanelScheduleManagerProjects();
-  assert.equal(c.panelScheduleManagerState.projectId, '260487');
-  assert.equal(c.panelScheduleManagerState.projectPath, 'original-path');
-  assert.equal(elements.psmProjectSelect.disabled, true);
-  assert.equal(elements.psmProjectLabel.textContent, '260487 · Atherton');
-  elements.psmProjectSearch.value = '';
-  c.renderPanelScheduleManagerProjects();
-  assert.equal(elements.psmProjectSelect.value, '260487');
-  assert.equal(elements.psmProjectSelect.disabled, false);
-});
 const filterFunctions = ['getProjectListRenderContext', 'matchesProjectStatusFilter',
   'getProjectsFilterValue', 'setProjectsFilterValue', 'clearProjectsFilters'];
 function filterContext(extra = {}) {

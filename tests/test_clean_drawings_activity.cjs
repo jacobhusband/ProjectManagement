@@ -18,6 +18,7 @@ async function scenario(outcome) {
   const context = {
     document: { getElementById: () => button },
     resolveCadLaunchContextForTool: () => ({ projectPath: 'project' }),
+    hasLaunchContextProjectPath: ctx => Boolean(ctx?.projectPath || ctx?.rootProjectPath),
     getLaunchContextProjectRoot: () => 'project',
     ensureAutocadPathLoaded: async () => true,
     beginActivity: info => { events.push(['begin', info]); return 'activity-1'; },

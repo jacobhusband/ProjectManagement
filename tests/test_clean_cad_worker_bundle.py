@@ -45,7 +45,7 @@ class PluginForTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def installed(self, framework, bundle='ElectricalCommands.bundle'):
+    def installed(self, framework, bundle='AciesRibbon.bundle'):
         return _touch(self.appdata / 'Autodesk' / 'ApplicationPlugins' / bundle
                       / 'Contents' / framework / clean.WORKER_DLL)
 
@@ -69,7 +69,7 @@ class PluginForTests(unittest.TestCase):
         self.assertEqual(clean.plugin_for(acad, project_setup=True), bundled)
 
     def test_installed_plugin_is_the_fallback_for_source_runs(self):
-        dll = self.installed('net48', 'ElectricalCommands.CleanCADCommands.bundle')
+        dll = self.installed('net48')
         self.assertEqual(clean.plugin_for(_core_console(self.base, 2023)), dll)
 
     def test_missing_worker_does_not_ask_for_the_plugin(self):
@@ -87,20 +87,21 @@ def _release_zip(entries):
 
 
 RELEASE_ENTRIES = [
-    'ElectricalCommands.bundle/PackageContents.xml',
-    'ElectricalCommands.bundle/Contents/lisp/cleanup.lsp',
-    'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.CleanCADCommands.dll',
-    'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.GeneralCommands.dll',
-    'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.Loader.dll',
-    'ElectricalCommands.bundle/Contents/net48/Spire.Pdf.dll',
-    'ElectricalCommands.bundle/Contents/net48/Magick.Native-Q16-x64.dll',
-    'ElectricalCommands.bundle/Contents/net48/DocumentFormat.OpenXml.dll',
-    'ElectricalCommands.bundle/Contents/net48/Microsoft.Office.Interop.Excel.dll',
-    'ElectricalCommands.bundle/Contents/net48/AutoCADCommands.CleanCADCommands.pdb',
-    'ElectricalCommands.bundle/Contents/net48/x64/native.dll',
-    'ElectricalCommands.bundle/Contents/net8.0-windows/AutoCADCommands.CleanCADCommands.dll',
-    'ElectricalCommands.bundle/Contents/net8.0-windows/Magick.NET.Core.dll',
-    'ElectricalCommands.bundle/Contents/net8.0-windows/Microsoft.Office.Interop.Excel.dll',
+    'AciesRibbon.bundle/PackageContents.xml',
+    'AciesRibbon.bundle/Contents/net48/AciesRibbon.Tools.dll',
+    'AciesRibbon.bundle/Contents/lisp/cleanup.lsp',
+    'AciesRibbon.bundle/Contents/net48/AutoCADCommands.CleanCADCommands.dll',
+    'AciesRibbon.bundle/Contents/net48/AutoCADCommands.GeneralCommands.dll',
+    'AciesRibbon.bundle/Contents/net48/AutoCADCommands.Loader.dll',
+    'AciesRibbon.bundle/Contents/net48/Spire.Pdf.dll',
+    'AciesRibbon.bundle/Contents/net48/Magick.Native-Q16-x64.dll',
+    'AciesRibbon.bundle/Contents/net48/DocumentFormat.OpenXml.dll',
+    'AciesRibbon.bundle/Contents/net48/Microsoft.Office.Interop.Excel.dll',
+    'AciesRibbon.bundle/Contents/net48/AutoCADCommands.CleanCADCommands.pdb',
+    'AciesRibbon.bundle/Contents/net48/x64/native.dll',
+    'AciesRibbon.bundle/Contents/net8.0-windows/AutoCADCommands.CleanCADCommands.dll',
+    'AciesRibbon.bundle/Contents/net8.0-windows/Magick.NET.Core.dll',
+    'AciesRibbon.bundle/Contents/net8.0-windows/Microsoft.Office.Interop.Excel.dll',
 ]
 
 
@@ -121,11 +122,8 @@ class FetchWorkerTests(unittest.TestCase):
                        for p in self.target.rglob('*') if p.is_file())
         self.assertEqual(files, [
             'net48/AutoCADCommands.CleanCADCommands.dll',
-            'net48/Magick.Native-Q16-x64.dll',
-            'net48/Spire.Pdf.dll',
             'net48/x64/native.dll',
             'net8.0-windows/AutoCADCommands.CleanCADCommands.dll',
-            'net8.0-windows/Magick.NET.Core.dll',
             'version.txt',
         ])
         self.assertTrue(fetch.is_current(self.target))
@@ -143,7 +141,7 @@ class FetchWorkerTests(unittest.TestCase):
 
     def test_path_traversal_is_refused(self):
         with self.assertRaises(ValueError):
-            fetch.worker_files(['ElectricalCommands.bundle/Contents/net48/../../evil.dll'])
+            fetch.worker_files(['AciesRibbon.bundle/Contents/net48/../../evil.dll'])
 
     def test_pinned_release_is_a_combined_bundle_release(self):
         self.assertRegex(fetch.PLUGIN_VERSION, r'^v\d+\.\d+\.\d+$')

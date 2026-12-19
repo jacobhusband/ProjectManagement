@@ -6,20 +6,20 @@ const source = fs.readFileSync(require('node:path').join(__dirname, '../script.j
 function extract(name) {
   return source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}\\r?$`, 'm'))[0];
 }
-test('hotkeys retain explicit empty bindings, ignore missing workflows, and pass target context', async () => {
+test('hotkeys retain explicit empty bindings, ignore missing commands, and pass target context', async () => {
   const calls = [];
   const context = vm.createContext({
-    userSettings: { commandHotkeys: { 1: 'workflow:w', 2: '', 3: 'workflow:deleted' } },
-    getUserWorkflows: () => [{ id: 'w', name: 'Prepare and publish' }],
-    getDeliverableToolMenuEntries: () => [], DELIVERABLE_QUICK_ACCESS_ACTIONS: [],
+    userSettings: { commandHotkeys: { 1: 'tool:toolCleanDrawings', 2: '', 3: 'workflow:deleted' } },
+    getDeliverableToolMenuEntries: () => [{ id: 'toolCleanDrawings', label: 'Clean Drawings', scope: 'project' }],
+    DELIVERABLE_QUICK_ACCESS_ACTIONS: [],
     buildProjectsTabToolLaunchContext: (project, deliverable) => ({ project, deliverable }),
-    runWorkflow: async (...args) => calls.push(args),
+    launchSharedToolCard: (...args) => calls.push(args),
   });
-  vm.runInContext(['getWorkflowDisplayName', 'getCommandHotkeyBindings', 'getCommandHotkeyOptions', 'getCommandHotkeyEntries'].map(extract).join('\n'), context);
+  vm.runInContext(['getCommandHotkeyBindings', 'getCommandHotkeyOptions', 'getCommandHotkeyEntries'].map(extract).join('\n'), context);
   const entries = context.getCommandHotkeyEntries();
   assert.equal(entries.length, 1);
   await entries[0].run({ project: 'p', deliverable: 'd' });
-  assert.equal(calls[0][0], 'w');
+  assert.equal(calls[0][0], 'toolCleanDrawings');
   assert.equal(calls[0][1].project, 'p');
   assert.equal(calls[0][1].deliverable, 'd');
   context.userSettings.commandHotkeys = {};

@@ -125,7 +125,7 @@ class DesktopOutlookScanTests(unittest.TestCase):
             ANTIGRAVITY_DOCS_URL="https://example.invalid/",
             find_acies_pdf_editor_exe=lambda: "",
             discover_acies_skills=lambda: {"allSkills": [], "byAgent": {}, "missingSlots": 0},
-            build_codex_daily_automation_prompt=lambda app_dir: "prompt",
+            build_codex_daily_automation_prompt=lambda app_dir, **kwargs: "prompt",
         )
         for availability, expected_message in (
             ((False, "Classic Outlook is not installed on this machine."),
@@ -643,28 +643,10 @@ class DeliverableAiPromptContractTests(unittest.TestCase):
         self.api = Api.__new__(Api)
 
     def _run_email_extraction_with_models(self, models):
-        client = types.SimpleNamespace(models=models)
-        with patch.object(
-            self.api, "_ensure_aiohttp", return_value=None
-        ), patch(
-            "main.genai.Client", return_value=client, create=True
-        ), patch(
-            "main.types.GenerateContentConfig",
-            side_effect=lambda **kwargs: kwargs,
-            create=True,
-        ), patch(
-            "main.types.HttpOptions",
-            side_effect=lambda **kwargs: kwargs,
-            create=True,
-        ), patch(
-            "main.types.Content",
-            side_effect=lambda **kwargs: kwargs,
-            create=True,
-        ), patch(
-            "main.types.Part",
-            types.SimpleNamespace(from_text=lambda text: text),
-            create=True,
-        ):
+        def _fake_generate(api_key, **kwargs):
+            return models.generate_content(**kwargs)
+
+        with patch("main._gemini_generate_content", side_effect=_fake_generate):
             return self.api._extract_project_data_from_email_text(
                 "The architect approved the finish.",
                 "api-key",
@@ -881,16 +863,16 @@ class DeliverableAiPromptContractTests(unittest.TestCase):
         )
         self.assertEqual("gemini-3.8-flash", generate_content_calls[0]["model"])
         self.assertEqual(
-            {"disable": True},
-            generate_content_calls[0]["config"]["automatic_function_calling"],
+            "application/json",
+            generate_content_calls[0]["generation_config"]["responseMimeType"],
         )
         self.assertEqual(
-            {"thinking_level": "LOW"},
-            generate_content_calls[0]["config"]["thinking_config"],
+            {"thinkingLevel": "LOW"},
+            generate_content_calls[0]["generation_config"]["thinkingConfig"],
         )
         self.assertEqual(
             main_module.EMAIL_INTAKE_REQUEST_TIMEOUT_MS,
-            240000,
+            generate_content_calls[0]["timeout_ms"],
         )
 
     def test_email_intake_retries_503_then_504_then_succeeds(self):

@@ -2113,6 +2113,30 @@ body[data-ai-page-width~="lt700"] #projects-panel .projects-toolbar > .projects-
   border-style: dashed;
 }
 
+/* The assistant shares its palette in docked, floating and pop-out layouts. */
+[data-theme="dark"] .ai-drawer-header { background: var(--modern-ground); }
+[data-theme="dark"] :is(.ai-avatar-circle, .ai-send-btn:not(:disabled)) {
+  background: var(--accent);
+  color: var(--btn-text-on-accent);
+  box-shadow: none;
+}
+[data-theme="dark"] .ai-send-btn:hover:not(:disabled) { background: var(--accent-hover); }
+[data-theme="dark"] .ai-composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+[data-theme="dark"] .ai-user-bubble {
+  background: color-mix(in srgb, var(--accent) 27%, var(--modern-ground));
+  color: var(--text);
+  box-shadow: none;
+}
+[data-theme="dark"] .ai-pending-img-remove { background: var(--modal-bg); }
+[data-theme="dark"] .ai-assistant-badge-dot { background: var(--accent); }
+[data-theme="dark"] :is(.ai-chat-tab-dot.is-running, .ai-agent-status-dot.is-busy) {
+  background: var(--accent-hover);
+}
+[data-theme="dark"] .ai-spinner { border-top-color: var(--accent); }
+
 /* ---- Pop-out window: the panel fills the whole window ---- */
 html.ai-popout-root,
 html.ai-popout-root body {

@@ -298,7 +298,7 @@ namespace AciesServerLauncher
                     string.Equals(cachedBuildId, serverPayload.BuildId, StringComparison.OrdinalIgnoreCase))
                 {
                     TryCleanupOldVersions(cacheRoot, cachedBuildId);
-                    return FinishOrLaunch(cachedExePath, args, syncOnly);
+                    return FinishOrLaunch(cachedExePath, args, syncOnly, serverPayload.SourceDir);
                 }
 
                 // Offline fallback: server unreachable, but we already have a cached local copy.
@@ -306,7 +306,7 @@ namespace AciesServerLauncher
                 {
                     if (!string.IsNullOrEmpty(cachedExePath))
                     {
-                        return FinishOrLaunch(cachedExePath, args, syncOnly);
+                        return FinishOrLaunch(cachedExePath, args, syncOnly, null);
                     }
 
                     string fallbackHint = LauncherBuildConfig.DefaultServerPayloadDir;
@@ -345,7 +345,7 @@ namespace AciesServerLauncher
                         if (!string.IsNullOrEmpty(cachedExePath) &&
                             string.Equals(cachedBuildId, serverPayload.BuildId, StringComparison.OrdinalIgnoreCase))
                         {
-                            return FinishOrLaunch(cachedExePath, args, syncOnly);
+                            return FinishOrLaunch(cachedExePath, args, syncOnly, serverPayload.SourceDir);
                         }
 
                         string subtitle = string.IsNullOrEmpty(cachedBuildId)
@@ -391,7 +391,7 @@ namespace AciesServerLauncher
                                     MessageBoxIcon.Question);
                                 if (choice == DialogResult.Yes)
                                 {
-                                    return FinishOrLaunch(cachedExePath, args, syncOnly);
+                                    return FinishOrLaunch(cachedExePath, args, syncOnly, serverPayload.SourceDir);
                                 }
                             }
                             return 4;
@@ -414,7 +414,7 @@ namespace AciesServerLauncher
                                     MessageBoxIcon.Warning);
                                 if (choice == DialogResult.Yes)
                                 {
-                                    return FinishOrLaunch(cachedExePath, args, syncOnly);
+                                    return FinishOrLaunch(cachedExePath, args, syncOnly, serverPayload.SourceDir);
                                 }
                                 return 5;
                             }
@@ -424,7 +424,7 @@ namespace AciesServerLauncher
                         }
 
                         TryCleanupOldVersions(cacheRoot, serverPayload.BuildId);
-                        return FinishOrLaunch(syncedExePath, args, syncOnly);
+                        return FinishOrLaunch(syncedExePath, args, syncOnly, serverPayload.SourceDir);
                     }
                     finally
                     {
@@ -442,7 +442,7 @@ namespace AciesServerLauncher
             }
         }
 
-        private static int FinishOrLaunch(string targetExePath, string[] args, bool syncOnly)
+        private static int FinishOrLaunch(string targetExePath, string[] args, bool syncOnly, string serverPayloadDir = null)
         {
             if (syncOnly)
             {
@@ -458,6 +458,23 @@ namespace AciesServerLauncher
                 WorkingDirectory = workingDir,
                 UseShellExecute = false,
             };
+            string resolvedPayloadDir = serverPayloadDir;
+            if (string.IsNullOrWhiteSpace(resolvedPayloadDir))
+            {
+                string localPayload = Path.Combine(GetLauncherDir(), PayloadSubdirName);
+                if (Directory.Exists(localPayload))
+                {
+                    resolvedPayloadDir = localPayload;
+                }
+                else if (!string.IsNullOrWhiteSpace(LauncherBuildConfig.DefaultServerPayloadDir))
+                {
+                    resolvedPayloadDir = LauncherBuildConfig.DefaultServerPayloadDir;
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(resolvedPayloadDir))
+            {
+                psi.EnvironmentVariables["ACIES_SERVER_PAYLOAD_DIR"] = resolvedPayloadDir;
+            }
             Process.Start(psi);
             return 0;
         }
@@ -726,7 +743,27 @@ namespace AciesServerLauncher
                     }
                 }
 
-                Directory.Move(sourceAppDir, finalVersionDir);
+                // Scanners can briefly lock DLLs immediately after extraction.
+                for (int attempt = 0; ; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        Directory.Move(sourceAppDir, finalVersionDir);
+                        break;
+                    }
+                    catch (IOException error)
+                    {
+                        int code = error.HResult & 0xffff;
+                        if (attempt >= 12 || (code != 5 && code != 32)) throw;
+                        ct.WaitHandle.WaitOne(250);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt >= 12) throw;
+                        ct.WaitHandle.WaitOne(250);
+                    }
+                }
 
                 string finalExePath = Path.Combine(finalVersionDir, TargetAppExeName);
                 if (!File.Exists(finalExePath))

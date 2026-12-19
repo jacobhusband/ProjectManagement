@@ -128,7 +128,7 @@ class ModifyXrefsAndLayersUxFixTests(unittest.TestCase):
         self.assertIn("$form.MinimizeBox = $true", ps1)
         self.assertIn("$form.TopMost = $false", ps1)
         self.assertIn("$grid.add_EditingControlShowing(", ps1)
-        self.assertIn("$activeEditTextBox.add_TextChanged($onEditTextChanged)", ps1)
+        self.assertIn("$script:activeEditTextBox.add_TextChanged($onEditTextChanged)", ps1)
         self.assertIn("[void]$grid.EndEdit()", ps1)
         self.assertIn("function Test-DwgOpenInAutoCad {", ps1)
         self.assertIn("if (Test-DwgOpenInAutoCad -DwgPath $candidatePath)", ps1)
@@ -137,6 +137,7 @@ class ModifyXrefsAndLayersUxFixTests(unittest.TestCase):
         cs = WORKER_CS_PATH.read_text(encoding="utf-8")
         self.assertIn("private static bool IsDwgOpenInAutoCad(string dwgPath)", cs)
         self.assertIn("if (IsDwgOpenInAutoCad(dwgPath))", cs)
+        self.assertIn("File.Replace(tempSavePath, dwgPath, backupPath", cs)
 
 
 class AutocadModalAndVerticalDiscoveryTests(unittest.TestCase):
@@ -323,13 +324,45 @@ class EnvironmentReadinessTests(unittest.TestCase):
             by_id = {item["id"]: item for item in res["items"]}
             self.assertEqual(
                 set(by_id.keys()),
-                {"autocad", "plotStyle", "plugins", "cadTemplate", "geminiApiKey", "pdfEditor"},
+                {"autocad", "plotStyle", "plugins", "cadTemplate", "geminiApiKey", "pdfEditor",
+                 "dotnet8", "outlook", "excel"},
             )
             self.assertEqual(by_id["autocad"]["status"], "ok")
             self.assertEqual(by_id["plotStyle"]["status"], "missing")
             self.assertEqual(by_id["plotStyle"]["action"], "import-ctb")
             self.assertEqual(by_id["cadTemplate"]["status"], "ok")
             self.assertEqual(by_id["geminiApiKey"]["status"], "ok")
+
+    def test_onboarding_checks_pdf_runtime_separately_and_excludes_private_settings(self):
+        api = Api()
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(os.environ, {"ProgramFiles": root}),
+            patch.object(api, "get_user_settings", return_value={"apiKey": "private"}),
+            patch.object(main_module, "discover_autocad_installs", return_value=[]),
+            patch.object(main_module.local_agent_service_module, "find_acies_pdf_editor_exe", return_value="pdf.exe"),
+            patch.object(api, "_find_office_app", return_value=""),
+        ):
+            res = api.get_environment_readiness(True)
+            rows = {item["id"]: item for item in res["items"]}
+            self.assertEqual(rows["dotnet8"]["action"], "install")
+            self.assertEqual(rows["pdfEditor"]["status"], "ok")
+            self.assertNotIn("private", str(res))
+            self.assertNotIn("geminiApiKey", rows)
+            dll = Path(root, "dotnet/shared/Microsoft.WindowsDesktop.App/8.0.4/PresentationFramework.dll")
+            dll.parent.mkdir(parents=True)
+            dll.touch()
+            rows = {item["id"]: item for item in api.get_environment_readiness(True)["items"]}
+            self.assertEqual(rows["dotnet8"]["status"], "ok")
+
+    def test_setup_opens_official_installation_pages_without_winget(self):
+        api = Api()
+        with patch.object(main_module.shutil, "which", return_value=None), patch.object(main_module.webbrowser, "open") as opened:
+            for kind, domain in [("antigravity", "antigravity.google"), ("node", "nodejs.org"),
+                                 ("claude", "code.claude.com"), ("dotnet8", "dotnet.microsoft.com")]:
+                result = api.ai_agent_run_integration_action("install_agent", {"agentKind": kind})
+                self.assertEqual(result["status"], "ok")
+                self.assertTrue(opened.call_args.args[0].startswith("https://" + domain + "/"))
 
     def test_import_plot_style_table_copies_ctb_into_plot_styles(self):
         with tempfile.TemporaryDirectory() as tmpdir:

@@ -288,15 +288,18 @@ function addImportantNotesBadge(button, project) {
 function createRegisterActions(deliverable, project) {
   const wrap = el("div", { className: "reg-actions" });
   if (!project) return wrap;
-  const noteCount = getProjectImportantItems(project).length;
-  // Same rule as the board cards: no "0" on every row, just the dimmed icon.
+  const hasNotes = Boolean(
+    typeof getProjectNotesText === "function"
+      ? getProjectNotesText(project).trim()
+      : String(project.notes || "").trim()
+  );
   const notes = createRegisterIco({
-    text: noteCount ? String(noteCount) : "",
-    className: noteCount ? "has-count" : "",
-    title: noteCount
-      ? `${industryPlural(noteCount, "important note")} — open project notes`
-      : "Open project notes",
-    onClick: () => openProjectPage(project),
+    text: "",
+    className: hasNotes ? "has-count" : "",
+    title: hasNotes
+      ? "Project notes — click to view or edit"
+      : "Add project notes",
+    onClick: () => openProjectNotesModal(project),
   });
   notes.prepend(createIcon("M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z", 15));
   wrap.appendChild(notes);
@@ -460,6 +463,8 @@ function decorateProjectRegisterRow(tr, project, deliverable) {
   if (state) tr.classList.add(`reg-row--${state.kind}`);
   if (deliverable && isDeliverablePinned(deliverable)) tr.classList.add("is-pinned");
   if (deliverable?.id) tr.dataset.deliverableId = String(deliverable.id);
+  const projectKey = String(project?.id || project?.name || "").trim();
+  if (projectKey) tr.dataset.projectKey = projectKey;
 
   const idCell = tr.querySelector(".cell-id");
   if (idCell && !idCell.querySelector(".reg-rail")) {
@@ -546,6 +551,19 @@ function finalizeProjectsRegister(tbody, pagination) {
       if (registerRows[i].classList.contains("reg-row")) sectionCount += 1;
     }
     count.textContent = String(sectionCount);
+  });
+
+  // Back-to-back rows of one project within a section read as one group: the
+  // first row names the project, the rest show only their deliverable.
+  let previousKey = "";
+  registerRows.forEach((row) => {
+    if (!row.classList.contains("reg-row")) {
+      previousKey = "";
+      return;
+    }
+    const key = row.dataset.projectKey || "";
+    row.classList.toggle("reg-row--continued", Boolean(key) && key === previousKey);
+    previousKey = key;
   });
 
   const footer = document.getElementById("registerFooterCount");
@@ -642,7 +660,6 @@ function renderDeliverablePlateCard(deliverable, project, columnKey) {
     }
   });
   syncControls.append(syncToggleBtn, syncSettingsBtn);
-  head.appendChild(syncControls);
   card.appendChild(head);
 
   // Project number and name retain the directory context menu.
@@ -709,48 +726,48 @@ function renderDeliverablePlateCard(deliverable, project, columnKey) {
   const days = state.daysAhead;
   const tone = state.kind === "done" ? "done" : state.kind === "late" ? "late"
     : days === 0 ? "today" : days === 1 ? "tomorrow" : "later";
-  const relative = tone === "today" ? "Today" : tone === "tomorrow" ? "Tomorrow"
-    : tone === "late" ? industryRelativeDays(-state.daysLate) : "";
+  const dueDate = parseDueStr(dueValue);
+  const shortDate = dueDate?.toLocaleDateString(undefined, {
+    month: "short", day: "numeric",
+    ...(dueDate.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}),
+  });
+  const dateLabel = tone === "today" ? "Today" : shortDate || date || "Set date";
   const dueCell = el("button", {
     type: "button", className: "plate-deadline",
     title: date ? describeDeliverableDue(deliverable) + " Click to change." : "Set a due date",
     "aria-label": date ? "Change due date, " + date : "Set a due date",
   });
   dueCell.dataset.tone = tone;
-  dueCell.append(createIcon(tone === "done" ? "M4 12l5 5L20 6"
-    : "M12 2a10 10 0 1 0 .01 0 M12 7v5l3 2", 14),
-    document.createTextNode([relative, date].filter(Boolean).join(" · ") || "Set date"));
+  const dateIcon = tone === "done" ? "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6"
+    : tone === "late" ? "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v6 M12 16h.01"
+    : "M3 7q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2zM7 3v4M17 3v4M3 10h18";
+  dueCell.append(createIcon(dateIcon, 15), document.createTextNode(dateLabel));
   dueCell.addEventListener("click", () =>
     showCalendarForDeliverableBadge(dueCell, deliverable, project, state.dueField));
   const foot = el("div", { className: "plate-foot" });
-  foot.append(dueCell, el("span", { className: "plate-spacer" }));
-  if (project) {
-    const noteCount = getProjectImportantItems(project).length;
-    // With no important notes the button stays (it opens the notes) but drops
-    // the "0 notes" text that repeated on every card.
-    const notes = el("button", {
-      type: "button",
-      className: `plate-notes reg-kick${noteCount ? "" : " is-empty"}`,
-      textContent: noteCount ? String(noteCount) : "",
-      title: noteCount
-        ? `${industryPlural(noteCount, "important note")} — open project notes`
-        : "Open project notes",
-      "aria-label": noteCount
-        ? `${industryPlural(noteCount, "important note")}, open project notes`
-        : "Open project notes",
-    });
-    notes.addEventListener("click", (event) => {
-      event.stopPropagation();
-      openProjectPage(project);
-    });
-    notes.prepend(createIcon("M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z", 15));
-    foot.appendChild(notes);
-  }
   const actions = el("button", { type: "button", className: "plate-more",
     title: "Deliverable actions", "aria-label": "Deliverable actions", "aria-haspopup": "dialog",
     textContent: "•••" });
   actions.addEventListener("click", () => openDeliverableQuickPopover(actions, deliverable, project));
-  foot.appendChild(actions);
+  foot.append(dueCell, el("span", { className: "plate-spacer" }), syncControls, actions);
+  if (project) {
+    // Match the Project Notes editor, including its fallback for older projects.
+    const count = getProjectNotesText(project).split(/\r\n?|\n/).filter(line => line.trim()).length;
+    const label = `Project notes, ${count} ${count === 1 ? "line" : "lines"}. Click to view or edit.`;
+    const notes = el("button", {
+      type: "button",
+      className: "plate-notes reg-kick",
+      textContent: String(count),
+      title: label,
+      "aria-label": label,
+    });
+    notes.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openProjectNotesModal(project);
+    });
+    notes.prepend(createIcon("M5 4h14q2 0 2 2v10q0 2-2 2H9l-6 4V6q0-2 2-2z", 15));
+    foot.appendChild(notes);
+  }
   card.appendChild(foot);
   card.addEventListener("contextmenu", event => {
     if (event.defaultPrevented || (event.target !== title && isInteractiveTarget(event.target))) return;
@@ -778,6 +795,83 @@ function renderDeliverablePlateCard(deliverable, project, columnKey) {
 
 let industryCommandDock = null;
 
+const COMMAND_SHELF_ICONS = {
+  "terminal": "M4 6l6 6-6 6m9 0h7",
+  "folder": "M3 5q0-1 1-1h6l2 2h8q1 0 1 1v11q0 2-2 2H5q-2 0-2-2zM3 10h18",
+  "grid": "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  "up": "M6 15l6-6 6 6",
+  "down": "M6 9l6 6 6-6",
+  "right": "M9 6l6 6-6 6",
+  "spark": "M10 3q1 8 9 9-8 1-9 9-1-8-8-9 8-1 8-9M19 2v5m-2.5-2.5h5M19 17v4m-2-2h4",
+  "add-deliverable": "M12 5v14M5 12h14",
+  "notes": "M4 3h16v12l-6 6H4zM14 21v-6h6M8 8h8m-8 4h5",
+  "ask-ai-assistant": "M10 3q1 8 9 9-8 1-9 9-1-8-8-9 8-1 8-9M19 2v5m-2.5-2.5h5M19 17v4m-2-2h4",
+  "edit-project": "M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4",
+  "sync-settings": "M9.5 4l.8-2h3.4l.8 2 2.3 1.3 2.3-.3 1.8 3-1.5 2v4l1.5 2-1.8 3-2.3-.3-2.3 1.3-.8 2h-3.4l-.8-2-2.3-1.3-2.3.3-1.8-3 1.5-2v-4L3.1 8l1.8-3 2.3.3zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
+  "set-due-date": "M3 5h18v16H3zM3 10h18M8 3v4m8-4v4",
+  "add-to-timesheet": "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+  "rename-deliverable": "M3 21l5-1L21 7l-4-4L4 16zM14 6l4 4",
+  "duplicate-deliverable": "M9 9h12v12H9zM5 15H3V3h12v2",
+  "pin": "M9 3h11v3h-2l-3 6 1 4-1 1-9-9 1-1 3 1 3-2V3M3 21l7-8",
+  "delete": "M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7",
+  "toolCleanDrawings": "M3 18l10-10 4 4L7 22zM10 11l4 4M17 2v4m-2-2h4M6 3v6M3 6h6m10 9v6m-3-3h6",
+  "toolPublishDwgs": "M12 16V3m-5 5 5-5 5 5M4 14v5q0 2 2 2h12q2 0 2-2v-5",
+  "toolOpenCadFiles": "M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5",
+  "toolTitleblock": "M3 4h18v16H3zM16 4v16m0-6h5",
+  "toolPublishPartial": "M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM17 11h1",
+  "toolStartProject": "M12 5v14M5 12h14",
+  "toolSubmittal": "M5 3h10l4 4v14H5zM14 3v6h5M9 14l2 2 4-4",
+  "toolRFI": "M4 4h16q1 0 1 1v11q0 1-1 1h-9l-7 4v-4H3V5q0-1 1-1zM8 9h8m-8 4h5",
+  "toolCreateNarrativeTemplate": "M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h4",
+  "toolCreatePlanCheckTemplate": "M10 19H3V4h18v7M3 11h7V4m3 13 3 3 6-7",
+  "toolBackupDrawings": "M4 3h13l4 4v14H4zM8 3v6h8V3M8 21v-8h9v8",
+  "toolManageLayers": "M9 14l6-6M10 8l4-4a4.3 4.3 0 0 1 6 6l-4 4M14 16l-4 4a4.3 4.3 0 0 1-6-6l4-4",
+  "toolCleanXrefs": "M9 9h12v12H9zM5 15H3V3h12v2",
+  "toolWireSizer": "M14 2 4 14h7l-1 8 10-12h-7z",
+  "toolOpenServerFolder": "M3 5q0-1 1-1h6l2 2h8q1 0 1 1v11q0 2-2 2H5q-2 0-2-2zM3 10h18",
+  "toolCopyProjectLocally": "M3 11a9 9 0 0 1 16-5l2 2m0-5v5h-5m5 5a9 9 0 0 1-16 5l-2-2m0 5v-5h5",
+  "quick": "M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5",
+};
+
+function commandShelfIcon(key, size = 18) {
+  const name = key.startsWith("quick:") ? "quick" : key.replace(/^tool:/, "");
+  const icon = createIcon(COMMAND_SHELF_ICONS[name] || COMMAND_SHELF_ICONS.grid, size);
+  icon.classList.add("cmd-icon");
+  return icon;
+}
+
+// Keep the same command nodes for browsing, keyboard navigation and ranked search.
+function showCommandShelf(view) {
+  const dock = industryCommandDock;
+  dock.view = view;
+  dock.input.value = view === "target" ? "#" : "";
+  dock.cancelToolSearch?.();
+  setCommandDockActive(-1);
+  filterCommandDock();
+  dock.columns.scrollTop = 0;
+  dock.input.focus({ preventScroll: true });
+}
+
+function updateCommandShelf(dock, searching) {
+  const multi = dock.multi.length > 1;
+  const view = searching ? "search" : multi ? "all" : dock.view;
+  const overview = view === "overview";
+  dock.columns.dataset.view = view;
+  dock.browse.hidden = multi;
+  dock.browseLabel.textContent = overview ? "All actions" : "Overview";
+  const groups = dock.deliverable
+    ? ["status", "deliverable", "tools-all", "ai-review"]
+    : ["target", "project", "tools-all", "ai-review"];
+  for (const group of dock.sections) {
+    group.heading.disabled = searching || multi || view === group.key;
+    if (group.recent) group.heading.firstChild.textContent = overview ? "Recent projects" : "Projects";
+  }
+  if (searching) return;
+  for (const item of dock.items) {
+    if (overview ? !groups.includes(item.group) || !item.onShelf : view !== "all" && view !== item.group) item.node.hidden = true;
+  }
+}
+
 function ensureCommandDock() {
   if (industryCommandDock) return industryCommandDock;
 
@@ -790,7 +884,7 @@ function ensureCommandDock() {
   root.dataset.expanded = "false";
 
   // Expandable action list (above the line)
-  const body = el("div", { className: "cmd-dock-body" });
+  const body = el("div", { className: "cmd-dock-body", id: "commandShelf" });
   body.hidden = true;
   const columns = el("div", { className: "cmd-body" });
   const left = el("div", { className: "cmd-col cmd-col--left" });
@@ -808,12 +902,21 @@ function ensureCommandDock() {
     className: "reg-kick cmd-shortcuts",
     textContent: "←→ ↑↓ move · ↩ run · # find a project · esc exit",
   });
+  const browseLabel = el("span", { textContent: "All actions" });
+  const browse = el("button", { type: "button", className: "cmd-browse" }, [
+    commandShelfIcon("grid", 16), browseLabel,
+  ]);
+  browse.addEventListener("click", () => {
+    const overview = columns.dataset.view === "overview";
+    showCommandShelf(overview ? "all" : "overview");
+  });
   foot.append(
+    browse, smartHint,
     footShortcuts,
     el("span", { className: "cmd-spacer" }),
     scope
   );
-  body.append(columns, smartHint, promptView, foot);
+  body.append(columns, promptView, foot);
 
   // The line itself
   const bar = el("div", { className: "cmd-dock-bar" });
@@ -822,6 +925,8 @@ function ensureCommandDock() {
     className: "reg-kick cmd-context",
     title: "Selected deliverable — click to clear",
   });
+  const contextLabel = el("span");
+  context.append(commandShelfIcon("folder"), contextLabel, commandShelfIcon("down", 15));
   const input = el("input", {
     type: "text",
     className: "cmd-search",
@@ -855,14 +960,17 @@ function ensureCommandDock() {
   const expand = el("button", {
     type: "button",
     className: "cmd-expand",
+    "aria-controls": "commandShelf",
+    "aria-label": "Actions",
     "aria-expanded": "false",
     title: "Show available actions",
   });
   expand.append(
     el("span", { className: "reg-kick", textContent: "Actions" }),
-    el("span", { className: "cmd-expand-chevron", "aria-hidden": "true", textContent: "▴" })
+    el("span", { className: "cmd-expand-chevron" }, [commandShelfIcon("up", 16)])
   );
-  bar.append(context, input, pending, workLocally, syncSettingsBtn, hint, expand);
+  const entry = el("label", { className: "cmd-entry" }, [commandShelfIcon("terminal", 21), input]);
+  bar.append(context, entry, pending, hint, workLocally, syncSettingsBtn, expand);
 
   root.append(body, bar);
   document.body.appendChild(root);
@@ -876,10 +984,15 @@ function ensureCommandDock() {
     promptView,
     foot,
     footShortcuts,
+    browse,
+    browseLabel,
+    view: "overview",
     left,
     right,
     scope,
     context,
+    contextLabel,
+    recentProjectIds: [],
     input,
     pending,
     workLocally,
@@ -902,6 +1015,9 @@ function ensureCommandDock() {
     dirty: true,
   };
 
+  input.addEventListener("click", () => {
+    if (!industryCommandDock.expanded && !industryActivePrompt) setCommandDockExpanded(true);
+  });
   input.addEventListener("input", () => {
     if (industryActivePrompt) {
       handleCommandDockPromptInput();
@@ -942,6 +1058,7 @@ function ensureCommandDock() {
     }
   }, true);
   body.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.closest(".cmd-browse, .cmd-group-label")) return;
     if (event.target !== input) handleCommandDockKeydown(event);
   });
   body.addEventListener("click", (event) => {
@@ -974,6 +1091,7 @@ function ensureCommandDock() {
     if (industryCommandDock.deliverable || industryCommandDock.project) {
       clearCommandDockSelection();
     } else {
+      input.value = "#";
       setCommandDockExpanded(true);
     }
     input.focus({ preventScroll: true });
@@ -985,6 +1103,7 @@ function ensureCommandDock() {
 
 function setCommandDockExpanded(expanded) {
   const dock = ensureCommandDock();
+  if (!expanded) dock.view = "overview";
   if (!expanded) dock.cancelToolSearch?.();
   dock.expanded = !!expanded;
   dock.body.hidden = !dock.expanded;
@@ -1046,11 +1165,12 @@ function getCommandDockProjectDeliverables(project, { includeAll = false, now = 
 
 function updateCommandDockContext() {
   const dock = ensureCommandDock();
+  const label = dock.contextLabel || dock.context;
   const { deliverable, project } = dock;
   dock.context.classList.remove("has-selection", "has-project");
   const multiCount = dock.multi.length > 1 ? dock.multi.length : 0;
   if (multiCount) {
-    dock.context.textContent = `${multiCount} deliverables selected`;
+    label.textContent = `${multiCount} deliverables selected`;
     dock.context.classList.add("has-selection");
     dock.context.title = "Selected deliverables — click to clear";
     dock.scope.textContent = `Acts on ${multiCount} deliverables · pin, unpin or set a status`;
@@ -1061,14 +1181,14 @@ function updateCommandDockContext() {
       String(deliverable?.name || "Deliverable").trim(),
       getProjectShortName(project),
     ].filter(Boolean);
-    dock.context.textContent = parts.join(" · ");
+    label.textContent = parts.join(" · ");
     dock.context.classList.add("has-selection");
     dock.context.title = "Selected deliverable — click to go back to the project";
     dock.scope.textContent = "Acts on 1 deliverable";
     dock.input.placeholder = "Type a command · # to search projects…";
   } else if (project) {
     const parts = [String(project?.id || "").trim(), getProjectShortName(project)].filter(Boolean);
-    dock.context.textContent = parts.join(" · ");
+    label.textContent = parts.join(" · ");
     dock.context.classList.add("has-project");
     dock.context.title = "Selected project — click to clear";
     dock.scope.textContent = "Project commands available · select a deliverable for more actions";
@@ -1076,12 +1196,12 @@ function updateCommandDockContext() {
       ? "Now choose a deliverable · # to search…"
       : "Type a command · # to search projects or deliverables…";
   } else {
-    dock.context.textContent = "No project selected";
+    label.textContent = "Select project";
     dock.context.title = "Type # then a project number or name, or click a row";
     dock.scope.textContent = "Select a project to run commands";
     dock.input.placeholder = dock.pendingKey
       ? "Now select a row or type # to search a project…"
-      : "Type a command · # to search projects…";
+      : "Type a command or # to find a project";
   }
   // Work locally is per project, so it is off limits while several are selected.
   const workLocallyProject = multiCount ? null : project;
@@ -1124,7 +1244,6 @@ function updateCommandDockContext() {
   dock.root.classList.toggle("has-project", !!project && !deliverable);
   dock.root.classList.toggle("has-pending", !!dock.pendingKey);
   if (typeof updateToolsRunsOnBar === "function") updateToolsRunsOnBar();
-  if (typeof refreshPageProjectStrip === "function") refreshPageProjectStrip();
   if (typeof renderProjectsRowDetail === "function") renderProjectsRowDetail();
   if (typeof window !== "undefined" && typeof window.aciesAiAssistant?.syncFromSelection === "function") {
     window.aciesAiAssistant.syncFromSelection({
@@ -1417,7 +1536,8 @@ function buildCommandDockGroups(
       key: "notes",
       scope: "project",
       label: "Open project notes",
-      run: (target) => openProjectPage(target.project),
+      search: "open project notes comment memo",
+      run: (target) => openProjectNotesModal(target.project),
     },
     {
       key: "ask-ai-assistant",
@@ -1464,7 +1584,6 @@ function buildCommandDockGroups(
       key: "sync-settings",
       scope: "project",
       label: "Sync settings & folders",
-      hidden: !project,
       run: async (target) => {
         if (!target.project) return;
         if (typeof openProjectSyncDialog === "function") {
@@ -1558,12 +1677,15 @@ function buildCommandDockGroups(
     ...(targetGroup ? [targetGroup] : []),
     ...(projectSearchGroup ? [projectSearchGroup] : []),
     { key: "status", column: "left", label: "Status", items: statusItems },
-    { key: "project", column: "left", label: "Project", items: deliverableItems.filter(item => item.scope === "project") },
+    { key: "project", column: "left", label: "Project actions", items: deliverableItems.filter(item => item.scope === "project" && item.key !== "ask-ai-assistant") },
     { key: "deliverable", column: "left", label: "Deliverable", items: deliverableItems.filter(item => item.scope !== "project") },
     { key: "hotkeys", column: "right", label: "Hotkeys", items: hotkeys, empty: "Assign numbers in Settings → Hotkeys." },
     { key: "quick-access", column: "right", label: "Quick access", items: quickActions },
     { key: "tools-all", column: "right", label: "Tools", items: allTools.filter(item => item.category !== "ai-review"), tags: true },
-    { key: "ai-review", column: "right", label: "AI Review", items: allTools.filter(item => item.category === "ai-review"), tags: true },
+    { key: "ai-review", column: "right", label: "AI review", items: [
+      ...allTools.filter(item => item.category === "ai-review"),
+      ...deliverableItems.filter(item => item.key === "ask-ai-assistant"),
+    ], tags: true },
   ];
 }
 
@@ -1579,8 +1701,17 @@ function findDeliverableElement(deliverable) {
 
 function renderCommandDockItems() {
   const dock = industryCommandDock;
+  dock.view = "overview";
+  dock.columns.scrollTop = 0;
   dock.dirty = false;
   const groups = buildCommandDockGroups(dock.deliverable, dock.project, getCommandDockTargets());
+  // Keep the last five project IDs in memory, without changing register order or project data.
+  const projectId = String(dock.project?.id || "").trim();
+  if (projectId && dock.multi.length < 2) {
+    dock.recentProjectIds = [projectId, ...dock.recentProjectIds.filter(id => id !== projectId)].slice(0, 5);
+  }
+  const hotkeys = groups.find(group => group.key === "hotkeys")?.items || [];
+  const featuredTools = ["toolCleanDrawings", "toolPublishDwgs", "toolOpenCadFiles", "toolTitleblock", "toolPublishPartial"];
   dock.left.innerHTML = "";
   dock.right.innerHTML = "";
   dock.items = [];
@@ -1594,10 +1725,24 @@ function renderCommandDockItems() {
   groups.forEach((group) => {
     const hostFrag = group.column === "left" ? leftFrag : rightFrag;
     const section = el("div", { className: `cmd-group cmd-group--${group.key}` });
-    section.appendChild(el("div", { className: "reg-kick cmd-group-label", textContent: group.label }));
+    const heading = el("button", { type: "button", className: "reg-kick cmd-group-label" }, [
+      el("span", { textContent: group.label }), commandShelfIcon("right", 14),
+    ]);
+    heading.addEventListener("click", () => showCommandShelf(group.key));
+    section.appendChild(heading);
     const list = el("div", { className: `cmd-list${group.tags ? " cmd-list--tags" : ""}` });
-    group.items.forEach((item) => {
-      if (item.hidden) return;
+    const available = group.items.filter(item => !item.hidden);
+    let recent = false;
+    if (group.key === "target" && !dock.project && dock.recentProjectIds.length) {
+      const rank = item => (dock.recentProjectIds.indexOf(item.prefix) + 1) || 6;
+      available.sort((a, b) => rank(a) - rank(b));
+      recent = available.length > 0 && available.slice(0, 5).every(item => rank(item) <= 5);
+    }
+    if (group.key === "tools-all") {
+      const rank = item => (featuredTools.indexOf(item.key.slice(5)) + 1) || featuredTools.length + 1;
+      available.sort((a, b) => rank(a) - rank(b));
+    }
+    available.forEach((item, position) => {
       const isTarget = item.kind === "project" || item.kind === "deliverable";
       const node = el("button", {
         type: "button",
@@ -1607,6 +1752,8 @@ function renderCommandDockItems() {
       });
       node.setAttribute("role", "menuitem");
       node.dataset.commandKey = item.key;
+      node.title = [item.label, item.meta].filter(Boolean).join(" · ");
+      if (!isTarget && item.kind !== "status") node.appendChild(commandShelfIcon(item.value || item.key));
       if (item.kind === "status") {
         node.appendChild(el("span", { className: "cmd-radio", "aria-hidden": "true" }));
       }
@@ -1620,11 +1767,13 @@ function renderCommandDockItems() {
       if (item.meta) {
         node.appendChild(el("span", { className: "cmd-item-meta", textContent: item.meta }));
       }
-      if (item.hintKey) {
-        node.appendChild(el("span", { className: "reg-kick cmd-key-hint", textContent: item.hintKey }));
+      const shortcut = item.hintKey || hotkeys.find(binding => binding.value === item.key)?.number;
+      if (shortcut) {
+        node.appendChild(el("span", { className: "reg-kick cmd-key-hint", textContent: shortcut }));
       }
       list.appendChild(node);
-      const entry = { ...item, node, group: group.key, section, _itemIndex: dock.items.length };
+      const onShelf = position < 5 || group.key === "status";
+      const entry = { ...item, node, group: group.key, section, onShelf, _itemIndex: dock.items.length };
       dock.items.push(entry);
       dock.itemByNode.set(node, entry);
     });
@@ -1636,7 +1785,7 @@ function renderCommandDockItems() {
     if (hasEmptyNote) {
       section.appendChild(el("div", { className: "cmd-empty", textContent: group.empty }));
     }
-    dock.sections.push({ key: group.key, section, limit: group.limit || 0, more, hasEmptyNote });
+    dock.sections.push({ key: group.key, section, heading, recent, limit: group.limit || 0, more, hasEmptyNote });
     hostFrag.appendChild(section);
   });
   dock.left.appendChild(leftFrag);
@@ -1667,6 +1816,9 @@ function runCommandDockItem(item) {
   if (needsProject ? !dock.project : !dock.deliverable) {
     dock.pendingKey = item.key;
     dock.pendingLabel = item.label;
+    // A command chosen in a single category still needs the target picker.
+    dock.view = "overview";
+    dock.columns.scrollTop = 0;
     dock.input.value = "";
     filterCommandDock();
     updateCommandDockContext();
@@ -2021,6 +2173,14 @@ const COMMAND_DOCK_INTENTS = Object.freeze({
     keywords:
       "open titleblock title block tb border stamp date issue revision attribute attributes sheet info field fields",
   },
+  "tool:toolOpenServerFolder": {
+    phrases: [
+      "open server", "open server folder", "open server project folder",
+      "open server directory", "server folder", "server project folder",
+      "server directory", "network folder", "network drive", "shared drive",
+    ],
+    keywords: "open server project folder directory explorer network shared drive remote path windows",
+  },
   "tool:toolStartProject": {
     phrases: [
       "start project", "new project", "setup project", "set up project", "new project setup",
@@ -2053,13 +2213,6 @@ const COMMAND_DOCK_INTENTS = Object.freeze({
     ],
     keywords:
       "wire conductor cable size sizing voltage drop voltagedrop vd conduit fill ampacity awg kcmil nec feeder circuit breaker calc calculate",
-  },
-  "tool:toolPanelScheduleStudio": {
-    phrases: [
-      "panel schedule", "panel photo", "extract panel", "panelboard schedule",
-      "breaker schedule", "circuit schedule", "load schedule", "excel panel",
-    ],
-    keywords: "panel schedule panelboard breaker circuit load excel photo pdf extract studio ai",
   },
   "tool:toolSubmittal": {
     phrases: [
@@ -2170,7 +2323,7 @@ const COMMAND_DOCK_INTENTS = Object.freeze({
     description: "Opens the project folder in Windows File Explorer.",
     phrases: [
       "open folder", "project folder", "file explorer", "show explorer",
-      "browse file", "open directory", "local folder", "server folder",
+      "browse file", "open directory", "local folder",
     ],
     keywords: "open folder directory explorer files browse path windows",
   },
@@ -2647,7 +2800,7 @@ function installCommandToolSuggestions(dock) {
     className: "reg-kick",
     title: "Send paused command searches and tool descriptions to Google Gemini for suggestions. # searches stay local.",
   });
-  label.append(toggle, " Gemini suggestions");
+  label.append(commandShelfIcon("spark", 16), " Gemini suggestions", toggle);
   dock.foot.insertBefore(label, dock.scope);
   const preference = "commandGeminiSuggestions";
   toggle.checked = true;
@@ -2806,6 +2959,7 @@ function filterCommandDock() {
     dock.items.forEach(item => item.node.parentNode?.appendChild(item.node));
   }
   // Group visible items per section in one linear pass.
+  if (dock.browse) updateCommandShelf(dock, hasQuery);
   const visibleBySection = new Map();
   for (let i = 0; i < dock.items.length; i += 1) {
     const item = dock.items[i];
@@ -2821,7 +2975,7 @@ function filterCommandDock() {
   let leftVisible = false;
   let rightVisible = false;
   for (let i = 0; i < sections.length; i += 1) {
-    const { section, limit, more, hasEmptyNote } = sections[i];
+    const { section, limit, more, hasEmptyNote, key } = sections[i];
     const sectionItems = visibleBySection.get(section) || [];
     if (limit) {
       for (let j = limit; j < sectionItems.length; j += 1) {
@@ -2835,7 +2989,9 @@ function filterCommandDock() {
     }
     const anyVisible = sectionItems.length > 0;
     const emptyNote = hasEmptyNote ?? Boolean(section.querySelector(".cmd-empty"));
-    section.hidden = !anyVisible && !(emptyNote && !hasQuery);
+    const showEmpty = !dock.browse || dock.view === "all" || dock.view === key ||
+      (dock.view === "overview" && key === "target");
+    section.hidden = !anyVisible && !(emptyNote && !hasQuery && showEmpty);
     if (!section.hidden) {
       if (section.parentNode === dock.left) leftVisible = true;
       if (section.parentNode === dock.right) rightVisible = true;
@@ -2882,7 +3038,7 @@ function focusCommandDockGroup(focus) {
     index = dock.items.findIndex((item) => item.kind === "status" && item.checked);
     if (index < 0) index = dock.items.findIndex((item) => item.kind === "status");
   } else if (focus === "tools") {
-    index = dock.items.findIndex((item) => ["hotkeys", "tools-all", "ai-review"].includes(item.group));
+    index = dock.items.findIndex((item) => !item.node.hidden && ["hotkeys", "tools-all", "ai-review"].includes(item.group));
   }
   if (index >= 0) setCommandDockActive(index);
 }
@@ -4108,9 +4264,6 @@ function bindCommandDockShortcut() {
     }
     event.preventDefault();
     if (document.body.dataset.activeTab !== "projects") {
-      if (typeof closePageView === "function" && !document.getElementById("pageView")?.hidden) {
-        closePageView();
-      }
       document.querySelector('.main-tab-btn[data-tab="projects"]')?.click();
     }
     const dock = ensureCommandDock();
@@ -4274,7 +4427,6 @@ function openDeliverableQuickPopover(anchor, deliverable, project) {
     runDeliverableActionItem(items, key);
     // The action re-renders the strip; put focus back on the new chip.
     if (restoreFocus) {
-      if (typeof refreshPageProjectStrip === "function") refreshPageProjectStrip();
       const id = String(deliverable.id || "");
       const chip = id
         ? document.querySelector(`#pageProjectStrip [data-deliverable-id="${CSS.escape(id)}"]`)
@@ -4415,11 +4567,14 @@ function renderProjectsRowDetail() {
   const projectLink = el("button", {
     type: "button",
     className: "prd-project",
-    title: "Open project notes",
+    title: "Edit project",
     textContent: [String(project.id || "").trim(), String(project.name || "").trim()]
       .filter(Boolean).join(" · ") || "Project",
   });
-  projectLink.addEventListener("click", () => openProjectPage(project));
+  projectLink.addEventListener("click", () => {
+    const idx = db.indexOf(project);
+    if (idx >= 0) openEdit(idx, deliverable?.id || "");
+  });
   const header = el("header", { className: "prd-header" }, [
     el("div", { className: "prd-heading" }, [
       el("h2", { className: "prd-title", textContent: deliverable.name || "Untitled deliverable" }),
@@ -4453,7 +4608,7 @@ function renderProjectsRowDetail() {
         ))
     : el("p", { className: "prd-empty", textContent: "No notes on this deliverable." });
   const notesMore = notes.length > 4
-    ? el("p", { className: "prd-empty", textContent: `${notes.length - 4} more on the project page` })
+    ? el("p", { className: "prd-empty", textContent: `${notes.length - 4} more in editor` })
     : null;
   const openNotes = actionButton("notes", "btn btn-secondary prd-inline-btn");
 
@@ -4531,8 +4686,6 @@ function updateProjectsIndustryChrome() {
     requestAnimationFrame(syncCommandDockSelection);
   }
   if (typeof renderProjectsRowDetail === "function") renderProjectsRowDetail();
-  // A project page's header shows deliverable status and due dates too.
-  if (typeof refreshPageProjectStrip === "function") refreshPageProjectStrip();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

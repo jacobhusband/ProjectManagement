@@ -29,8 +29,8 @@
     pendingCount: 0,
     queueDir: "",
     storePath: "",
-    activeTab: "pending", // "pending" | "approved" | "dismissed"
-    importDrawerOpen: false,
+    activeTab: "pending", // "pending" (review) | "approved" | "dismissed" (the archive)
+    archiveTab: "approved", // the archive tab to reopen
     loading: false,
     hasLoaded: false, // the first check of the queue has finished
     awaitingFirstLoad: false, // the dialog is open and showing its "checking" state
@@ -856,17 +856,7 @@
     if (pill) {
       pill.textContent = `${count} pending`;
       pill.classList.toggle("is-empty", count <= 0);
-    }
-  }
-
-  function setImportDrawerOpen(isOpen) {
-    state.importDrawerOpen = Boolean(isOpen);
-    const drawer = byId("intakeImportDrawer");
-    const toggleBtn = byId("intakeToggleImportBtn");
-    if (drawer) drawer.hidden = !state.importDrawerOpen;
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(state.importDrawerOpen));
-    if (state.importDrawerOpen) {
-      byId("intakeJsonInput")?.focus();
+      pill.hidden = count <= 0;
     }
   }
 
@@ -957,26 +947,6 @@
     }
 
     return lines.join("\n");
-  }
-
-  async function copyToClipboard(text, successMsg) {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-      }
-      notify(successMsg);
-    } catch (err) {
-      setStatusBanner(`Could not copy to clipboard: ${err?.message || err}`, true);
-    }
   }
 
   function createEl(tag, className, text) {
@@ -1888,7 +1858,7 @@
 
     const headRight = createEl("div", "intake-card-head-right");
     if (proposal.status === "dismissed") {
-      const restoreBtn = createEl("button", "btn ghost tiny", "Restore to Pending");
+      const restoreBtn = createEl("button", "btn ghost tiny", "Restore for review");
       restoreBtn.type = "button";
       restoreBtn.disabled = state.busy;
       restoreBtn.addEventListener("click", () => {
@@ -1923,40 +1893,57 @@
     const dialog = byId("intakeProposalsDlg");
     if (!dialog) return;
 
-    const queueLabel = byId("intakeQueueDirLabel");
-    if (queueLabel && state.queueDir) {
-      queueLabel.textContent = state.queueDir;
-    }
-
     const counts = { pending: 0, approved: 0, dismissed: 0 };
     state.proposals.forEach((p) => {
       if (p.status in counts) counts[p.status] += 1;
     });
+    const inArchive = state.activeTab !== "pending";
+    const archivedCount = counts.approved + counts.dismissed;
 
     dialog.querySelectorAll(".intake-filter-tab").forEach((tabBtn) => {
       const tab = tabBtn.dataset.intakeTab;
       const isActive = tab === state.activeTab;
       tabBtn.classList.toggle("is-active", isActive);
       tabBtn.setAttribute("aria-selected", String(isActive));
-      const label = tab === "pending" ? "Pending" : tab === "approved" ? "Approved" : "Dismissed";
+      const label = tab === "approved" ? "Approved" : "Dismissed";
       tabBtn.textContent = `${label} (${counts[tab] || 0})`;
     });
+
+    const archiveBtn = byId("intakeArchiveBtn");
+    if (archiveBtn) {
+      archiveBtn.textContent = `Archive (${archivedCount})`;
+      archiveBtn.hidden = inArchive; // the archive has its own "Back to review" button
+      archiveBtn.setAttribute("aria-pressed", String(inArchive));
+    }
+    const archiveTabs = byId("intakeArchiveTabs");
+    if (archiveTabs) archiveTabs.hidden = !inArchive;
+    const archiveBack = byId("intakeArchiveBackBtn");
+    if (archiveBack) archiveBack.hidden = !inArchive;
+    const subbarCount = byId("intakeSubbarCount");
+    if (subbarCount) {
+      subbarCount.hidden = inArchive;
+      subbarCount.textContent = `${counts.pending} to review`;
+    }
+    const subbar = byId("intakeSubbar");
+    if (subbar) subbar.hidden = !inArchive && counts.pending === 0;
+    dialog.classList.toggle("is-archive", inArchive);
 
     const approveAllBtn = byId("intakeApproveAllBtn");
     const dismissAllBtn = byId("intakeDismissAllBtn");
     const clearReviewedBtn = byId("intakeClearReviewedBtn");
     if (approveAllBtn) {
-      approveAllBtn.hidden = state.activeTab !== "pending" || counts.pending === 0;
+      approveAllBtn.hidden = inArchive || counts.pending < 2;
       approveAllBtn.disabled = state.busy;
     }
     if (dismissAllBtn) {
-      dismissAllBtn.hidden = state.activeTab !== "pending" || counts.pending === 0;
+      dismissAllBtn.hidden = inArchive || counts.pending < 2;
       dismissAllBtn.disabled = state.busy;
     }
     if (clearReviewedBtn) {
       const activeCount = counts[state.activeTab] || 0;
-      clearReviewedBtn.hidden = state.activeTab === "pending" || activeCount === 0;
+      clearReviewedBtn.hidden = !inArchive || activeCount === 0;
       clearReviewedBtn.disabled = state.busy;
+      clearReviewedBtn.textContent = `Clear ${state.activeTab === "approved" ? "approved" : "dismissed"}`;
     }
 
     const listEl = byId("intakeProposalsList");
@@ -1973,7 +1960,7 @@
       listEl.replaceChildren();
       emptyEl.hidden = false;
       if (emptyTitle) emptyTitle.textContent = "Checking for proposals…";
-      if (emptyBody) emptyBody.textContent = "Reading your intake queue for new AI proposals.";
+      if (emptyBody) emptyBody.textContent = "Looking for emails waiting for your review.";
       return;
     }
     if (!visible.length) {
@@ -1982,18 +1969,24 @@
       if (emptyTitle) {
         emptyTitle.textContent =
           state.activeTab === "pending"
-            ? "No pending proposals"
+            ? "You're all caught up"
             : state.activeTab === "approved"
-              ? "No confirmed proposals yet"
-              : "No dismissed proposals";
+              ? "Nothing approved yet"
+              : "Nothing dismissed";
       }
       if (emptyBody) {
-        emptyBody.textContent =
-          state.activeTab === "pending"
-            ? "Nothing is waiting for confirmation. Drop JSON files into your local intake_queue folder from an Outlook-connected AI agent, or paste JSON output directly."
-            : state.activeTab === "approved"
-              ? "Confirmed additions will appear here with a record of what was saved to your database."
-              : "Dismissed proposals appear here and can be restored to Pending if dismissed by mistake.";
+        if (state.activeTab === "pending") {
+          emptyBody.replaceChildren(
+            "Nothing to review. Click ",
+            createEl("strong", "", "Review Outlook with Codex"),
+            " and any email that needs a new project, deliverable, or update will show up here for you to confirm."
+          );
+        } else {
+          emptyBody.textContent =
+            state.activeTab === "approved"
+              ? "Emails you confirm are kept here with a record of what was saved."
+              : "Emails you dismiss are kept here, and can be restored for review.";
+        }
       }
       return;
     }
@@ -2308,7 +2301,7 @@
         state.pendingCount = state.proposals.filter((p) => p.status === "pending").length;
       }
       state.drafts.delete(proposalId);
-      setStatusBanner("Proposal dismissed. You can restore it from the Dismissed tab.", false);
+      setStatusBanner("Dismissed. You can restore it from the Archive.", false);
     } catch (err) {
       setStatusBanner(err?.message || "Could not dismiss proposal.", true);
     } finally {
@@ -2372,7 +2365,7 @@
         state.pendingCount = state.proposals.filter((p) => p.status === "pending").length;
       }
       state.activeTab = "pending";
-      setStatusBanner("Proposal restored to Pending.", false);
+      setStatusBanner("Restored for review.", false);
     } catch (err) {
       setStatusBanner(err?.message || "Could not restore proposal.", true);
     } finally {
@@ -2415,64 +2408,22 @@
     }
   }
 
-  async function handleImportPaste() {
-    const textarea = byId("intakeJsonInput");
-    const rawText = String(textarea?.value || "").trim();
-    if (!rawText) {
-      setStatusBanner("Paste JSON output from your AI model first.", true);
-      textarea?.focus();
+  // Codex reads the Outlook inbox in the AI Assistant; the proposals it finds are staged
+  // here automatically and the header badge lights up when they arrive.
+  async function handleReviewOutlook() {
+    const assistant = window.aciesAiAssistant;
+    if (typeof assistant?.reviewOutlookForIntake !== "function") {
+      setStatusBanner("The AI Assistant isn't available, so Codex can't review your emails right now.", true);
       return;
     }
-    if (!api()?.import_intake_proposals) {
-      setStatusBanner("Backend API is unavailable.", true);
-      return;
-    }
-    state.busy = true;
+    byId("intakeProposalsDlg")?.close();
     try {
-      const res = await api().import_intake_proposals(rawText, "Pasted JSON");
-      if (res?.status !== "success") {
-        setStatusBanner(res?.message || "Could not parse pasted JSON.", true);
-        return;
+      const res = await assistant.reviewOutlookForIntake();
+      if (res?.status === "started") {
+        notify("Codex is reviewing your Outlook emails. New proposals will appear in AI Intake when it's done.", 6000);
       }
-      state.proposals = res.proposals || state.proposals;
-      state.pendingCount = Number(res.pendingCount ?? 0);
-      if (textarea) textarea.value = "";
-      state.activeTab = "pending";
-      setImportDrawerOpen(false);
-      const dupMsg = res.skippedDuplicates
-        ? ` (${res.skippedDuplicates} duplicate${res.skippedDuplicates === 1 ? "" : "s"} skipped)`
-        : "";
-      setStatusBanner(
-        `Added ${res.addedCount} proposal${res.addedCount === 1 ? "" : "s"} to the review queue${dupMsg}.`,
-        false
-      );
-    } finally {
-      state.busy = false;
-      renderDialog();
-    }
-  }
-
-  async function handleImportFile() {
-    if (!api()?.import_intake_proposals_file) return;
-    state.busy = true;
-    try {
-      const res = await api().import_intake_proposals_file();
-      if (!res || res.status === "cancelled") return;
-      if (res.status !== "success") {
-        setStatusBanner(res.message || "Could not import JSON file.", true);
-        return;
-      }
-      state.proposals = res.proposals || state.proposals;
-      state.pendingCount = Number(res.pendingCount ?? 0);
-      state.activeTab = "pending";
-      setImportDrawerOpen(false);
-      setStatusBanner(
-        `Imported ${res.addedCount} proposal${res.addedCount === 1 ? "" : "s"} from ${res.fileName || "file"}.`,
-        false
-      );
-    } finally {
-      state.busy = false;
-      renderDialog();
+    } catch (err) {
+      notify(`Could not start the Codex review: ${err?.message || err}`);
     }
   }
 
@@ -2480,6 +2431,8 @@
     const dialog = byId("intakeProposalsDlg");
     if (!dialog) return;
     setStatusBanner("");
+    // Opening the inbox always starts at the emails to review, not the archive.
+    state.activeTab = "pending";
     if (!dialog.open) dialog.showModal();
     state.awaitingFirstLoad = !state.hasLoaded;
     renderDialog();
@@ -2508,49 +2461,19 @@
       void openDialog();
     });
 
-    byId("intakeRefreshBtn")?.addEventListener("click", () => {
-      void refreshProposals({ silent: false });
+    byId("intakeReviewOutlookBtn")?.addEventListener("click", () => {
+      void handleReviewOutlook();
     });
 
-    byId("intakeToggleImportBtn")?.addEventListener("click", () => {
-      setImportDrawerOpen(!state.importDrawerOpen);
-    });
-
-    byId("intakeEmptyPasteBtn")?.addEventListener("click", () => {
-      setImportDrawerOpen(true);
-    });
-
-    const copyPromptAction = () => {
-      const includeProjects = Boolean(byId("intakePromptIncludeProjects")?.checked ?? true);
-      const prompt = buildAiPrompt(includeProjects);
-      void copyToClipboard(prompt, "AI prompt & JSON schema copied to clipboard.");
+    const setArchiveOpen = (open) => {
+      state.activeTab = open ? state.archiveTab : "pending";
+      setStatusBanner("");
+      renderDialog();
     };
-    byId("intakeCopyPromptBtn")?.addEventListener("click", copyPromptAction);
-    byId("intakeEmptyCopyPromptBtn")?.addEventListener("click", copyPromptAction);
-
-    const openFolderAction = async () => {
-      if (!api()?.open_intake_queue_folder) return;
-      const res = await api().open_intake_queue_folder();
-      if (res?.queueDir) {
-        state.queueDir = res.queueDir;
-        renderDialog();
-      }
-    };
-    byId("intakeOpenQueueBtn")?.addEventListener("click", openFolderAction);
-    byId("intakeEmptyOpenFolderBtn")?.addEventListener("click", openFolderAction);
-
-    byId("intakeCopyQueuePathBtn")?.addEventListener("click", () => {
-      const path = state.queueDir || byId("intakeQueueDirLabel")?.textContent || "";
-      if (path) void copyToClipboard(path, "Queue folder path copied.");
+    byId("intakeArchiveBtn")?.addEventListener("click", () => {
+      setArchiveOpen(state.activeTab === "pending");
     });
-
-    byId("intakeImportPasteBtn")?.addEventListener("click", () => {
-      void handleImportPaste();
-    });
-
-    byId("intakeImportFileBtn")?.addEventListener("click", () => {
-      void handleImportFile();
-    });
+    byId("intakeArchiveBackBtn")?.addEventListener("click", () => setArchiveOpen(false));
 
     byId("intakeApproveAllBtn")?.addEventListener("click", () => {
       void handleConfirmAllReady();
@@ -2583,7 +2506,8 @@
 
     byId("intakeProposalsDlg")?.querySelectorAll(".intake-filter-tab").forEach((tabBtn) => {
       tabBtn.addEventListener("click", () => {
-        state.activeTab = tabBtn.dataset.intakeTab || "pending";
+        state.activeTab = tabBtn.dataset.intakeTab === "dismissed" ? "dismissed" : "approved";
+        state.archiveTab = state.activeTab;
         renderDialog();
       });
     });

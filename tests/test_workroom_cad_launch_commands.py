@@ -871,13 +871,14 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
                 self.assertEqual(case["tool_id"], tool_id)
                 self.assertEqual({"activity_id": None}, kwargs)
                 self.assertIsInstance(command, list)
-                self.assertGreaterEqual(len(command), 7)
+                self.assertGreaterEqual(len(command), 8)
                 self.assertEqual("powershell.exe", command[0])
                 self.assertEqual("-NoProfile", command[1])
-                self.assertEqual("-ExecutionPolicy", command[2])
-                self.assertEqual("Bypass", command[3])
-                self.assertEqual("-File", command[4])
-                self.assertTrue(command[5].endswith(case["script_name"]))
+                self.assertEqual("-STA", command[2])
+                self.assertEqual("-ExecutionPolicy", command[3])
+                self.assertEqual("Bypass", command[4])
+                self.assertEqual("-File", command[5])
+                self.assertTrue(command[6].endswith(case["script_name"]))
 
                 for expected_arg in case["expected_args"]:
                     self.assertIn(expected_arg, command)
@@ -2142,8 +2143,6 @@ class WorkroomCadLaunchCommandTests(unittest.TestCase):
 class BundleStatusVisibilityTests(unittest.TestCase):
     def setUp(self):
         self.api = Api.__new__(Api)
-        self.api.github_repo = "jacobhusband/ElectricalCommands"
-        self.api.release_tag = None
 
     def test_get_bundle_statuses_hides_get_attributes_bundle(self):
         with tempfile.TemporaryDirectory(prefix="acies-bundle-statuses-") as temp_dir:
@@ -2156,7 +2155,7 @@ class BundleStatusVisibilityTests(unittest.TestCase):
                 "tag": "v1.2.3",
                 "assets": [
                     {
-                        "name": "ElectricalCommands.CleanCADCommands-v1.2.3.zip",
+                        "name": "AciesRibbon-v1.2.3.zip",
                         "browser_download_url": "https://example.com/clean.zip",
                     },
                     {
@@ -2177,7 +2176,7 @@ class BundleStatusVisibilityTests(unittest.TestCase):
 
         self.assertEqual("success", result["status"])
         bundle_names = [item["bundle_name"] for item in result["data"]]
-        self.assertIn("ElectricalCommands.CleanCADCommands.bundle", bundle_names)
+        self.assertIn("AciesRibbon.bundle", bundle_names)
         self.assertNotIn("ElectricalCommands.GetAttributesCommands.bundle", bundle_names)
 
     def test_install_single_bundle_returns_bundle_folder_metadata(self):
@@ -2185,28 +2184,21 @@ class BundleStatusVisibilityTests(unittest.TestCase):
             plugins_dir = Path(temp_dir)
             self.api.app_plugins_folder = str(plugins_dir)
             self.api._is_autocad_running = lambda: False
-            self.api.release_tag = "v1.2.3"
 
             archive_bytes = io.BytesIO()
             with zipfile.ZipFile(archive_bytes, "w") as bundle_zip:
-                bundle_zip.writestr("PackageContents.xml", "<ApplicationPackage />")
+                bundle_zip.writestr("AciesRibbon.bundle/version.txt", "v1.2.3")
+                self.api._ribbon_ready = lambda folder: True
 
-            class FakeResponse:
-                def __init__(self, content):
-                    self.content = content
+            asset = {"name": "AciesRibbon-v1.2.3.zip"}
 
-                def raise_for_status(self):
-                    return None
-
-            asset = {
-                "name": "ElectricalCommands.CleanCADCommands-v1.2.3.zip",
-                "browser_download_url": "https://example.com/clean.zip",
-            }
-
-            with patch("main.requests.get", return_value=FakeResponse(archive_bytes.getvalue())):
+            # The server copy of a v1.2.3 ribbon, already past its checksum check.
+            with patch("main.OFFICE_RIBBON_TAG", "v1.2.3"), \
+                    patch("main.OFFICE_RIBBON_FILE", "AciesRibbon-v1.2.3.zip"), \
+                    patch("main._read_office_ribbon_package", return_value=archive_bytes.getvalue()):
                 result = self.api.install_single_bundle(asset)
 
-            expected_bundle = plugins_dir / "ElectricalCommands.CleanCADCommands.bundle"
+            expected_bundle = plugins_dir / "AciesRibbon.bundle"
             self.assertEqual("success", result["status"])
             self.assertEqual(str(expected_bundle), result["bundlePath"])
             self.assertEqual(str(plugins_dir), result["pluginsFolderPath"])

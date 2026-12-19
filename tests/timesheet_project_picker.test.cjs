@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '../script.js'), 'utf8');
 function loadPicker(overrides = {}) {
   const context = vm.createContext(overrides);
   for (const name of ['searchTimesheetProjects', 'openAddTimesheetProjectDialog',
-    'addTimesheetEntry', 'formatTimesheetProjectName']) {
+    'addTimesheetEntry', 'getOpenTimesheetDeliverables', 'formatTimesheetProjectName']) {
     const match = source.match(new RegExp(String.raw`^function ${name}\([\s\S]*?^}\r?$`, 'm'));
     assert.ok(match, name);
     vm.runInContext(match[0], context);

@@ -17,6 +17,7 @@ const LOCAL = 'C:\\Users\\Me\\Documents\\Local Projects\\260243 Sample Clinic';
 function loadContext(extra = {}) {
   const toasts = [];
   const context = vm.createContext({
+    db: [],
     toast: (message, duration) => toasts.push({ message, duration }),
     getActiveDiscipline: () => 'Electrical',
     getSharedToolLaunchEntry: (id) => ({ id, isReady: true }),
@@ -34,7 +35,8 @@ function loadContext(extra = {}) {
         'findProjectRootPath', 'normalizeProjectPath', 'isProjectWorkLocally',
         'getProjectLocalFolderPath', 'getProjectActionFolderPath',
         'buildProjectsTabToolLaunchContext', 'getServerLaunchContext',
-        'getLaunchContextProjectRoot', 'hasLaunchContextProjectPath', 'launchSharedToolCard',
+        'getLaunchContextProjectRoot', 'getLaunchContextProjectId', 'hasLaunchContextProjectPath',
+        'openServerProjectFolder', 'launchSharedToolCard',
         'buildDeliverablePdfLookupProject', 'resolveProjectLocalFolder', 'setProjectWorkLocally',
       ].map((name) => extract(name)),
       ...[
@@ -321,7 +323,7 @@ test('dock checkbox saves the change, and springs back with a hint when there is
 test('the checkbox is part of the dock bar and styled for both themes of the dock', () => {
   const css = fs.readFileSync(require('node:path').join(__dirname, '../industry.css'), 'utf8');
   const modern = fs.readFileSync(require('node:path').join(__dirname, '../modern-workspace.css'), 'utf8');
-  assert.match(dockSource, /bar\.append\(context, input, pending, workLocally, syncSettingsBtn, hint, expand\);/);
+  assert.match(dockSource, /bar\.append\(context, entry, pending, hint, workLocally, syncSettingsBtn, expand\);/);
   assert.match(dockSource, /workLocallyInput\.addEventListener\("change"/);
   assert.match(css, /\.cmd-work-locally \{/);
   assert.match(css, /\.cmd-work-locally\.is-checked \{/);
@@ -743,4 +745,288 @@ test('saving synced folders with only newly added folders downloads everything a
   assert.equal(completed[0].status, 'success');
   assert.match(completed[0].message, /2 files downloaded/i);
   assert.equal(completed[0].openFolderPath, LOCAL);
+});
+
+test('stale localProjectPath is rejected when missing on disk and triggers initial download', async () => {
+  const calls = [];
+  const downloaded = [];
+  const compareCalls = [];
+  const target = project({ workLocally: false, localProjectPath: LOCAL });
+  const dock = makeDock({ project: target });
+  const context = loadDockContext(dock, {
+    renderCommandDockItems: () => {},
+    startInitialProjectSyncDownload: async (proj) => {
+      downloaded.push(proj.id);
+      return true;
+    },
+    window: {
+      pywebview: {
+        api: {
+          get_local_project_copy_info: async (serverPath, localPath) => {
+            calls.push({ serverPath, localPath });
+            return { status: 'success', path: LOCAL, exists: false };
+          },
+          compare_project_timestamps: async () => {
+            compareCalls.push('compare');
+            return { status: 'error', message: 'Local project path does not exist.' };
+          },
+        },
+      },
+    },
+  });
+
+  assert.equal(await context.resolveProjectLocalFolder(target), '');
+  assert.deepEqual(calls, [{ serverPath: SERVER, localPath: LOCAL }]);
+  assert.equal(await context.setProjectWorkLocally(target, true), false);
+  assert.equal(target.workLocally, false);
+  assert.equal(context.saveCount, 0);
+
+  dock.workLocallyInput.checked = true;
+  await context.toggleCommandDockWorkLocally(true);
+  assert.deepEqual(downloaded, ['260243']);
+  assert.equal(compareCalls.length, 0);
+
+  // Sync check with downloadMissing falls back to initial download when local path is stale.
+  const syncDownloaded = [];
+  const syncCompareCalls = [];
+  const c = loadSyncScopeContext({
+    window: {
+      pywebview: {
+        api: {
+          get_local_project_copy_info: async () => ({ status: 'success', path: LOCAL, exists: false }),
+          compare_project_timestamps: async () => {
+            syncCompareCalls.push('compare');
+            return { status: 'error', message: 'Local project path does not exist.' };
+          },
+        },
+      },
+    },
+  });
+  c.startInitialProjectSyncDownload = async (proj) => {
+    syncDownloaded.push(proj.id);
+    return true;
+  };
+  assert.equal(
+    await c.runProjectSyncCheckActivity(target, { trigger: 'enable_local', downloadMissing: false }),
+    null
+  );
+  assert.equal(syncDownloaded.length, 0);
+  assert.equal(
+    await c.runProjectSyncCheckActivity(target, { trigger: 'scope_change', downloadMissing: true }),
+    null
+  );
+  assert.deepEqual(syncDownloaded, ['260243']);
+  assert.equal(syncCompareCalls.length, 0);
+});
+
+test('default sync scope includes all configured disciplines plus Xrefs', () => {
+  const c = loadSyncScopeContext({
+    userSettings: { discipline: ['Electrical', 'Mechanical'], activeDiscipline: 'Electrical' },
+    normalizeDisciplineList: (value) => (Array.isArray(value) ? value : [value]).filter(Boolean),
+    getActiveDiscipline: () => 'Electrical',
+  });
+  const scope = c.getDefaultProjectSyncScope();
+  assert.deepEqual(Array.from(scope.includedPaths), ['Electrical', 'Mechanical', 'Xrefs']);
+  assert.equal(scope.excludeArchiveFolders, true);
+});
+
+test('superseded sync check ignores stale success result and does not overwrite notice', async () => {
+  let resolveFirst;
+  let markFirstStarted;
+  const firstStarted = new Promise((resolve) => { markFirstStarted = resolve; });
+  let callCount = 0;
+  let nextActivityId = 0;
+  const target = project({ workLocally: true, localProjectPath: LOCAL });
+  const c = loadSyncScopeContext({
+    beginActivity: () => `sync-act-${++nextActivityId}`,
+    completeActivity: () => {},
+    failActivity: (_, details) => assert.fail(details.message),
+    window: {
+      pywebview: {
+        api: {
+          get_local_project_copy_info: async () => ({ status: 'success', path: LOCAL, exists: true }),
+          compare_project_timestamps: () => new Promise((resolve) => {
+            callCount += 1;
+            if (callCount === 1) {
+              resolveFirst = resolve;
+              markFirstStarted();
+            } else {
+              resolve({
+                status: 'success',
+                summary: 'equal',
+                recommendation: 'none',
+                serverToLocalCandidates: [],
+                localToServerCandidates: [],
+                conflictCandidateCount: 0,
+              });
+            }
+          }),
+          cancel_activity: async () => ({ status: 'success' }),
+        },
+      },
+    },
+  });
+
+  const firstRun = c.runProjectSyncCheckActivity(target, { trigger: 'enable_local' });
+  await firstStarted;
+  await c.runProjectSyncCheckActivity(target, { trigger: 'manual' });
+  resolveFirst({
+    status: 'success',
+    summary: 'server-newer',
+    recommendation: 'copy-to-local',
+    serverToLocalCandidates: [{ relativePath: 'Electrical\\STALE.dwg', changeType: 'newer', selectedByDefault: true }],
+    localToServerCandidates: [],
+    conflictCandidateCount: 0,
+  });
+  const firstOutcome = await firstRun;
+
+  assert.equal(firstOutcome.status, 'cancelled');
+  assert.equal(target.pendingSyncNotice, null);
+});
+
+test('partial sync keeps remaining unsynced changes in pendingSyncNotice', async () => {
+  const target = project({
+    workLocally: true,
+    localProjectPath: LOCAL,
+    pendingSyncNotice: {
+      summary: 'mixed',
+      recommendation: 'sync-to-server',
+      downloadCount: 1,
+      uploadCount: 1,
+      conflictCount: 0,
+      trigger: 'manual',
+      checkedAt: new Date().toISOString(),
+      message: 'Sync recommended.',
+    },
+  });
+  const context = loadContext({
+    db: [target],
+    beginActivity: () => 'sync-partial',
+    updateActivity: () => {},
+    completeActivity: () => {},
+    failActivity: (_, details) => assert.fail(details.message),
+    waitForToolTurn: async () => true,
+    renderProjectsPreservingExpandedDeliverables: () => {},
+    ACTIVITY_STATUS: { SUCCESS: 'success', WARNING: 'warning' },
+    openCopyProjectLocallyDialog: async () => ({
+      action: 'sync',
+      serverProjectPath: SERVER,
+      localProjectPath: LOCAL,
+      serverSelectedRelativePaths: ['Xrefs\\A-FP.dwg'],
+      localSelectedRelativePaths: [],
+      remainingComparison: {
+        summary: 'mixed',
+        recommendation: 'sync-to-server',
+        conflictCandidateCount: 0,
+        serverToLocalCandidates: [{ relativePath: 'Xrefs\\A-FP.dwg', selectedByDefault: true }],
+        localToServerCandidates: [{ relativePath: 'Electrical\\E01.dwg', selectedByDefault: true }],
+      },
+    }),
+    window: {
+      pywebview: {
+        api: {
+          preview_copy_project_locally: async () => ({ status: 'success', localProjectExists: true, localProjectPath: LOCAL }),
+          apply_local_project_manager_copy_to_local: async () => ({
+            status: 'success',
+            localProjectPath: LOCAL,
+            copiedFiles: [{ relativePath: 'Xrefs\\A-FP.dwg' }],
+            copiedFileCount: 1,
+            failedFileCount: 0,
+            blockedEntries: [],
+          }),
+        },
+      },
+    },
+  });
+  vm.runInContext([
+    'let localProjectManagerChoosing = false;',
+    'const projectSyncComparisonCache = new Map();',
+    ...[
+      'findProjectByNormalizedPath', 'getLocalProjectManagerLinkedProject',
+      'syncLocalProjectManagerProjectPath', 'getProjectSyncKey',
+      'normalizeProjectPendingSyncNotice', 'formatProjectSyncRecommendationMessage',
+      'buildProjectSyncNoticeFromComparison', 'setProjectPendingSyncNotice',
+      'refreshProjectSyncViews', 'runLocalProjectManager',
+    ].map((name) => extract(name)),
+  ].join('\n'), context);
+  context.updateCommandDockContext = () => {};
+
+  await context.runLocalProjectManager(context.buildProjectsTabToolLaunchContext(target));
+  assert.ok(target.pendingSyncNotice);
+  assert.equal(target.pendingSyncNotice.downloadCount, 0);
+  assert.equal(target.pendingSyncNotice.uploadCount, 1);
+});
+
+test('Open server project folder tool is registered in the deliverable tool menu', () => {
+  const context = vm.createContext({
+    getActiveDisciplineCategoryKey: () => 'electrical',
+  });
+  vm.runInContext(
+    [
+      extractConst('SHARED_TOOL_LAUNCH_REGISTRY'),
+      extract('getReadySharedToolLaunchEntries'),
+      extract('getDeliverableToolMenuEntries'),
+    ].join('\n'),
+    context
+  );
+  const entry = context.getDeliverableToolMenuEntries().find((item) => item.id === 'toolOpenServerFolder');
+  assert.ok(entry, 'toolOpenServerFolder should be in getDeliverableToolMenuEntries()');
+  assert.equal(entry.label, 'Open server project folder');
+  assert.equal(entry.menuLabel, 'Open server project folder');
+  assert.equal(entry.scope, 'project');
+  assert.equal(entry.category, 'general');
+});
+
+test('Open server project folder tool always opens the server path even while Work locally is on', async () => {
+  const calls = [];
+  const context = loadContext({
+    openProjectDirectory: async (target, kind) => {
+      calls.push({ target, kind });
+    },
+  });
+
+  const serverLaunch = context.buildProjectsTabToolLaunchContext(project(), { name: 'CD' });
+  assert.equal(context.launchSharedToolCard('toolOpenServerFolder', serverLaunch), true);
+
+  const localLaunch = context.buildProjectsTabToolLaunchContext(project({ workLocally: true }), { name: 'CD' });
+  assert.equal(context.launchSharedToolCard('toolOpenServerFolder', localLaunch), true);
+
+  const missingLocalLaunch = context.buildProjectsTabToolLaunchContext(
+    project({ workLocally: true, localProjectPath: '' }),
+    { name: 'CD' }
+  );
+  assert.equal(context.launchSharedToolCard('toolOpenServerFolder', missingLocalLaunch), true);
+
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.kind, 'server');
+    assert.equal(call.target.path, SERVER);
+  }
+  assert.equal(context.toasts.length, 0);
+});
+
+test('Open server project folder tool shows a toast and never opens a local path when server path is empty', async () => {
+  const calls = [];
+  const context = loadContext({
+    openProjectDirectory: async (target, kind) => {
+      calls.push({ target, kind });
+    },
+  });
+
+  const localOnlyLaunch = context.buildProjectsTabToolLaunchContext(
+    project({ path: '', workLocally: true, localProjectPath: LOCAL }),
+    { name: 'CD' }
+  );
+  const result = await context.openServerProjectFolder(localOnlyLaunch);
+  assert.equal(result, false);
+  assert.equal(calls.length, 0);
+  assert.equal(context.toasts.length, 1);
+  assert.match(context.toasts[0].message, /no server project path/i);
+
+  const emptyResult = await context.openServerProjectFolder(null);
+  assert.equal(emptyResult, false);
+  assert.equal(calls.length, 0);
+  assert.equal(context.toasts.length, 2);
+  assert.match(context.toasts[1].message, /select a project first/i);
 });

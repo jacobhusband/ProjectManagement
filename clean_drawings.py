@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -16,7 +17,7 @@ import threading
 import time
 import uuid
 
-import fitz
+import pdf_engine
 from clean_cache import (
     StageCache,
     build_dependency_hashes,
@@ -166,44 +167,292 @@ def _find_titleblock_candidates(root):
     return candidates
 
 
-def discover(project, notify=lambda message: None):
-    notify('Finding electrical drawings and titleblock candidates…')
-    root = Path(project).resolve(strict=True)
-    electrical = next((p for p in root.iterdir() if p.is_dir() and p.name.lower() == 'electrical'), None)
-    drawings = sorted(p for p in electrical.glob('*') if p.is_file() and p.suffix.lower() == '.dwg') if electrical else []
-    candidates = _find_titleblock_candidates(root)
-    pdfs = []
-    notify('Finding published PDFs and checksets…')
-    for folder in [root / 'PDF', (electrical / 'Checkset') if electrical else root / 'Electrical' / 'Checkset']:
-        if folder.is_dir():
-            pdfs.extend(
-                p for p in folder.rglob('*')
-                if p.is_file() and p.suffix.lower() == '.pdf' and _inside(p, root, resolved_root=root)
-            )
-    sizes = []
-    for pdf in sorted(pdfs, key=lambda p: p.stat().st_mtime, reverse=True)[:25]:
-        notify(f'Reading PDF sheet sizes: {pdf.name}')
+DISCIPLINES = ('Electrical', 'Mechanical', 'Plumbing')
+
+
+def _normalize_discipline(discipline):
+    lookup = {name.casefold(): name for name in DISCIPLINES}
+    return lookup.get(str(discipline or '').strip().casefold(), 'Electrical')
+
+
+def _discipline_folder(root, discipline, discipline_folder=None):
+    """The discipline's drawing folder inside the project, or None.
+
+    A folder resolved by the app (for example one confirmed in the AutoCAD ribbon)
+    is used when it is inside the project; otherwise the child folder named for
+    the discipline.
+    """
+    if discipline_folder:
         try:
-            if pdf.stat().st_size > 150 * 1024 * 1024:
-                continue
-            with fitz.open(pdf) as doc:
-                seen = set()
-                for index in range(min(len(doc), 100)):
-                    rect = doc[index].rect  # Includes page rotation; preserve landscape/portrait.
-                    width, height = round(rect.width / 72, 3), round(rect.height / 72, 3)
-                    short, long = sorted((width, height))
-                    if not any(abs(short - a) <= 0.5 and abs(long - b) <= 0.5
-                               for a, b in ((22, 34), (24, 36), (30, 42), (36, 48))):
-                        continue
-                    if (width, height) in seen:
-                        continue
-                    seen.add((width, height))
-                    sizes.append({'pdf': str(pdf.relative_to(root)), 'page': index + 1,
-                                  'width': width, 'height': height})
-        except Exception:
+            folder = Path(discipline_folder).resolve(strict=True)
+        except OSError:
+            folder = None
+        if folder is not None and folder.is_dir() and folder != root and _inside(folder, root, resolved_root=root):
+            return folder
+    name = discipline.casefold()
+    return next((p for p in root.iterdir() if p.is_dir() and p.name.casefold() == name), None)
+
+
+_STANDARD_SHEET_SIZES = ((22, 34), (24, 36), (30, 42), (36, 48))
+_MAX_PDF_SIZE_BYTES = 150 * 1024 * 1024
+_MAX_PDF_PAGES_TO_SCAN = 100
+_MAX_PDFS_TO_INSPECT = 5
+_MAX_PDF_SCAN_DEPTH = 4
+_MAX_SUBDIRS_TO_VISIT = 12
+_ISSUE_DATE_RE = re.compile(r'(?<!\d)(\d{4})([.\-_ ])(\d{1,2})\2(\d{1,2})(?!\d)')
+_SHEET_PREFIX_RE = re.compile(r'^[empgacs]-?\d{1,3}(?:[.\-_]\d+)?(?:$|[\s\-_])', re.IGNORECASE)
+_DISCIPLINE_TOKENS = {
+    'Electrical': frozenset({'electrical', 'elec'}),
+    'Mechanical': frozenset({'mechanical', 'mech', 'hvac'}),
+    'Plumbing': frozenset({'plumbing', 'plbg', 'plumb'}),
+}
+_COMBINED_DISCIPLINE_TOKENS = {
+    'Electrical': frozenset({'mep', 'mepf'}),
+    'Mechanical': frozenset({'mep', 'mepf', 'mp'}),
+    'Plumbing': frozenset({'mep', 'mepf', 'mp'}),
+}
+_NON_DRAWING_DIR_NAMES = frozenset({
+    'cad', 'archive', 'archived', 'old', 'superseded', 'forms',
+    'calculations', 'calcs', 'specs', 'specifications', 'transmittals',
+    'correspondence', 'energy forms', 'title 24', 'product literature',
+    'cutsheets', 'cut sheets',
+})
+_NON_DRAWING_KEYWORDS = (
+    'permit appl', 'application', 'transmittal', 'calculation', 'load calc',
+    'title 24', 'title24', 't24', 'comcheck', 'energy form', 'energy compliance',
+    'panel schedule', 'specification', 'narrative', 'invoice', 'proposal',
+    'cutsheet', 'cut sheet', 'checklist', 'letter', 'memo',
+)
+
+
+def _parse_issue_date(name):
+    match = _ISSUE_DATE_RE.search(str(name or '').strip())
+    if not match:
+        return None
+    year, month, day = int(match.group(1)), int(match.group(3)), int(match.group(4))
+    if not 1990 <= year <= 2100:
+        return None
+    try:
+        return datetime(year, month, day).toordinal()
+    except ValueError:
+        return None
+
+
+def _is_non_drawing_dir(name):
+    low = str(name or '').strip().lower()
+    return (
+        low.startswith('_')
+        or low in _NON_DRAWING_DIR_NAMES
+        or 'permit appl' in low
+        or 'application form' in low
+    )
+
+
+def _is_non_drawing_pdf(stem):
+    normalized = re.sub(r'[_\-.]+', ' ', str(stem or '').lower())
+    return any(kw in normalized for kw in _NON_DRAWING_KEYWORDS)
+
+
+def _discipline_flags(name, discipline):
+    tokens = set(re.findall(r'[a-z0-9]+', str(name or '').lower()))
+    active_tokens = _DISCIPLINE_TOKENS.get(discipline, frozenset())
+    combined_tokens = _COMBINED_DISCIPLINE_TOKENS.get(discipline, frozenset())
+    other_tokens = frozenset().union(*(v for k, v in _DISCIPLINE_TOKENS.items() if k != discipline))
+    return (
+        bool(tokens & active_tokens),
+        bool(tokens & combined_tokens),
+        bool(tokens & other_tokens),
+    )
+
+
+def _is_single_sheet_pdf(stem):
+    return bool(_SHEET_PREFIX_RE.match(str(stem or '').strip()))
+
+
+def _read_pdf_sheet_sizes(pdf, root):
+    dimensions = pdf_engine.get_pages_dimensions(pdf, max_pages=_MAX_PDF_PAGES_TO_SCAN)
+    sizes = []
+    seen = set()
+    for index, (pw, ph) in enumerate(dimensions):
+        width, height = round(pw / 72, 3), round(ph / 72, 3)
+        short, long = sorted((width, height))
+        if not any(abs(short - a) <= 0.5 and abs(long - b) <= 0.5
+                   for a, b in _STANDARD_SHEET_SIZES):
             continue
+        if (width, height) in seen:
+            continue
+        seen.add((width, height))
+        sizes.append({'pdf': str(pdf.relative_to(root)), 'page': index + 1,
+                      'width': width, 'height': height})
+    return sizes
+
+
+def _discover_pdf_sizes(root, folder, discipline, notify=lambda message: None, cancel_event=None):
+    notify('Finding published PDFs and checksets…')
+    heap = []
+    visited_dirs = set()
+    inspected_paths = set()
+
+    def scan_dir(dir_path, depth, inherited_date, is_published,
+                 parent_non_drawing, parent_active_disc, parent_other_disc):
+        _check_cancelled(cancel_event)
+        try:
+            with os.scandir(dir_path) as it:
+                for entry in it:
+                    _check_cancelled(cancel_event)
+                    try:
+                        is_dir = entry.is_dir()
+                        is_file = False if is_dir else entry.is_file()
+                        if not is_dir and not is_file:
+                            continue
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    entry_path = Path(entry.path)
+                    mtime = st.st_mtime
+                    if is_dir:
+                        if depth >= _MAX_PDF_SCAN_DEPTH:
+                            continue
+                        own_date = _parse_issue_date(entry.name)
+                        eff_date = own_date if own_date is not None else inherited_date
+                        non_drawing = 1 if (parent_non_drawing or _is_non_drawing_dir(entry.name)) else 0
+                        has_active, has_combined, has_other = _discipline_flags(entry.name, discipline)
+                        other_disc = 1 if ((has_other or parent_other_disc) and not has_active and not has_combined) else 0
+                        active_disc = 0 if (has_active or parent_active_disc) else 1
+                        has_no_date = 0 if eff_date is not None else 1
+                        day_key = eff_date if eff_date is not None else int(mtime // 86400)
+                        key = (
+                            non_drawing,
+                            other_disc,
+                            has_no_date,
+                            -day_key,
+                            0 if is_published else 1,
+                            depth + 1,
+                            active_disc,
+                            0,
+                            1,
+                            -mtime,
+                            0,
+                            str(entry_path).casefold(),
+                        )
+                        payload = (
+                            'dir',
+                            entry_path,
+                            depth + 1,
+                            eff_date,
+                            is_published,
+                            bool(non_drawing),
+                            active_disc == 0,
+                            other_disc == 1,
+                        )
+                        heapq.heappush(heap, (key, payload))
+                    elif entry.name.lower().endswith('.pdf'):
+                        if not (0 < st.st_size <= _MAX_PDF_SIZE_BYTES):
+                            continue
+                        stem = entry_path.stem
+                        own_date = _parse_issue_date(stem)
+                        eff_date = own_date if own_date is not None else inherited_date
+                        non_drawing = 1 if (parent_non_drawing or _is_non_drawing_pdf(stem)) else 0
+                        has_active, has_combined, has_other = _discipline_flags(stem, discipline)
+                        other_disc = 1 if ((has_other or parent_other_disc) and not has_active and not has_combined) else 0
+                        active_disc = 0 if (has_active or parent_active_disc) else 1
+                        single_sheet = 1 if _is_single_sheet_pdf(stem) else 0
+                        has_no_date = 0 if eff_date is not None else 1
+                        day_key = eff_date if eff_date is not None else int(mtime // 86400)
+                        key = (
+                            non_drawing,
+                            other_disc,
+                            has_no_date,
+                            -day_key,
+                            0 if is_published else 1,
+                            depth,
+                            active_disc,
+                            single_sheet,
+                            0,
+                            -mtime,
+                            -st.st_size,
+                            str(entry_path).casefold(),
+                        )
+                        heapq.heappush(heap, (key, ('pdf', entry_path)))
+        except OSError:
+            return
+
+    seeds = [
+        (root / 'PDF', True),
+        ((folder / 'Checkset') if folder else root / discipline / 'Checkset', False),
+    ]
+    for seed_dir, is_published in seeds:
+        if not seed_dir.is_dir() or not _inside(seed_dir, root, resolved_root=root):
+            continue
+        try:
+            resolved_dir = seed_dir.resolve()
+        except OSError:
+            continue
+        dir_key = str(resolved_dir).casefold()
+        if dir_key in visited_dirs:
+            continue
+        visited_dirs.add(dir_key)
+        scan_dir(resolved_dir, 0, None, is_published, False, False, False)
+
+    inspected = 0
+    visited_subdirs = 0
+    while heap and inspected < _MAX_PDFS_TO_INSPECT:
+        _check_cancelled(cancel_event)
+        _, payload = heapq.heappop(heap)
+        kind = payload[0]
+        if kind == 'dir':
+            if visited_subdirs >= _MAX_SUBDIRS_TO_VISIT:
+                continue
+            _, dir_path, depth, eff_date, is_published, non_drawing, active_disc, other_disc = payload
+            if not _inside(dir_path, root, resolved_root=root):
+                continue
+            try:
+                resolved_dir = dir_path.resolve()
+            except OSError:
+                continue
+            dir_key = str(resolved_dir).casefold()
+            if dir_key in visited_dirs:
+                continue
+            visited_dirs.add(dir_key)
+            visited_subdirs += 1
+            scan_dir(resolved_dir, depth, eff_date, is_published, non_drawing, active_disc, other_disc)
+        else:
+            pdf_path = payload[1]
+            if not _inside(pdf_path, root, resolved_root=root):
+                continue
+            try:
+                resolved_pdf = pdf_path.resolve()
+            except OSError:
+                continue
+            pdf_key = str(resolved_pdf).casefold()
+            if pdf_key in inspected_paths:
+                continue
+            inspected_paths.add(pdf_key)
+            inspected += 1
+            notify(f'Reading PDF sheet sizes: {resolved_pdf.name}')
+            try:
+                sizes = _read_pdf_sheet_sizes(resolved_pdf, root)
+            except Exception:
+                continue
+            if sizes:
+                return sizes
+    return []
+
+
+def discover(project, notify=lambda message: None, discipline='Electrical', discipline_folder=None,
+             cancel_event=None):
+    _check_cancelled(cancel_event)
+    discipline = _normalize_discipline(discipline)
+    notify(f'Finding {discipline.lower()} drawings and titleblock candidates…')
+    root = Path(project).resolve(strict=True)
+    folder = _discipline_folder(root, discipline, discipline_folder)
+    drawings = sorted(p for p in folder.glob('*') if p.is_file() and p.suffix.lower() == '.dwg') if folder else []
+    candidates = _find_titleblock_candidates(root)
+    sizes = _discover_pdf_sizes(root, folder, discipline, notify=notify, cancel_event=cancel_event)
     return {'project': str(root), 'drawings': [str(p.relative_to(root)) for p in drawings],
-            'titleblocks': [str(p.relative_to(root)) for p in candidates], 'sizes': sizes}
+            'titleblocks': [str(p.relative_to(root)) for p in candidates], 'sizes': sizes,
+            'discipline': discipline,
+            'disciplineFolder': str(folder.relative_to(root)) if folder else ''}
 
 
 def _pe_major_version(path):
@@ -283,11 +532,9 @@ def plugin_for(acad, *, project_setup=False):
     if compatible(bundled):
         return bundled
     plugins = Path(os.environ.get('APPDATA', '')) / 'Autodesk' / 'ApplicationPlugins'
-    # Plugin releases after v0.3.0 ship one combined bundle; earlier ones a bundle per plugin.
-    for bundle in ('ElectricalCommands.bundle', 'ElectricalCommands.CleanCADCommands.bundle'):
-        dll = plugins / bundle / 'Contents' / framework / WORKER_DLL
-        if compatible(dll):
-            return dll
+    dll = plugins / 'AciesRibbon.bundle' / 'Contents' / framework / WORKER_DLL
+    if compatible(dll):
+        return dll
     if project_setup:
         raise FileNotFoundError('Start Project requires a CAD worker with setup-inspect and setup-apply support.')
     raise FileNotFoundError(
@@ -295,10 +542,12 @@ def plugin_for(acad, *, project_setup=False):
         'or run build-config/fetch_clean_cad_worker.py when running from source.')
 
 
-def preview(project, acad, notify=lambda message: None, cancel_event=None):
+def preview(project, acad, notify=lambda message: None, cancel_event=None,
+            discipline='Electrical', discipline_folder=None):
     """Read actual paper-space references before asking the user to choose."""
     _check_cancelled(cancel_event)
-    result = discover(project, notify=notify)
+    result = discover(project, notify=notify, discipline=discipline, discipline_folder=discipline_folder,
+                      cancel_event=cancel_event)
     _check_cancelled(cancel_event)
     if not result['drawings'] or not result['titleblocks']:
         return result
@@ -558,6 +807,7 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
     if not _run_lock.acquire(blocking=False):
         raise RuntimeError('A Clean Drawings job is already running.')
     workspace = None
+    pending_delivery = None
     notify_lock = threading.Lock()
     cleanup_threads = []
     # Combine user cancellation with internal fail-fast abort so sibling parallel
@@ -589,7 +839,7 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         titleblock = _selected(root, selection['titleblock'])
         drawings = list(dict.fromkeys(_selected(root, p) for p in selection['drawings']))
         if not drawings or titleblock in drawings:
-            raise ValueError('Select electrical drawings separately from the titleblock.')
+            raise ValueError('Select the drawings separately from the titleblock.')
         width, height = float(selection['width']), float(selection['height'])
         if not all(math.isfinite(v) and 0 < v <= 1000 for v in (width, height)):
             raise ValueError('Enter valid sheet dimensions in CAD units.')
@@ -627,8 +877,7 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         for record in scan.get('pdfs', []):
             source = record['Resolved']
             if source not in page_counts:
-                with fitz.open(source) as document:
-                    page_counts[source] = None if document.needs_pass else document.page_count
+                page_counts[source] = None if pdf_engine.is_encrypted(source) else pdf_engine.page_count(source)
             page = str(record.get('Page') or '')
             if page_counts[source] is not None and page.isdecimal() and int(page) > page_counts[source]:
                 missing_media.append(dict(record, Kind=f'PDF page {page}'))
@@ -668,13 +917,11 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                     # PDFIMPORT omits annotations, so bake markups and form entries into the staged
                     # copy's page content. Layers and passwords have no faithful conversion: refuse.
                     baked = target.with_name(target.stem + '.baked.pdf')
-                    with fitz.open(target) as document:
-                        if document.needs_pass or document.get_ocgs():
-                            raise RuntimeError(f'PDF contains optional layers or requires a password. Flatten a working PDF before cleanup: {source}')
-                        if any(page.first_annot or page.first_widget for page in document):
-                            safe_notify(f'Flattening PDF markups and form fields in the working copy: {source.name}')
-                            document.bake()
-                            document.save(baked, garbage=3, deflate=True)
+                    if pdf_engine.is_encrypted(target) or pdf_engine.has_ocgs(target):
+                        raise RuntimeError(f'PDF contains optional layers or requires a password. Flatten a working PDF before cleanup: {source}')
+                    if pdf_engine.has_annots_or_widgets(target):
+                        safe_notify(f'Flattening PDF markups and form fields in the working copy: {source.name}')
+                        pdf_engine.bake_pdf(target, baked)
                     if baked.exists():
                         os.replace(baked, target)
                 media_copies[str(source)] = str(target)
@@ -783,7 +1030,45 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         all_sheets_cached = len(cached_sheet_outputs) == len(drawings)
         all_orig_cached = review_mode != 'full' or len(cached_orig_by_drawing) == len(drawings)
         all_ref_cached = review_mode == 'none' or len(cached_ref_by_drawing) == len(drawings)
-        needs_staged_cad_work = not (cached_title_result is not None and all_sheets_cached and all_orig_cached and all_ref_cached)
+        base_all_cached = cached_title_result is not None and all_sheets_cached and all_orig_cached and all_ref_cached
+
+        # Convert attachments before the Original plot: headless plotting omits raster
+        # images, so plotting first would show converted logos as unexpected changes.
+        owners = sorted({record['Owner'] for record in scan.get('pdfs', []) + scan.get('images', []) + missing_media})
+        proxy_targets = [record for record in scan['proxies'] if record['File'] not in selected]
+
+        # When every downstream output is cached, verify the separate metadata entries
+        # upfront before deciding to skip `prepare`. That prevents a pruned `*-meta`
+        # entry (or an XREF/titleblock media owner) from invoking a worker against
+        # un-prepared staged copies whose paths still point at project originals.
+        cached_media_meta = {}
+        cached_mark_removal = None
+        cached_proxy_meta = {}
+        all_media_meta_cached = True
+        all_marks_meta_cached = True
+        all_proxy_meta_cached = True
+        if stage_cache is not None and base_all_cached:
+            for owner in owners:
+                media_key = stage_key('embed-media', {'dep': dep_hashes[owner]})
+                meta = stage_cache.get_json('embed-media-meta', media_key)
+                if meta is not None:
+                    cached_media_meta[owner] = meta
+                else:
+                    all_media_meta_cached = False
+            cached_mark_removal = stage_cache.get_json('titleblock-marks-meta', tb_marks_key)
+            all_marks_meta_cached = cached_mark_removal is not None
+            for record in proxy_targets:
+                file_key = record['File']
+                px_key = stage_key('strip-proxies', {'dep': dep_hashes[file_key]})
+                meta = stage_cache.get_json('strip-proxies-meta', px_key)
+                if meta is not None:
+                    cached_proxy_meta[file_key] = meta
+                else:
+                    all_proxy_meta_cached = False
+
+        needs_staged_cad_work = not (
+            base_all_cached and all_media_meta_cached and all_marks_meta_cached and all_proxy_meta_cached
+        )
 
         if needs_staged_cad_work:
             safe_notify('Redirecting references to the local working copies…')
@@ -846,13 +1131,11 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                                         cancel_event=cancel_event, abort_event=abort_event)
             return [record for page_list in per_drawing for record in page_list]
 
-        # Convert attachments before the Original plot: headless plotting omits raster
-        # images, so plotting first would show converted logos as unexpected changes.
-        owners = sorted({record['Owner'] for record in scan.get('pdfs', []) + scan.get('images', []) + missing_media})
-
         def _owner_downstream_fully_cached(owner):
             if stage_cache is None:
                 return False
+            if base_all_cached:
+                return True
             if incoming_xrefs.get(owner):
                 return False
             if owner not in selected:
@@ -868,8 +1151,11 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         def convert_media_owner(idx, owner):
             index = idx + 1
             media_key = stage_key('embed-media', {'dep': dep_hashes[owner]}) if stage_cache is not None else None
-            # Leaf sheet whose downstream stages are already cached only needs its audit metadata.
-            if stage_cache is not None and _owner_downstream_fully_cached(owner):
+            # Leaf sheet (or any owner when every downstream output is cached) only needs its audit metadata.
+            if owner in cached_media_meta:
+                safe_notify(f'Reused cached media conversion {index} of {len(owners)}: {Path(owner).name}')
+                return {'drawing': owner, 'validation': cached_media_meta[owner]}
+            if stage_cache is not None and not base_all_cached and _owner_downstream_fully_cached(owner):
                 cached_meta = stage_cache.get_json('embed-media-meta', media_key)
                 if cached_meta is not None:
                     safe_notify(f'Reused cached media conversion {index} of {len(owners)}: {Path(owner).name}')
@@ -911,8 +1197,10 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                                      pre_cached=cached_orig_by_drawing)
         staged_titleblock = Path(copies[str(titleblock)])
         unmarked = workspace / 'titleblock-without-marks.dwg'
-        mark_removal = None
-        if stage_cache is not None and all_ref_cached and cached_title_result is not None:
+        mark_removal = cached_mark_removal
+        if mark_removal is not None:
+            safe_notify('Reused cached titleblock stamp/signature removal…')
+        elif stage_cache is not None and not base_all_cached and all_ref_cached and cached_title_result is not None:
             mark_removal = stage_cache.get_json('titleblock-marks-meta', tb_marks_key)
             if mark_removal is not None:
                 safe_notify('Reused cached titleblock stamp/signature removal…')
@@ -941,13 +1229,14 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
         # Core Console cannot bind an XREF holding add-on objects it has no enabler for
         # (Express Tools ARCTEXT, Civil 3D settings). Strip them from the staged XREF copies
         # after the reference plots, so the comparison checks that nothing visible changed.
-        proxy_targets = [record for record in scan['proxies'] if record['File'] not in selected]
-
         def strip_proxy_xref(_, record):
             file_key = record['File']
             staged = Path(copies[file_key])
             px_key = stage_key('strip-proxies', {'dep': dep_hashes[file_key]}) if stage_cache is not None else None
-            if stage_cache is not None and all_sheets_cached and cached_title_result is not None:
+            if file_key in cached_proxy_meta:
+                safe_notify(f'Reused cached proxy removal: {staged.name}')
+                return dict(cached_proxy_meta[file_key], drawing=file_key)
+            if stage_cache is not None and not base_all_cached and all_sheets_cached and cached_title_result is not None:
                 cached_removed = stage_cache.get_json('strip-proxies-meta', px_key)
                 if cached_removed is not None:
                     safe_notify(f'Reused cached proxy removal: {staged.name}')
@@ -1091,7 +1380,9 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
             stamp += '_REVIEW_REQUIRED'
         pending = destination_root / ('.incomplete-' + stamp)
         pending.mkdir()
+        pending_delivery = pending
         def deliver_one(_, item):
+            _check_cancelled(cancel_event)
             source, relative = item
             destination = pending / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -1100,9 +1391,12 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                 raise RuntimeError(f'Output copy verification failed: {destination}')
         _run_parallel(outputs, deliver_one, max_workers=min(8, max(2, worker_pool_size)),
                       cancel_event=cancel_event, abort_event=abort_event)
+        _check_cancelled(cancel_event)
         (pending / 'cleanup-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+        _check_cancelled(cancel_event)
         destination = destination_root / stamp
         pending.rename(destination)
+        pending_delivery = None
         # Remove only the unique local directory created by this invocation.
         cleanup_warning = ''
         media_warning = ''
@@ -1122,12 +1416,18 @@ def run(project, selection, acad, notify=lambda message: None, worker=run_worker
                 'comparisonStatus': comparison['status'], 'reviewMode': review_mode,
                 'stageCache': stage_cache.stats() if stage_cache is not None else None}
     except (CancelledError, ComparisonCancelledError):
+        if pending_delivery is not None:
+            shutil.rmtree(pending_delivery, ignore_errors=True)
         if workspace is not None:
             shutil.rmtree(workspace, ignore_errors=True)
         raise CancelledError('Clean Drawings cancelled.')
     except Exception as exc:
         raise RuntimeError(str(exc) + (f'\nWorking files and logs retained at: {workspace}' if workspace else '')) from exc
     finally:
+        join_deadline = time.monotonic() + 15.0
         for thread in cleanup_threads:
-            thread.join(timeout=15)
+            remaining = join_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            thread.join(timeout=remaining)
         _run_lock.release()

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image
-import pymupdf
+import pdf_engine
 
 import review_context as context
 from submittal_reviews import ReviewQueue
@@ -23,9 +23,7 @@ class ReferenceTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.source = self.root / "question.pdf"
-        with pymupdf.open() as doc:
-            doc.new_page().insert_text((30, 30), "Can we reuse panel LP?")
-            doc.save(self.source)
+        self.source.write_bytes(pdf_engine.text_to_pdf_bytes("Can we reuse panel LP?"))
         self.plan = self.root / "Electrical set.pdf"
         self.plan.write_bytes(b"plan")
 
@@ -58,7 +56,7 @@ class ReferenceTests(unittest.TestCase):
                 payload = post.call_args.kwargs["json"]
                 self.assertEqual(payload["model"], "gemini-decision-2")
                 prompt = payload["input"][0]["text"]
-                self.assertIn(context.GUIDANCE[kind], prompt)
+                self.assertIn(context.guidance_for(kind), prompt)
                 self.assertNotIn("question.pdf", prompt)
                 self.assertNotIn("invoice", prompt)
                 self.assertNotIn(str(self.home), prompt)
@@ -130,3 +128,49 @@ class ReferenceTests(unittest.TestCase):
         found = context.suggest_submittals(str(self.root), "Lighting Fixtures", [])
         self.assertEqual([f["path"] for f in found["files"]], [str(pkg)])
         self.assertEqual(found["selected"], str(pkg))
+
+    def test_mechanical_discipline_classifies_and_selects_mechanical_sets(self):
+        mech = self.root / "PDF" / "2026-04-01 M2.1 Mechanical Plan.pdf"
+        mech.parent.mkdir(parents=True)
+        mech.write_bytes(b"mech")
+        mep = self.root / "MEP set.pdf"
+        mep.write_bytes(b"mep")
+
+        rows, _ = context.inventory(self.root, [self.source], "Mechanical")
+        kinds = {Path(r["path"]).name: r["kind"] for r in rows}
+        self.assertEqual(kinds[mech.name], "Mechanical")
+        self.assertEqual(kinds[self.plan.name], "Electrical")
+        self.assertEqual(kinds[mep.name], "Mechanical")
+        # Electrical stays the default, and a combined MEP set follows the active discipline.
+        rows, _ = context.inventory(self.root, [self.source])
+        self.assertEqual({Path(r["path"]).name: r["kind"] for r in rows}[mep.name], "Electrical")
+
+        picked = context.select(str(self.root), "Submittal", "", [self.source], "", "https://example.invalid",
+                                discipline="Mechanical")
+        picked_kinds = {f["kind"] for f in picked["files"]}
+        self.assertIn("Mechanical", picked_kinds)
+        self.assertNotIn("Electrical", picked_kinds)
+        self.assertIn("mechanical plans", context.guidance_for("Submittal", "Mechanical"))
+        self.assertIn("equipment schedules", context.guidance_for("Plan Check", "Mechanical"))
+
+    @patch("review_context.requests.post")
+    def test_plumbing_prompt_names_the_discipline(self, post):
+        post.return_value.__enter__.return_value.json.return_value = {
+            "answers": {"ref_0": {"choice": "skip", "confidence": .9}}}
+        context.select(str(self.root), "RFI", "", [self.source], "key", "https://example.invalid",
+                       discipline="Plumbing")
+        prompt = post.call_args.kwargs["json"]["input"][0]["text"]
+        self.assertIn("plumbing and architectural sets", prompt)
+        self.assertNotIn("electrical and architectural", prompt)
+
+    def test_submittals_in_the_active_discipline_folder_rank_first(self):
+        elec = self.root / "Submittals" / "Electrical" / "Pump Submittal.pdf"
+        plumb = self.root / "Submittals" / "Plumbing" / "Pump Submittal.pdf"
+        for path, stamp in ((elec, 1800000000), (plumb, 1700000000)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"pdf")
+            os.utime(path, (stamp, stamp))
+        found = context.suggest_submittals(str(self.root), "Pump", [], discipline="Plumbing")
+        self.assertEqual(found["files"][0]["path"], str(plumb))
+        found = context.suggest_submittals(str(self.root), "Pump", [])
+        self.assertEqual(found["files"][0]["path"], str(elec))

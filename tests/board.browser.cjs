@@ -27,32 +27,45 @@ const { chromium } = require("playwright");
           open_path: async path => { window.openedFolders.push(path); return { status: "success" }; },
           open_project_directory: async kind => { window.openedFolders.push(kind); return { status: "success" }; },
           get_tasks: async () => rows,
-          get_user_settings: async () => ({ onboardingComplete: true, showSetupHelp: false }),
+          get_user_settings: async () => ({ onboardingComplete: true, showSetupHelp: false, hideEmptyProjectColumns: true }),
         }, { get: (api, key) => api[key] || (async () => ({ status: "success" })) }) };
         window.dispatchEvent(new Event("pywebviewready"));
       });
     });
     await page.goto(pathToFileURL(process.cwd() + "/index.html").href);
     await page.locator("#tbody .reg-row").first().waitFor();
-    await page.evaluate(() => { hideEmptyProjectColumns = true; });
     await page.click("#viewToggleCard");
     const board = page.locator("#projectsCardView");
     const card = board.locator(".plate-card").first();
     await card.waitFor();
-    const location = id => board.locator(`[data-deliverable-id="${id}"] .plate-location`);
+    const byId = id => board.locator(`[data-deliverable-id="${id}"]`);
+    const notes = id => byId(id).locator(".plate-notes");
+    const sync = id => byId(id).locator(".plate-sync-toggle");
     assert.equal(await page.locator(".cmd-work-locally").isVisible(), false);
-    await location("dlv_0").getByRole("button", { name: "Local" }).click();
+    assert.equal(await notes("dlv_0").textContent(), "0");
+    await notes("dlv_0").click();
+    await page.fill("#projectNotesTextarea", "First line\n\n   \nSecond line\nThird line\n");
+    await page.click("#projectNotesSaveBtn");
     for (const id of ["dlv_0", "dlv_second", "dlv_1"]) {
-      assert.equal(await location(id).locator('[aria-pressed="true"]').textContent(), id === "dlv_1" ? "S" : "L");
+      assert.equal(await notes(id).textContent(), id === "dlv_1" ? "0" : "3");
     }
-    const firstTitle = board.locator('[data-deliverable-id="dlv_0"] .plate-title');
+    await notes("dlv_second").click();
+    await page.fill("#projectNotesTextarea", "Unsaved edit");
+    await page.click("#projectNotesCancelBtn");
+    assert.equal(await notes("dlv_0").textContent(), "3");
+    await byId("dlv_0").hover();
+    await sync("dlv_0").click();
+    for (const id of ["dlv_0", "dlv_second", "dlv_1"]) {
+      assert.equal(await sync(id).getAttribute("aria-pressed"), String(id !== "dlv_1"));
+    }
+    const firstTitle = byId("dlv_0").locator(".plate-title");
     await firstTitle.click();
-    await location("dlv_second").getByRole("button", { name: "Server" }).click();
+    await sync("dlv_second").click();
     await firstTitle.press("Enter");
     await firstTitle.click({ button: "right" });
     await page.getByRole("button", { name: "Open server folder", exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.openedFolders), ["local", "C:\\Server\\260500", "C:\\Server\\260500"]);
-    assert.equal(await location("dlv_0").locator('[aria-pressed="true"]').textContent(), "S");
+    assert.equal(await sync("dlv_0").getAttribute("aria-pressed"), "false");
     const headers = () => board.locator(".kanban-column__header").evaluateAll(
       nodes => nodes.map(node => node.getBoundingClientRect().top));
     const top = await headers();
@@ -70,6 +83,8 @@ const { chromium } = require("playwright");
     let previous = Infinity;
     for (const density of ["comfortable", "compact", "minimal"]) {
       await page.selectOption("#boardDensity", density);
+      assert.equal(await notes("dlv_second").evaluate(node => getComputedStyle(node).opacity), "1");
+      assert.equal(await notes("dlv_second").textContent(), "3");
       const height = (await card.boundingBox()).height;
       assert.ok(height < previous);
       previous = height;

@@ -638,6 +638,263 @@ Write-Output ("BADDEL=" + $v2.Success)
             self.assertIn(f"PREFLIGHT\t{host1}\t0", pf_text)
             self.assertIn(f"PREFLIGHT\t{host2}\t0", pf_text)
 
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell tests are Windows-only")
+    def test_review_fixes_scoping_encoding_relaunch_clear_button_and_patterns(self):
+        ps_text = UNIFIED_SCRIPT.read_text(encoding="utf-8")
+        # Fast worker .scr files must preserve non-ASCII TEMP/LOCALAPPDATA paths.
+        self.assertNotIn("-Encoding ASCII", ps_text)
+        self.assertIn("Set-Content -LiteralPath $fastScanScrPath -Value ($fastScanScript -join \"`r`n\") -Encoding Default", ps_text)
+        self.assertIn("Set-Content -LiteralPath $fastUpdateScrPath -Value ($fastUpdateScript -join \"`r`n\") -Encoding Default", ps_text)
+        # STA relaunch uses native invocation so paths with spaces and PROGRESS stdout stay intact.
+        self.assertIn("& $ps @argsList", ps_text)
+        self.assertIn("exit $LASTEXITCODE", ps_text)
+        self.assertNotIn("Start-Process -FilePath $ps -ArgumentList $argsList", ps_text)
+        # Clear button only affects visible editable selected rows.
+        self.assertIn(
+            "foreach ($row in @($grid.SelectedRows | Where-Object { $_.Visible -and $null -ne $_.Tag -and $_.Tag.Editable }))",
+            ps_text,
+        )
+        # LOCKED_IN_AUTOCAD during FastUpdate fails directly instead of falling back to LISP.
+        self.assertIn('$_.Action -eq "LOCKED_IN_AUTOCAD"', ps_text)
+        # Scan failures are also surfaced on the Layers tab default notice.
+        self.assertIn("so this layer list may be incomplete.", ps_text)
+        self.assertIn("$lblLayerNotice.ForeColor = $layerNoticeDefaultColor", ps_text)
+
+        # Verify Python pattern normalization handles mixed delimiters matching script.js.
+        self.assertEqual(
+            ["*cloud*", "*rev*", "*delta*", "*stamp*"],
+            main_module._normalize_layer_pattern_list("*cloud*, *rev*; *delta*\n*stamp*, *CLOUD*"),
+        )
+        # Verify _build_powershell_script_command launches PowerShell in STA mode.
+        api = main_module.Api.__new__(main_module.Api)
+        cmd = api._build_powershell_script_command(str(UNIFIED_SCRIPT), "-ScanAllLayers", "1")
+        self.assertIn("-STA", cmd)
+
+        # Runtime check of the extracted $onEditTextChanged / EditingControlShowing block in PS 5.1.
+        start = ps_text.index("  $script:activeEditTextBox = $null")
+        end = ps_text.index("  $grid.add_CellEndEdit({", start)
+        block = ps_text[start:end]
+        ps_check = (
+            "$ErrorActionPreference = 'Stop'\n"
+            "Add-Type -AssemblyName System.Windows.Forms\n"
+            "$grid = New-Object System.Windows.Forms.DataGridView\n"
+            "$col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn\n"
+            "$col.Name = 'NewPath'\n"
+            "[void]$grid.Columns.Add($col)\n"
+            "[void]$grid.Rows.Add('')\n"
+            "$grid.CurrentCell = $grid.Rows[0].Cells[0]\n"
+            "$applyButton = New-Object System.Windows.Forms.Button\n"
+            "$applyButton.Enabled = $false\n"
+            "$layersToDeleteSet = New-Object 'System.Collections.Generic.HashSet[string]'\n"
+            "$accentColor = [System.Drawing.Color]::Blue\n"
+            "$dangerColor = [System.Drawing.Color]::Red\n"
+            "$script:refreshCalls = 0\n"
+            "$refreshApplyState = { $script:refreshCalls++; $applyButton.Enabled = $false }\n"
+            + block
+            + "\n"
+            "$tb = New-Object System.Windows.Forms.TextBox\n"
+            "$ev = New-Object System.Windows.Forms.DataGridViewEditingControlShowingEventArgs($tb, (New-Object System.Windows.Forms.DataGridViewCellStyle))\n"
+            "$onShow = $grid.GetType().GetMethod('OnEditingControlShowing', [System.Reflection.BindingFlags]'Instance,NonPublic')\n"
+            "$onShow.Invoke($grid, [object[]]@($ev.PSObject.BaseObject))\n"
+            "$onShow.Invoke($grid, [object[]]@($ev.PSObject.BaseObject))\n"
+            "$tb.Text = '..\\Xrefs\\new.dwg'\n"
+            "$afterType = $applyButton.Enabled\n"
+            "$tb.Text = ''\n"
+            "$afterClear = $applyButton.Enabled\n"
+            "Write-Output \"AFTER_TYPE=$afterType\"\n"
+            "Write-Output \"AFTER_CLEAR=$afterClear\"\n"
+            "Write-Output \"REFRESH_CALLS=$script:refreshCalls\"\n"
+        )
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", ps_check],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        self.assertEqual(
+            ["AFTER_TYPE=True", "AFTER_CLEAR=False", "REFRESH_CALLS=1"],
+            lines,
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell tests are Windows-only")
+    def test_verifier_accepts_skip_cannot_freeze_current(self):
+        body = r"""
+$rows = @(
+  [pscustomobject]@{ OpType='FREEZE'; Name='0';          Exists='T'; Action='SKIP_CANNOT_FREEZE_CURRENT'; Result='F';       Detail='' },
+  [pscustomobject]@{ OpType='SAVE';   Name='<DWG_SAVE>'; Exists='T'; Action='SAVEAS';                     Result='SAVE_OK'; Detail='' }
+)
+$v = Test-UnifiedUpdateAttempt -Rows $rows -FreezeLayers @('0')
+Write-Output ("OK=" + $v.Success)
+"""
+        output = self._run_ps_functions(
+            UNIFIED_SCRIPT, ["Join-ShortList", "Test-UnifiedUpdateAttempt"], body
+        )
+        self.assertEqual(["OK=True"], output)
+
+    def test_freeze_current_layer_zero_is_skipped_in_fast_and_lisp_paths(self):
+        acad = _find_installed_accoreconsole()
+        if not acad:
+            self.skipTest("AutoCAD Core Console is not installed on this machine")
+
+        tfm = "net8.0-windows" if "2025" in acad or "2026" in acad else "net48"
+        worker_dll = REPO_ROOT / "scripts" / "XrefsAndLayersWorker-bin" / tfm / "XrefsAndLayersWorker.dll"
+        with tempfile.TemporaryDirectory(prefix="acies-freeze0-") as tmp:
+            root = Path(tmp)
+            dwg_fast = root / "fast0.dwg"
+            dwg_lisp = root / "lisp0.dwg"
+            staged_dll = root / "XrefsAndLayersWorker.dll"
+            shutil.copy2(worker_dll, staged_dll)
+            dll_esc = str(staged_dll).replace("\\", "/")
+
+            make_lsp = root / "make0.lsp"
+            make_lsp.write_text(
+                f'(defun c:MAKE0 ()\n'
+                f'  (command "_.-LAYER" "_New" "E-POWER" "")\n'
+                f'  (setvar "CLAYER" "E-POWER")\n'
+                f'  (command "_.SAVEAS" "" "{str(dwg_fast).replace(chr(92), "/")}")\n'
+                f'  (command "_.SAVEAS" "" "{str(dwg_lisp).replace(chr(92), "/")}")\n'
+                f'  (princ)\n)\n',
+                encoding="mbcs",
+            )
+            s_make = root / "make.scr"
+            s_make.write_text(
+                f'(setvar "SECURELOAD" 0)\n(load "{str(make_lsp).replace(chr(92), "/")}")\nMAKE0\n_.QUIT\n_Y\n',
+                encoding="mbcs",
+            )
+            subprocess.run([acad, "/s", str(s_make)], capture_output=True, check=True)
+
+            # Freeze E-POWER (current) BEFORE 0: E-POWER switches CLAYER to 0 and freezes,
+            # then 0 must be skipped instead of freezing the active layer.
+            manifest = root / "manifest.tsv"
+            manifest.write_text(
+                f"DWG\t{dwg_fast}\nFREEZE\t{dwg_fast}\tE-POWER\nFREEZE\t{dwg_fast}\t0\n",
+                encoding="utf-8",
+            )
+            fast_out = root / "fast_out.tsv"
+            s_fast = root / "fast.scr"
+            s_fast.write_text(
+                f'(setvar "SECURELOAD" 0)\n(command "_.NETLOAD" "{dll_esc}")\nACIESXLSFASTUPDATE\n_.QUIT\n_Y\n',
+                encoding="mbcs",
+            )
+            fast_env = dict(os.environ)
+            fast_env["ACIES_XLS_UPDATE_MANIFEST"] = str(manifest)
+            fast_env["ACIES_XLS_UPDATE_OUT"] = str(fast_out)
+            subprocess.run([acad, "/s", str(s_fast)], env=fast_env, capture_output=True, check=True)
+            fast_report = fast_out.read_text(encoding="utf-8")
+            self.assertIn("FREEZE\tE-POWER\tT\tSWITCH_CLAYER;FREEZE_FAST;\tT", fast_report)
+            self.assertIn("FREEZE\t0\tT\tSKIP_CANNOT_FREEZE_CURRENT\tF", fast_report)
+            self.assertIn("SAVE\t<DWG_SAVE>\tT\tSAVEAS\tSAVE_OK", fast_report)
+
+            ps_text = UNIFIED_SCRIPT.read_text(encoding="utf-8")
+            sm = "$updateLisp = @'\n"
+            if sm not in ps_text:
+                sm = "$updateLisp = @'\r\n"
+            s = ps_text.index(sm) + len(sm)
+            e = ps_text.index("\n'@", s)
+            update_lsp = root / "update_unified.lsp"
+            update_lsp.write_text(ps_text[s:e].replace("\r\n", "\n"), encoding="mbcs")
+            plan_tsv = root / "plan.tsv"
+            plan_tsv.write_text("FREEZE\tE-POWER\t\nFREEZE\t0\t\n", encoding="mbcs")
+            lisp_out = root / "lisp_out.tsv"
+            s_lisp = root / "lisp.scr"
+            s_lisp.write_text(
+                f'(setvar "SECURELOAD" 0)\n(load "{str(update_lsp).replace(chr(92), "/")}")\nACIESUNIFIEDUPDATE\n_.QUIT\n_Y\n',
+                encoding="mbcs",
+            )
+            lisp_env = dict(os.environ)
+            lisp_env["ACIES_UNIFIED_UPDATE_PLAN"] = str(plan_tsv)
+            lisp_env["ACIES_UNIFIED_UPDATE_OUT"] = str(lisp_out)
+            subprocess.run([acad, "/i", str(dwg_lisp), "/s", str(s_lisp)], env=lisp_env, capture_output=True, check=True)
+            lisp_report = lisp_out.read_text(encoding="mbcs")
+            self.assertIn("FREEZE\tE-POWER\tT\tSWITCH_CLAYER;FREEZE_DXF;\tT", lisp_report)
+            self.assertIn("FREEZE\t0\tT\tSKIP_CANNOT_FREEZE_CURRENT\tF", lisp_report)
+            self.assertIn("SAVE\t<DWG_SAVE>\tT\tQSAVE\tSAVE_OK", lisp_report)
+
+            chk_lsp = root / "chk.lsp"
+            s_chk = root / "chk.scr"
+            s_chk.write_text(
+                f'(setvar "SECURELOAD" 0)\n(load "{str(chk_lsp).replace(chr(92), "/")}")\nCHK\n_.QUIT\n_Y\n',
+                encoding="mbcs",
+            )
+            for label, dwg_path in (("fast", dwg_fast), ("lisp", dwg_lisp)):
+                chk_out = root / f"chk_{label}.txt"
+                chk_lsp.write_text(
+                    f'(defun c:CHK (/ f rec0 recp)\n'
+                    f'  (setq f (open "{str(chk_out).replace(chr(92), "/")}" "w"))\n'
+                    f'  (setq rec0 (tblsearch "LAYER" "0"))\n'
+                    f'  (setq recp (tblsearch "LAYER" "E-POWER"))\n'
+                    f'  (write-line (strcat (getvar "CLAYER") "," (itoa (logand (cdr (assoc 70 rec0)) 1)) "," (itoa (logand (cdr (assoc 70 recp)) 1))) f)\n'
+                    f'  (close f)\n'
+                    f'  (princ)\n)\n',
+                    encoding="mbcs",
+                )
+                subprocess.run([acad, "/i", str(dwg_path), "/s", str(s_chk)], capture_output=True, check=True)
+                self.assertEqual("0,0,1", chk_out.read_text(encoding="mbcs").strip(), label)
+
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell tests are Windows-only")
+    def test_extensionless_xref_paths_and_non_premature_error_progress(self):
+        ps_text = UNIFIED_SCRIPT.read_text(encoding="utf-8")
+        # Per-file open-in-AutoCAD skips must not emit terminal PROGRESS: ERROR: lines mid-run.
+        self.assertNotIn('Write-Host "PROGRESS: ERROR: $openName - $openReason"', ps_text)
+        self.assertIn('Write-Host "PROGRESS: Skipping $openName - $openReason"', ps_text)
+        self.assertIn("An XREF path has to end in .dwg (or have no extension).", ps_text)
+        cs_text = (REPO_ROOT / "scripts" / "XrefsAndLayersWorker" / "XrefsAndLayersWorker.cs").read_text(encoding="utf-8")
+        self.assertIn('string.IsNullOrEmpty(Path.GetExtension(candidate)) && File.Exists(candidate + ".dwg")', cs_text)
+
+        # Parse check after edits.
+        parse_cmd = (
+            "$tokens=$null; $errors=$null; "
+            f"[System.Management.Automation.Language.Parser]::ParseFile('{UNIFIED_SCRIPT}', [ref]$tokens, [ref]$errors) | Out-Null; "
+            "if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }"
+        )
+        parse_res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", parse_cmd],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, parse_res.returncode, parse_res.stdout + parse_res.stderr)
+
+        # Runtime check of Test-XrefSavedPathFound, Resolve-XrefFilePath, and Get-XrefIdentityKey.
+        with tempfile.TemporaryDirectory(prefix="acies-extless-") as tmp:
+            root = Path(tmp)
+            elec = root / "Electrical"
+            xrefs = root / "v1.2"
+            elec.mkdir()
+            xrefs.mkdir()
+            host = elec / "E01.00.dwg"
+            host.write_bytes(b"")
+            target = xrefs / "A01-00.dwg"
+            target.write_bytes(b"")
+            body = (
+                f"$hostDwg = '{host}'; "
+                "$foundExtless = Test-XrefSavedPathFound -SourceDwg $hostDwg -SavedPath '..\\v1.2\\A01-00' -AutoCadResolved $false; "
+                "$missingTxt = Test-XrefSavedPathFound -SourceDwg $hostDwg -SavedPath '..\\v1.2\\A01-00.txt' -AutoCadResolved $false; "
+                "$resolvedExtless = Resolve-XrefFilePath -SourceDwg $hostDwg -SavedPath '..\\v1.2\\A01-00'; "
+                "$k1 = Get-XrefIdentityKey ([pscustomobject]@{ Name='A01-00'; SavedPath='..\\v1.2\\A01-00' }); "
+                "$k2 = Get-XrefIdentityKey ([pscustomobject]@{ Name='A01-00'; SavedPath='..\\v1.2\\A01-00.dwg' }); "
+                "Write-Output \"FOUND=$foundExtless\"; "
+                "Write-Output \"TXT=$missingTxt\"; "
+                "Write-Output \"RESOLVED=$resolvedExtless\"; "
+                "Write-Output \"KEY_MATCH=$($k1 -eq $k2)\""
+            )
+            output = self._run_ps_functions(
+                UNIFIED_SCRIPT,
+                ["Get-ParentDirectory", "Test-XrefSavedPathFound", "Resolve-XrefFilePath", "Get-XrefIdentityKey"],
+                body,
+            )
+            self.assertEqual(
+                [
+                    "FOUND=True",
+                    "TXT=False",
+                    f"RESOLVED={target}",
+                    "KEY_MATCH=True",
+                ],
+                output,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

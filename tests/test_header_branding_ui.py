@@ -8,11 +8,12 @@ SPEC_PATH = REPO_ROOT / "ACIES Scheduler.spec"
 
 
 class HeaderBrandingUiTests(unittest.TestCase):
-    def test_ui_uses_supplied_logo_on_both_surfaces(self):
+    def test_header_and_loader_assets_exist(self):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
 
-        self.assertEqual(2, html.count('src="assets/acies-modern-logo.png"'))
-        self.assertTrue((REPO_ROOT / 'assets' / 'acies-modern-logo.png').is_file())
+        self.assertTrue((REPO_ROOT / "assets" / "acies-engineering.png").is_file())
+        self.assertEqual(2, html.count('src="assets/acies-engineering.png"'))
+        self.assertNotIn("acies-modern-logo.png", html)
 
     def test_header_logo_has_accessible_name(self):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
@@ -23,7 +24,7 @@ class HeaderBrandingUiTests(unittest.TestCase):
 
         self.assertIn('class="brand-mark supplied-logo"', brand)
         self.assertIn('aria-label="ACIES Engineering"', brand)
-        self.assertIn('src="assets/acies-modern-logo.png"', brand)
+        self.assertIn('src="assets/acies-engineering.png"', brand)
 
     def test_loader_mark_is_decorative(self):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
@@ -35,24 +36,24 @@ class HeaderBrandingUiTests(unittest.TestCase):
         # The loader already announces itself as "Loading"; the mark inside it
         # must not add a second announcement.
         self.assertIn('class="brand-mark app-loader-mark supplied-logo"', loader)
+        self.assertIn('src="assets/acies-engineering.png"', loader)
+        self.assertNotIn("acies-modern-logo.png", loader)
         self.assertIn('aria-hidden="true"', loader)
         self.assertNotIn("aria-label=\"ACIES Engineering\"", loader)
 
-    def test_version_chip_is_in_header_actions_before_update_button(self):
+    def test_version_in_settings_and_update_action_in_header(self):
         html = INDEX_HTML_PATH.read_text(encoding="utf-8")
+        header = html.split('<header class="app-header">', 1)[1].split('</header>', 1)[0]
+        settings = html.split('<dialog id="settingsDlg"', 1)[1].split('</dialog>', 1)[0]
+        self.assertIn('id="appUpdateBtn"', header)
+        self.assertNotIn('id="versionChip"', header)
+        self.assertIn('id="versionChip"', settings)
+        self.assertIn('id="appVersionLabel"', settings)
 
-        header_start_index = html.index('<div class="header-start">')
-        header_actions_index = html.index('<div class="header-actions">')
-        version_chip_index = html.index('id="versionChip"')
-        app_update_index = html.index('id="appUpdateBtn"')
-
-        header_start_section = html[header_start_index:header_actions_index]
-        header_actions_section = html[header_actions_index:app_update_index]
-
-        self.assertGreater(version_chip_index, header_actions_index)
-        self.assertLess(version_chip_index, app_update_index)
-        self.assertNotIn('id="versionChip"', header_start_section)
-        self.assertIn('id="versionChip"', header_actions_section)
+    def test_header_logo_is_bundled(self):
+        for path in (SPEC_PATH, REPO_ROOT / "build-config" / "ACIES Scheduler.spec",
+                     REPO_ROOT / "build-config" / "build.ps1"):
+            self.assertIn("acies-engineering.png", path.read_text(encoding="utf-8"))
 
     def test_spec_packages_logo_inside_assets_folder(self):
         spec = SPEC_PATH.read_text(encoding="utf-8")

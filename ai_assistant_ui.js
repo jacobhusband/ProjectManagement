@@ -1698,6 +1698,25 @@
   //  Quick Commands
   // =========================================================================
 
+  // The AI Intake inbox's one action: Codex reads the whole Outlook inbox (not just the
+  // focused project) and its proposals are staged in the inbox for review.
+  async function reviewOutlookForIntake() {
+    if (!IS_POPOUT) openDrawer();
+    if (!state.agents.length) await detectAgents({ silent: true });
+    const codex = state.agents.find((a) => a.kind === "codex");
+    if (!codex?.isInstalled) {
+      notify("Codex CLI isn't installed. Set it up in AI integrations, then try again.");
+      if (!IS_POPOUT) void toggleIntegrationsView(true);
+      return { status: "unavailable" };
+    }
+    const chat = getActiveChat();
+    if (chat.busy || chat.messages.length) await startNewChat();
+    switchAgent("codex");
+    setFocusProject("", { manual: true });
+    await runQuickCommand("check_email_deliverables");
+    return { status: "started" };
+  }
+
   async function runQuickCommand(commandId, { extraNote = "" } = {}) {
     if (state.busy) return;
     if (EMAIL_READING_COMMANDS.has(commandId)) {
@@ -4161,10 +4180,10 @@
     // 3d. Gemini API Key
     host.appendChild(
       makeIntegrationCard({
-        title: "Google Gemini API Key (Panel Studio & Outlook AI Scan)",
+        title: "Google Gemini API Key (Outlook AI scans & project setup)",
         pillText: gemini.configured ? "Configured" : "Not set",
         pillKind: gemini.configured ? "ok" : "muted",
-        desc: "Powers Panel Schedule AI photo extraction and built-in Outlook AI Scan inside Settings.",
+        desc: "Optional for Outlook AI scans and project setup. Chat uses your assistant sign-in.",
         actions: [
           {
             label: gemini.configured ? "Manage in Settings" : "Add Key in Settings",
@@ -4962,6 +4981,8 @@
       void toggleIntegrationsView(true);
     } else if (action === "runQuickCommand") {
       void runQuickCommand(String(data.commandId || ""), { extraNote: data.extraNote || "" });
+    } else if (action === "reviewOutlookForIntake") {
+      void reviewOutlookForIntake();
     } else if (action === "notify") {
       if (data.message) notify(String(data.message));
     }
@@ -5435,6 +5456,10 @@
       }
       return runQuickCommand(commandId, options);
     },
+    reviewOutlookForIntake: () => {
+      if (state.poppedOut) return sendToPopout("reviewOutlookForIntake");
+      return reviewOutlookForIntake();
+    },
     openIntegrations: () => {
       if (state.poppedOut) {
         void sendToPopout("openIntegrations");
@@ -5465,6 +5490,21 @@
     handleFromPopout,
     handleRemoteCommand,
     detectAgents,
+    preferredAgent() {
+      try { return window.localStorage?.getItem(STORAGE_AGENT_KEY); }
+      catch { return null; }
+    },
+    async selectSetupAgent(kind) {
+      await detectAgents();
+      if (state.busy || !state.agents.some(agent => agent.kind === kind && agent.isInstalled)) {
+        throw new Error("Assistant unavailable.");
+      }
+      if (state.chosenAgentKind === kind) {
+        window.localStorage?.setItem(STORAGE_AGENT_KEY, kind);
+      } else {
+        switchAgent(kind);
+      }
+    },
     _state: state,
   };
 })();

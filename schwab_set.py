@@ -69,7 +69,7 @@ def build(account, paths, project_id, selection, autocad_path, notify, options=N
     import project_setup_cad as cad
     import project_setup
     import tempfile
-    import pymupdf
+    import pdf_engine
     target = Path(paths["electricalFolder"]) / "Schwab working set"
     if target.exists():
         raise FileExistsError(f"Existing set left unchanged: {target}")
@@ -118,13 +118,13 @@ def build(account, paths, project_id, selection, autocad_path, notify, options=N
         unverified = sorted(schwab_scope.PLAN_CODES - shaded)
         review = (" Check unshaded plans manually " + ", ".join(unverified)) if unverified else " Verify E-EXISTING-REVIEW on all plan sheets."
         pdf = out / "Working set.pdf"
-        with pymupdf.open() as merged:
-            for code in codes:
-                with pymupdf.open(out/code/"0000.pdf") as page:
-                    if len(page)!=1 or str(project_id) not in page[0].get_text():
-                        raise ValueError("Check titleblock for "+code)
-                    merged.insert_pdf(page)
-            merged.save(pdf)
+        parts = []
+        for code in codes:
+            p = out / code / "0000.pdf"
+            if pdf_engine.page_count(p) != 1 or str(project_id) not in pdf_engine.extract_page_text(p, 0):
+                raise ValueError("Check titleblock for " + code)
+            parts.append(p)
+        pdf_engine.merge_pdf_files(parts, pdf)
         target.mkdir(parents=True,exist_ok=False)
         (target/"Xrefs").mkdir()
         copied = []

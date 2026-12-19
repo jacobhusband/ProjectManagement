@@ -7,12 +7,7 @@ import os
 import time
 import heapq
 import json
-try:
-    # PlotDWGs.ps1 reads this script's stdout as the paper size, and importing PyMuPDF
-    # under its old "fitz" name now prints a deprecation warning there.
-    import pymupdf as fitz
-except ImportError:  # PyMuPDF older than 1.24.3
-    import fitz
+import pypdf
 
 
 # Standard paper sizes in points (1 inch = 72 points)
@@ -123,25 +118,28 @@ def find_pdf_folders(project_root):
     return [folder for folder in folders if os.path.isdir(folder)]
 
 
-def get_recent_pdfs(folders, max_files=MAX_CANDIDATE_PDFS, max_seconds=MAX_SCAN_SECONDS):
+def get_recent_pdfs(folders, max_files=MAX_CANDIDATE_PDFS, max_seconds=MAX_SCAN_SECONDS, return_status=False):
     """
     Get a list of the most recent PDFs across multiple folders.
     Stops scanning when time budget is exceeded.
     """
     if not folders:
-        return [], None
+        return ([], None, True) if return_status else ([], None)
 
     deadline = time.monotonic() + max_seconds
     heap = []
     max_mtime = None
+    scan_complete = True
 
     for folder in folders:
         if time.monotonic() > deadline:
+            scan_complete = False
             break
 
         # Walk through all subdirectories to find PDFs
         for root, dirs, files in os.walk(folder):
             if time.monotonic() > deadline:
+                scan_complete = False
                 break
 
             for file in files:
@@ -168,11 +166,12 @@ def get_recent_pdfs(folders, max_files=MAX_CANDIDATE_PDFS, max_seconds=MAX_SCAN_
                         heapq.heapreplace(heap, (mtime, full_path))
 
     if not heap:
-        return [], max_mtime
+        return ([], max_mtime, scan_complete) if return_status else ([], max_mtime)
 
     # Sort by modification time (most recent first)
     heap.sort(key=lambda x: x[0], reverse=True)
-    return [item[1] for item in heap], max_mtime
+    result_paths = [item[1] for item in heap]
+    return (result_paths, max_mtime, scan_complete) if return_status else (result_paths, max_mtime)
 
 
 def _cache_path(project_root):
@@ -245,22 +244,20 @@ def detect_pdf_page_size(pdf_path):
     Returns (width, height) in points.
     """
     try:
-        with fitz.open(pdf_path) as pdf:
-            if len(pdf) == 0:
-                return None
+        reader = pypdf.PdfReader(pdf_path)
+        if len(reader.pages) == 0:
+            return None
 
-            page = pdf.load_page(0)
-            rect = page.rect
-            width = rect.width
-            height = rect.height
+        page = reader.pages[0]
+        box = page.cropbox if page.cropbox is not None else page.mediabox
+        width = abs(float(box.width))
+        height = abs(float(box.height))
 
-            # Ensure width is the smaller dimension (portrait normalization)
-            # Actually, for engineering drawings, we want landscape (width > height)
-            # So we normalize to ensure we're comparing correctly
-            if width < height:
-                width, height = height, width
+        # Normalize to landscape (width >= height) for engineering drawing matching
+        if width < height:
+            width, height = height, width
 
-            return (width, height)
+        return (width, height)
     except Exception as e:
         print(f"Error reading PDF: {e}", file=sys.stderr)
         return None
@@ -301,13 +298,13 @@ def detect_paper_size(dwg_path):
     if not pdf_folders:
         return ""
 
-    recent_pdfs, max_mtime = get_recent_pdfs(pdf_folders)
+    recent_pdfs, max_mtime, scan_complete = get_recent_pdfs(pdf_folders, return_status=True)
     if not recent_pdfs:
         return ""
 
     cache = load_cache(project_root)
     cache_dirty = False
-    if max_mtime is not None:
+    if scan_complete and max_mtime is not None:
         cached_size = cache.get("paper_size")
         cached_mtime = cache.get("max_mtime")
         if (cached_size in PAPER_SIZES and isinstance(cached_mtime, (int, float)) and
@@ -326,9 +323,12 @@ def detect_paper_size(dwg_path):
 
         matched_size = match_paper_size(dimensions)
         if matched_size:
-            cache["paper_size"] = matched_size
-            cache["max_mtime"] = max_mtime
-            save_cache(project_root, cache)
+            if scan_complete and max_mtime is not None:
+                cache["paper_size"] = matched_size
+                cache["max_mtime"] = max_mtime
+                save_cache(project_root, cache)
+            elif cache_dirty:
+                save_cache(project_root, cache)
             return matched_size
 
     if cache_dirty:

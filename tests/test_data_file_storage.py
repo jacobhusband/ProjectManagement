@@ -213,11 +213,6 @@ class DataFileApiTests(unittest.TestCase):
             patcher = patch.object(main_module, constant, self.paths[constant])
             patcher.start()
             self.addCleanup(patcher.stop)
-        overlay = patch.object(
-            main_module, "_overlay_projects_with_lighting_schedule_records", side_effect=lambda payload: payload
-        )
-        overlay.start()
-        self.addCleanup(overlay.stop)
 
     def tearDown(self):
         self._temp.cleanup()
@@ -301,11 +296,6 @@ class OverdueSweepTests(unittest.TestCase):
         main_module._DATA_FILE_VERIFIED_SIGNATURES.clear()
         for patcher in (
             patch.object(main_module, "TASKS_FILE", self.tasks_file),
-            patch.object(
-                main_module,
-                "_overlay_projects_with_lighting_schedule_records",
-                side_effect=lambda payload: payload,
-            ),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

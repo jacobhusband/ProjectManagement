@@ -9,8 +9,10 @@ installed plugin is used instead). Bump the pinned version and checksum together
 when the worker changes. The existing desktop commands remain available.
 
 The confirmation screen lists DWGs directly in `Electrical`, titleblock candidates
-under `XREF` or `Xrefs`, and standard sheet sizes found in recent PDFs under `PDF`
-and `Electrical/Checkset`. Candidates actually referenced in paper space are marked
+under `XREF` or `Xrefs`, and standard sheet sizes from the latest published PDF
+set for the active discipline under `PDF` (falling back to recent checksets under
+`<Discipline>/Checkset`, inspecting at most a few PDFs and stopping at the first
+usable drawing PDF). Candidates actually referenced in paper space are marked
 and ranked first. Confirm the correct XREF, drawing files, and dimensions. PDF
 dimensions are inches; the editable dimensions are CAD units. Mixed PDF page sizes
 are offered separately, preserving page orientation. No usable PDF requires manual
@@ -29,10 +31,11 @@ retained whole, and a bounding box may intersect even if the entity itself does 
 2. Copy the dependency graph to a unique local temporary directory. Preserve
    project-relative structure and place outside-project dependencies in unique
    `Dependencies` directories. Rewrite references in these copies only.
-3. Stage referenced PDFs/images and rewrite their paths. Plot originals, remove
-   titleblock stamps/signatures and plot the removal-only reference. Import supported
-   PDF pages as native CAD blocks and raster pixels as colored solids. Save and
-   reopen each converted DWG before cleaning the titleblock.
+3. Stage referenced PDFs/images (flattening PDF markups and form fields into the
+   staged copy) and rewrite their paths. Convert supported PDF pages as native CAD
+   blocks and raster pixels as colored solids, saving and reopening each converted
+   DWG first. Then plot originals, remove titleblock stamps/signatures, and plot
+   the removal-only reference.
 4. Replace the staged titleblock with its validated result. Clean each sheet using
    the explicitly confirmed XREF identity and synchronous `CLEANCAD2` stages.
 5. Check for empty drawings, remaining external DWG references, external media,
@@ -42,11 +45,12 @@ retained whole, and a bounding box may intersect even if the entity itself does 
    XREF paths, with `cleanup-report.json`. The report records confirmed dimensions,
    PDF provenance, validation results, and source hashes.
 
-Before media conversion and titleblock pruning, the staged sheets are plotted as
-the original set. Named stamp/signature blocks, XREFs, image files and layers are
-then removed from the staged titleblock only. Logos are not removal targets. The
-same sheets are plotted again to form a reference containing only those intentional
-removals. Sheet-level signatures outside the titleblock are not removal targets.
+After supported PDF/image attachments are converted (headless plotting omits raster
+images), the staged sheets are plotted as the original set. Named stamp/signature
+blocks, XREFs, image files and layers are then removed from the staged titleblock
+only. Logos are not removal targets. The same sheets are plotted again to form a
+reference containing only those intentional removals. Sheet-level signatures outside
+the titleblock are not removal targets.
 Removed handles, names and layers are recorded in `titleblockMarkRemoval`.
 Mark removal walks layout contents and retained local block insertions. Named
 stamp/signature insertions are removed without editing their block definitions,
@@ -121,8 +125,9 @@ does not replace the later cleanup and validation.
   receives the same boundary as an XCLIP, and page content wholly outside a
   non-inverted clip is dropped because it was never visible. Layers that were
   frozen, off or locked are returned to that state after conversion.
-  PDFs with annotations, form widgets, optional layers or passwords are refused
-  to avoid losing visible content. DGN/DWF and linked OLE remain unsupported.
+  PDF markups and form fields are flattened into the working copy via `bake()`.
+  PDFs with optional layers or passwords are refused to avoid losing visible content.
+  DGN/DWF and linked OLE remain unsupported.
 - The titleblock must contain measurable local geometry. Local blocks that cannot
   be exploded stop processing. Its DWG XREFs are intentionally detached.
 - Each sheet must have a uniquely identified titleblock definition in paper space
@@ -171,20 +176,23 @@ The explicit `embed-prototype` operation remains available for isolated tests.
 PDFs use AutoCAD's native `-PDFIMPORT`, not rasterization. DGN/DWF and linked OLE
 are not converted. Native text still relies on the recipient's installed fonts.
 
-The prototype decodes source pixels without downsampling or color quantization,
-merges equal horizontal runs and matching runs on adjacent rows, and maps them
-through the image's original origin and width/height vectors. It preserves the
-owner block, layer, entity properties and position in draw order. Unreferenced
-raster image definitions are removed; wipeouts are excluded from conversion.
+The encoder decodes source pixels, snaps RGB channels to multiples of 32
+(maximum 16/255 error, within the 24/255 plot-comparison tolerance), merges equal
+horizontal runs and matching runs on adjacent rows, and maps them through the
+image's original origin and width/height vectors. It preserves the owner block,
+layer, entity properties and position in draw order. Unreferenced raster image
+definitions are removed; wipeouts are excluded from conversion.
 
 Supported inputs are non-bitonal images parallel to their owner XY plane,
 with default brightness/contrast, no fade, unlocked layers
 and no partial clipping. AutoCAD's default whole-image clip is accepted. FILLMODE
 must be 1. The source path must exist exactly as stored (relative to the input DWG
-when applicable); source dimensions must match the attachment. Limits are two
-million pixels per image and 50,000 generated solids per drawing. Binary alpha is
-supported: transparent pixels are omitted when image transparency is enabled;
-otherwise their RGB values are retained. Partial alpha is refused. All images are
+when applicable); source dimensions must match the attachment. Limits are 16
+million pixels per image and 100,000 generated solids per drawing (coarser
+resampling grids down to a 256-pixel longer side are tried when needed to stay
+under the solid limit). Binary and partial alpha are supported: transparent pixels
+are omitted when image transparency is enabled, and partially transparent pixels
+are blended over white paper; otherwise RGB values are retained. All images are
 validated before mutation. A rejection produces no output DWG. The output path
 must not already exist. The pipeline processes staged copies and hashes original
 PDF/image files along with original DWGs before delivery.

@@ -153,6 +153,27 @@ class RemoveXrefPathsBehaviorTests(unittest.TestCase):
             self._same_path(archived_targets[0], compare_pairs[0]["oldPath"])
             self.assertEqual("A01-01", compare_pairs[0]["label"])
 
+    def test_add_only_creates_once_and_never_archives_existing_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "260247 Example"
+            source = root / "Arch" / "Plan.dwg"
+            target = root / "Xrefs" / "New (E).dwg"
+            self._write_file(source, "first")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps([{
+                "kind": "file", "path": str(source), "targetDir": str(target.parent),
+                "targetName": target.stem, "addOnly": True,
+            }]), encoding="utf-8")
+            result, output = self._run_script_with_manifest(manifest)
+            self.assertEqual(0, result.returncode, output)
+            self.assertEqual("first", target.read_text())
+            source.write_text("second")
+            result, output = self._run_script_with_manifest(manifest)
+            self.assertIn("Cannot add", output)
+            self.assertEqual("first", target.read_text())
+            self.assertEqual("second", source.read_text())
+            self.assertFalse(list(target.parent.glob("Archive/**/*.dwg")))
+
     def test_manifest_file_source_stages_into_xrefs(self):
         with tempfile.TemporaryDirectory(prefix="acies-remove-xrefs-manifest-file-") as temp_dir:
             project_root = Path(temp_dir) / "260247 Example"
@@ -576,6 +597,140 @@ Write-Output ('READ:' + (ConvertTo-Json -InputObject $read -Compress))
             self.assertIn('Unsafe ZIP entry', output)
             self.assertEqual('existing', target.read_text())
             self.assertFalse((root / 'escape.dwg').exists())
+
+    def test_script_sanitizes_degenerate_ole_and_detects_recovery_on_reopen(self):
+        text = SCRIPT_PATH.read_text(encoding="utf-8")
+
+        self.assertIn("PURGEDEGENERATEOLE", text)
+        self.assertIn("function Get-AcadRecoverySignal {", text)
+        self.assertIn("required drawing recovery on reopen", text)
+
+    def test_recovery_signal_and_audit_count_catch_salvaged_reopen(self):
+        with tempfile.TemporaryDirectory(prefix="acies-xref-recovery-check-") as temporary:
+            root = Path(temporary)
+            harness = root / "check_recovery.ps1"
+            harness.write_text(r'''
+param([string]$ScriptPath)
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+foreach ($definition in $ast.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
+  }, $false)) {
+  . ([scriptblock]::Create($definition.Extent.Text))
+}
+
+$salvaged = @(
+  'Validating objects in the handle table.',
+  'Valid objects 23981  Invalid objects 0',
+  '    Salvaged database from drawing.',
+  'Reading handle E36A4 object type AcDbOle2Frame',
+  '          Error 151 (eOutOfRange)                       Object discarded',
+  'Total errors found 3 fixed 3',
+  'Erased 4 objects',
+  'Command: _.AUDIT',
+  'Fix any errors detected? [Yes/No] <N>: N',
+  'Total errors found 0 fixed 0',
+  'Erased 0 objects'
+)
+$clean = @(
+  'Command: _.AUDIT',
+  'Fix any errors detected? [Yes/No] <N>: N',
+  'Total errors found 0 fixed 0',
+  'Erased 0 objects'
+)
+$result = [ordered]@{
+  salvagedSignal = Get-AcadRecoverySignal -OutputLines $salvaged
+  salvagedErrors = Get-AuditErrorCount -OutputLines $salvaged
+  cleanSignal    = Get-AcadRecoverySignal -OutputLines $clean
+  cleanErrors    = Get-AuditErrorCount -OutputLines $clean
+}
+Write-Output ('RESULT:' + (ConvertTo-Json -InputObject $result -Compress))
+''', encoding="utf-8")
+            result = subprocess.run(
+                [self.powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", str(harness), "-ScriptPath", str(SCRIPT_PATH)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(0, result.returncode, output)
+            data = json.loads(next(
+                line[len("RESULT:"):] for line in output.splitlines() if line.startswith("RESULT:")
+            ))
+            self.assertEqual("Salvaged database from drawing.", data["salvagedSignal"])
+            self.assertEqual(3, data["salvagedErrors"])
+            self.assertIsNone(data["cleanSignal"])
+            self.assertEqual(0, data["cleanErrors"])
+
+    def test_duplicate_resolved_target_names_are_rejected_and_archives_never_overwrite(self):
+        with tempfile.TemporaryDirectory(prefix="acies-xref-dup-") as temporary:
+            root = Path(temporary) / "260300 DupTarget"
+            arch_1 = root / "Arch" / "Pkg1" / "A01-01 Rev1.dwg"
+            arch_2 = root / "Arch" / "Pkg2" / "A01-01 Rev2.dwg"
+            target = root / "Xrefs" / "A01-01 (E).dwg"
+            self._write_file(arch_1, "rev1")
+            self._write_file(arch_2, "rev2")
+            self._write_file(target, "original")
+
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps([
+                    {"kind": "file", "path": str(arch_1), "projectRoot": str(root)},
+                    {"kind": "file", "path": str(arch_2), "projectRoot": str(root)},
+                ]),
+                encoding="utf-8",
+            )
+            result, output = self._run_script_with_manifest(manifest)
+            self.assertEqual(1, result.returncode, output)
+            self.assertIn("Duplicate output filename", output)
+            self.assertEqual("rev1", target.read_text(encoding="utf-8"))
+            archived = list((root / "Xrefs" / "Archive").glob("A01-01 (E)_*.dwg"))
+            self.assertEqual(1, len(archived), output)
+            self.assertEqual("original", archived[0].read_text(encoding="utf-8"))
+
+            # Archiving twice in the same second must create _2 instead of overwriting.
+            harness = Path(temporary) / "archive_collision.ps1"
+            f1 = Path(temporary) / "Sample.dwg"
+            f1.write_text("first", encoding="utf-8")
+            archive_root = Path(temporary) / "Dest"
+            archive_root.mkdir()
+            harness.write_text(r'''
+param([string]$ScriptPath, [string]$FilePath, [string]$ArchiveRoot)
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw $errors[0] }
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+  . ([scriptblock]::Create($definition.Extent.Text))
+}
+[void](Move-FileToArchive -FilePath $FilePath -ArchiveRoot $ArchiveRoot)
+Set-Content -LiteralPath $FilePath -Value 'second' -NoNewline
+[void](Move-FileToArchive -FilePath $FilePath -ArchiveRoot $ArchiveRoot)
+''', encoding="utf-8")
+            res2 = subprocess.run(
+                [self.powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                 "-File", str(harness), "-ScriptPath", str(SCRIPT_PATH),
+                 "-FilePath", str(f1), "-ArchiveRoot", str(archive_root)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+            self.assertEqual(0, res2.returncode, res2.stdout + res2.stderr)
+            copies = sorted((archive_root / "Archive").glob("Sample_*.dwg"))
+            self.assertEqual(2, len(copies))
+            self.assertEqual({"first", "second"}, {p.read_text(encoding="utf-8") for p in copies})
+
+    def test_script_uses_run_scoped_temp_files_and_promotes_after_verify(self):
+        text = SCRIPT_PATH.read_text(encoding="utf-8")
+        self.assertIn('Join-Path $sourceTempRoot "cleanup_tmp.lsp"', text)
+        self.assertIn('Join-Path $sourceTempRoot "run_STRIP.scr"', text)
+        self.assertIn('Join-Path $sourceTempRoot "verify_AUDIT.scr"', text)
+        self.assertNotIn('Join-Path $env:TEMP "cleanup_tmp.lsp"', text)
+        self.assertNotIn('Join-Path $env:TEMP "run_STRIP.scr"', text)
+        self.assertNotIn('Join-Path $env:TEMP "verify_AUDIT.scr"', text)
+        self.assertIn('Could not read AUDIT results while verifying', text)
+        self.assertIn('ConvertFrom-AcadStreamBytes', text)
+        self.assertLess(text.index("# Phase 4:"), text.index("# Phase 5:"))
 
 
 if __name__ == "__main__":

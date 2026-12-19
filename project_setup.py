@@ -361,33 +361,32 @@ def architectural_pdf_paths(arch_folder, project_root=""):
 
 def architectural_pdf_codes(paths):
     """Local evidence only. Read the sheet-number corner in displayed page coordinates."""
-    import fitz
+    import pdf_engine
     found = {}
     inspected = 0
     for path in list(paths)[:10]:
         try:
-            with fitz.open(path) as doc:
-                if doc.needs_pass:
+            if pdf_engine.is_encrypted(path):
+                continue
+            total = pdf_engine.page_count(path)
+            for page in range(min(total, 16, 48 - inspected)):
+                inspected += 1
+                w, h = pdf_engine.get_page_dimensions(path, page)
+                if w < 11 * 72 or h < 8 * 72:
                     continue
-                for page in range(min(len(doc), 16, 48 - inspected)):
-                    inspected += 1
-                    sheet = doc[page]
-                    w, h = sheet.rect.width, sheet.rect.height
-                    if w < 11*72 or h < 8*72:
+                corner = (0.80 * w, 0.78 * h, w, h)
+                codes = []
+                for x0, y0, x1, y1, raw_word in pdf_engine.extract_words_with_boxes(path, page, clip_box=corner):
+                    code = raw_word.upper().strip()
+                    if not re.fullmatch(r"(?:A|AD|AI|ID)-?\d{1,4}(?:[.-]\d{1,3})?[A-Z]?", code):
                         continue
-                    corner = fitz.Rect(.80*w, .78*h, w, h) * sheet.derotation_matrix
-                    codes = []
-                    for word in sheet.get_text("words", clip=corner):
-                        code = word[4].upper().strip()
-                        if not re.fullmatch(r"(?:A|AD|AI|ID)-?\d{1,4}(?:[.-]\d{1,3})?[A-Z]?",code):
-                            continue
-                        rect = fitz.Rect(word[:4]) * sheet.rotation_matrix
-                        if rect.height < .005*h:
-                            continue
-                        codes.append((rect.height, code, rect.x0/w, 1-rect.y0/h))
-                    if codes:
-                        _, code, x, y = max(codes)
-                        found.setdefault(code,dict(Code=code, X=x, Y=y, Width=w/72, Height=h/72))
+                    word_h = y1 - y0
+                    if word_h < 0.005 * h:
+                        continue
+                    codes.append((word_h, code, x0 / w, 1 - y0 / h))
+                if codes:
+                    _, code, x, y = max(codes)
+                    found.setdefault(code, dict(Code=code, X=x, Y=y, Width=w / 72, Height=h / 72))
             if len(found) >= 3 or inspected >= 48:
                 break
         except (OSError, RuntimeError, ValueError):

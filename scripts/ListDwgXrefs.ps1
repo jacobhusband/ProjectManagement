@@ -137,29 +137,52 @@ try {
   $lispPathForAcad = $lispPath -replace "\\", "/"
 
   $lisp = @'
-(defun c:LISTXREFS (/ outPath out blk flags name refPath ssAll ssModel hasModel hasPaper spaceTag)
+(defun c:LISTXREFS (/ outPath out blk flags name refPath targetUpper ssAll idx ent ed entName tab hasModel hasPaper hasBlock spaceTag)
   (setq outPath (getenv "ACIES_XREF_OUT"))
   (if outPath
     (progn
       (setq out (open outPath "a"))
       (if out
         (progn
+          ;; Fetch INSERT entities once and match block names literally so characters
+          ;; like '#', '@', '.', '*', '?' in XREF names are never treated as wildcards.
+          (setq ssAll (ssget "_X" '((0 . "INSERT"))))
           (setq blk (tblnext "BLOCK" T))
           (while blk
             (setq flags (cdr (assoc 70 blk)))
             (setq name (cdr (assoc 2 blk)))
             (setq refPath (cdr (assoc 1 blk)))
-            (if (and flags name refPath (/= refPath "") (/= 0 (logand flags 12)))
+            (if (and flags name refPath (/= refPath "") (/= 0 (logand flags 12)) (= 0 (logand flags 16)))
               (progn
-                (setq ssAll (ssget "_X" (list '(0 . "INSERT") (cons 2 name))))
-                (setq ssModel (ssget "_X" (list '(0 . "INSERT") (cons 2 name) '(410 . "Model"))))
-                (setq hasModel (and ssModel (> (sslength ssModel) 0)))
-                (setq hasPaper (and ssAll (> (sslength ssAll) (if ssModel (sslength ssModel) 0))))
+                (setq targetUpper (strcase name)
+                      hasModel nil
+                      hasPaper nil
+                      hasBlock nil)
+                (if ssAll
+                  (progn
+                    (setq idx 0)
+                    (repeat (sslength ssAll)
+                      (setq ent (ssname ssAll idx)
+                            ed (entget ent)
+                            entName (cdr (assoc 2 ed))
+                            tab (cdr (assoc 410 ed)))
+                      (if (and entName (= (strcase entName) targetUpper))
+                        (cond
+                          ((and tab (= (strcase tab) "MODEL")) (setq hasModel T))
+                          (tab (setq hasPaper T))
+                          (T (setq hasBlock T))
+                        )
+                      )
+                      (setq idx (1+ idx))
+                    )
+                  )
+                )
                 (setq spaceTag
                   (cond
                     ((and hasModel hasPaper) "both")
                     (hasModel "model")
                     (hasPaper "paper")
+                    (hasBlock "block")
                     (T "uninserted")
                   )
                 )

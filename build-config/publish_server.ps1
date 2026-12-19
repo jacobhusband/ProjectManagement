@@ -13,7 +13,9 @@ param(
     # Keep the _acies-scheduler payload folder visible instead of setting the Hidden attribute.
     [switch]$NoHidePayloadDir,
     # Number of versioned zip archives to retain in _acies-scheduler on the server.
-    [int]$KeepOldBuilds = 2
+    [int]$KeepOldBuilds = 2,
+    # Overwrite an existing company-defaults.json on the server (default preserves custom server edits).
+    [switch]$OverwriteCompanyDefaults
 )
 
 $ErrorActionPreference = "Stop"
@@ -240,6 +242,19 @@ namespace AciesServerLauncher
     Copy-Item -LiteralPath $ZipPath -Destination $stageZipPath -Force
     [System.IO.File]::WriteAllText($stageManifestPath, $manifestJson, $utf8NoBom)
 
+    $companyDefaultsSrc = Join-Path $PSScriptRoot "company-defaults.json"
+    $setupScriptSrc = Join-Path $PSScriptRoot "setup-coworker.ps1"
+    $setupCmdSrc = Join-Path $PSScriptRoot "Setup Coworker PC.cmd"
+    if (Test-Path -LiteralPath $companyDefaultsSrc) {
+        Copy-Item -LiteralPath $companyDefaultsSrc -Destination (Join-Path $stagePayloadDir "company-defaults.json") -Force
+    }
+    if (Test-Path -LiteralPath $setupScriptSrc) {
+        Copy-Item -LiteralPath $setupScriptSrc -Destination (Join-Path $stageRoot "setup-coworker.ps1") -Force
+    }
+    if (Test-Path -LiteralPath $setupCmdSrc) {
+        Copy-Item -LiteralPath $setupCmdSrc -Destination (Join-Path $stageRoot "Setup Coworker PC.cmd") -Force
+    }
+
     $launcherKb = [math]::Round((Get-Item -LiteralPath $stageLauncherExe).Length / 1KB, 1)
     Write-Host "Staged server bundle at: $stageRoot" -ForegroundColor Green
     Write-Host "  Launcher: ACIES Scheduler.exe ($launcherKb KB)" -ForegroundColor Gray
@@ -288,6 +303,24 @@ namespace AciesServerLauncher
 
     Write-Host "Updating server manifest ($buildId)..." -ForegroundColor Yellow
     Write-Utf8NoBomAtomically -Path $targetManifestPath -Content $manifestJson
+
+    if (Test-Path -LiteralPath $companyDefaultsSrc) {
+        $targetCompanyDefaults = Join-Path $targetPayloadDir "company-defaults.json"
+        if ($OverwriteCompanyDefaults -or -not (Test-Path -LiteralPath $targetCompanyDefaults)) {
+            Write-Host "Publishing company-defaults.json to $targetPayloadDir..." -ForegroundColor Yellow
+            Copy-FileAtomically -SourcePath $companyDefaultsSrc -DestinationPath $targetCompanyDefaults
+        } else {
+            Write-Host "Keeping existing server company-defaults.json (use -OverwriteCompanyDefaults to replace)." -ForegroundColor Gray
+        }
+    }
+    if (Test-Path -LiteralPath $setupScriptSrc) {
+        Write-Host "Publishing setup-coworker.ps1 to $TargetDir..." -ForegroundColor Yellow
+        Copy-FileAtomically -SourcePath $setupScriptSrc -DestinationPath (Join-Path $TargetDir "setup-coworker.ps1")
+    }
+    if (Test-Path -LiteralPath $setupCmdSrc) {
+        Write-Host "Publishing Setup Coworker PC.cmd to $TargetDir..." -ForegroundColor Yellow
+        Copy-FileAtomically -SourcePath $setupCmdSrc -DestinationPath (Join-Path $TargetDir "Setup Coworker PC.cmd")
+    }
 
     $needLauncherCopy = $true
     if (Test-Path -LiteralPath $targetLauncherExe) {

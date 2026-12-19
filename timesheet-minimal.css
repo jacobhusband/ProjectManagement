@@ -1,0 +1,358 @@
+/* Minimal timesheet: one quiet surface with the week, the hours and the total.
+   Secondary tools live in the ··· menu or appear on hover. Presentation only:
+   every input, id and hook used by script.js and industry-shell.js is kept.
+   Loaded last so it can settle the earlier styles.css / industry / modern layers. */
+
+/* Colors follow the Tools tab: --modern-ground page, --modern-line hairlines,
+   --modern-muted labels, the theme --accent, and Tools' hover lift. */
+#timesheets-panel {
+  --tsm-text: var(--text);
+  --tsm-muted: var(--modern-muted);
+  --tsm-faint: color-mix(in srgb, var(--modern-muted) 55%, transparent);
+  --tsm-hair: var(--modern-line);
+  --tsm-hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --tsm-lift: color-mix(in srgb, var(--text) 5%, var(--bg-secondary));
+  --tsm-focus: color-mix(in srgb, var(--accent) 10%, var(--modern-ground));
+  --tsm-warn: color-mix(in srgb, var(--warning, #f59e0b) 78%, var(--text));
+}
+
+#timesheets-panel .sr-only {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* The page is one sheet of paper. */
+#timesheets-panel > .panel.stack {
+  gap: 0;
+  padding: 40px 48px 56px;
+  background: var(--modern-ground);
+  border: 0;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+/* ---- Header: week, arrows, total, ··· ---------------------------------- */
+#timesheets-panel #tsPageHeader {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 36px; padding: 0;
+}
+#timesheets-panel #tsPageHeader[hidden] { display: none; }
+#timesheets-panel .ts-min-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+#timesheets-panel #tsPageHeader #weekDisplay {
+  margin: 0; padding: 0; border: 0; background: none;
+  font: 600 22px/1.25 var(--modern-font); letter-spacing: -0.02em; color: var(--tsm-text);
+}
+#timesheets-panel #tsPageHeader .timesheets-week-selector {
+  display: flex; align-items: center; gap: 2px; height: auto; padding: 0; border: 0; background: none; box-shadow: none;
+}
+#timesheets-panel .ts-quiet-btn,
+#timesheets-panel #tsPageHeader .ts-quiet-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 30px; height: auto; padding: 4px 8px; border: 0; border-radius: 6px;
+  background: none; box-shadow: none; color: var(--tsm-muted);
+  font: 500 13px var(--modern-font); text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+#timesheets-panel .ts-quiet-btn:hover,
+#timesheets-panel #tsPageHeader .ts-quiet-btn:hover { color: var(--tsm-text); background: var(--tsm-hover); }
+#timesheets-panel .ts-week-summary { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+#timesheets-panel #tsPageHeader .timesheet-weekly-total {
+  display: flex; align-items: baseline; gap: 6px; padding: 0 4px 0 0; background: none; border: 0; box-shadow: none;
+}
+#timesheets-panel #tsPageHeader .weekly-total-hours {
+  font: 600 22px/1.25 var(--modern-font); letter-spacing: -0.02em; color: var(--tsm-text);
+}
+#timesheets-panel #tsPageHeader .weekly-total-unit { font: 400 13px var(--modern-font); color: var(--tsm-muted); }
+#timesheets-panel .ts-progress {
+  flex-basis: 100%; height: 2px; margin-top: 4px; border-radius: 2px; overflow: hidden; background: var(--tsm-hair);
+}
+#timesheets-panel .ts-progress i { display: block; width: 0; height: 100%; background: var(--accent); transition: width 0.4s ease; }
+
+/* ---- ··· menu ------------------------------------------------------------ */
+#timesheets-panel .ts-more-menu { position: relative; }
+#timesheets-panel .ts-more-menu > summary { list-style: none; }
+#timesheets-panel .ts-more-menu > summary::-webkit-details-marker { display: none; }
+#timesheets-panel .ts-more-menu[open] > summary { color: var(--tsm-text); background: var(--tsm-hover); }
+#timesheets-panel .ts-more-menu > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#timesheets-panel .ts-more-panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 240px; padding: 6px;
+  background: var(--menu-bg, var(--tsm-lift)); border: 1px solid var(--modern-line); border-radius: 9px;
+  box-shadow: var(--shadow-lg, 0 12px 32px rgb(15 31 51 / 0.18));
+}
+#timesheets-panel #tsMoreMenu .ts-more-panel button {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; height: auto; min-height: 34px; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; box-shadow: none; color: var(--tsm-text);
+  font: 400 13px var(--modern-font); text-align: left; text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+#timesheets-panel #tsMoreMenu .ts-more-panel button:hover { background: var(--tsm-hover); border: 0; }
+#timesheets-panel #tsMoreMenu .ts-more-panel button[hidden] { display: none; }
+#timesheets-panel #tsMoreMenu .ts-more-panel button:disabled { opacity: 0.45; cursor: default; }
+#timesheets-panel #tsMoreMenu .ts-more-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#timesheets-panel .ts-more-meta { color: var(--tsm-muted); font-size: 12px; }
+#timesheets-panel .ts-more-meta[hidden] { display: none; }
+#timesheets-panel .ts-more-panel hr { border: 0; border-top: 1px solid var(--tsm-hair); margin: 5px 4px; }
+
+/* ---- The ledger ---------------------------------------------------------- */
+#timesheets-panel #timesheetWeeklyView { gap: 0; }
+#timesheets-panel #timesheetWeeklyView .ts-ledger-layout { gap: 32px; }
+#timesheets-panel #timesheetWeeklyView .timesheet-grid-container {
+  border: 0; border-radius: 0; background: none; box-shadow: none; overflow-x: auto; padding: 0;
+}
+#timesheets-panel #timesheetWeeklyView.ts-is-empty .timesheet-grid-container { display: none; }
+#timesheets-panel #timesheetWeeklyView .timesheet-table,
+#timesheets-panel #timesheetWeeklyView.ts-daily .timesheet-table {
+  width: 100%; min-width: 560px; border: 0; border-collapse: separate; border-spacing: 0; background: none;
+  font-variant-numeric: tabular-nums;
+}
+#timesheets-panel #timesheetWeeklyView .timesheet-table :is(th, td) {
+  border: 0 !important; background: none !important; box-shadow: none !important;
+}
+#timesheets-panel #timesheetWeeklyView .timesheet-table thead th {
+  position: static; height: auto; padding: 0 2px 10px; text-align: center; vertical-align: bottom;
+  font: 400 12px/1.35 var(--modern-font); color: var(--tsm-muted); text-transform: none; letter-spacing: 0;
+}
+#timesheets-panel #timesheetWeeklyView .timesheet-table thead th:is(.ts-desc-col, .ts-name-col) { text-align: left; padding-left: 10px; }
+#timesheets-panel #timesheetWeeklyView .timesheet-table thead .ts-total-col { text-align: right; padding-right: 10px; padding-bottom: 14px; }
+
+/* Column sizes */
+#timesheets-panel #timesheetWeeklyView .ts-drag-col { width: 20px; padding: 0 !important; }
+#timesheets-panel #timesheetWeeklyView .ts-task-col { width: 56px; }
+#timesheets-panel #timesheetWeeklyView .ts-project-col { width: 84px; }
+#timesheets-panel #timesheetWeeklyView .ts-name-col { width: 18%; }
+#timesheets-panel #timesheetWeeklyView :is(.ts-func-col, .ts-pm-col) { width: 52px; }
+#timesheets-panel #timesheetWeeklyView .ts-day-col,
+#timesheets-panel #timesheetWeeklyView.ts-daily .ts-day-col { width: 58px; }
+#timesheets-panel #timesheetWeeklyView .ts-total-col { width: 60px; }
+#timesheets-panel #timesheetWeeklyView .ts-actions-col { width: 60px; }
+
+/* Project #, name, function and PM appear only when needed or chosen. */
+#timesheets-panel #timesheetWeeklyView:not(.ts-show-details) :is(.ts-project-col, .ts-name-col, .ts-func-col, .ts-pm-col) {
+  display: none;
+}
+
+/* Day names are the focus control. */
+#timesheets-panel .ts-day-head-btn {
+  display: inline-flex; flex-direction: column; align-items: center; gap: 1px;
+  min-width: 44px; padding: 4px 6px; border: 0; border-radius: 6px; background: none;
+  color: inherit; font: inherit; cursor: pointer;
+}
+#timesheets-panel .ts-day-head-btn span { font-weight: 600; font-size: 12.5px; color: var(--tsm-text); }
+#timesheets-panel .ts-day-head-btn:hover { background: var(--tsm-hover); color: var(--tsm-text); }
+#timesheets-panel .ts-day-head-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#timesheets-panel #timesheetWeeklyView th.is-today .ts-day-head-btn,
+#timesheets-panel #timesheetWeeklyView th.is-today .ts-day-head-btn span { color: var(--accent); }
+#timesheets-panel .ts-day-head-btn[aria-pressed="true"] { background: var(--tsm-hover); }
+#timesheets-panel #timesheetWeeklyView .timesheet-table :is(th, td).is-today,
+#timesheets-panel #timesheetWeeklyView.ts-daily .timesheet-table [data-day] { color: inherit; }
+
+/* Project lines: collapsed by default to the project's daily and weekly totals.
+   The chevron (or anywhere on the line) shows the individual tasks. */
+#timesheets-panel #timesheetWeeklyView .ts-project-header { cursor: pointer; }
+#timesheets-panel #timesheetWeeklyView .ts-project-header td {
+  height: 42px; padding: 2px 2px 7px !important; vertical-align: bottom;
+  font: 500 14px var(--modern-font); color: var(--tsm-text); text-align: center;
+}
+#timesheets-panel #timesheetWeeklyView .ts-project-header:not(.is-open):hover td {
+  background: var(--tsm-lift) !important; box-shadow: inset 0 1px var(--modern-line), inset 0 -1px var(--modern-line) !important;
+}
+#timesheets-panel #timesheetWeeklyView .ts-project-header:not(.is-open):hover td:first-child {
+  box-shadow: inset 1px 0 var(--modern-line), inset 0 1px var(--modern-line), inset 0 -1px var(--modern-line) !important;
+}
+#timesheets-panel #timesheetWeeklyView .ts-project-header:not(.is-open):hover td:last-child {
+  box-shadow: inset -1px 0 var(--modern-line), inset 0 1px var(--modern-line), inset 0 -1px var(--modern-line) !important;
+}
+#timesheets-panel #timesheetWeeklyView .ts-project-header:not(.is-open):hover td:first-child { border-radius: 10px 0 0 10px; }
+#timesheets-panel #timesheetWeeklyView .ts-project-header:not(.is-open):hover td:last-child { border-radius: 0 10px 10px 0; }
+#timesheets-panel #timesheetWeeklyView .ts-project-header > td:first-child { text-align: left; padding-left: 0 !important; }
+#timesheets-panel #timesheetWeeklyView .ts-project-header [data-total="week"] {
+  text-align: right; padding-right: 10px !important; font-weight: 400; color: var(--tsm-muted);
+}
+/* An open project gets air above it and gives its daily numbers to its tasks. */
+#timesheets-panel #timesheetWeeklyView .ts-project-header.is-open td { height: 56px; }
+#timesheets-panel #timesheetWeeklyView tbody > .ts-project-header.is-open:first-child td { height: 42px; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row:not([hidden]) + .ts-project-header td { height: 56px; }
+#timesheets-panel #timesheetWeeklyView .ts-project-header.is-open [data-total]:not([data-total="week"]) { visibility: hidden; }
+
+#timesheets-panel #timesheetWeeklyView .ts-project-header .ts-group-toggle {
+  display: inline-flex; width: auto; max-width: 100%; overflow-wrap: normal; align-items: center; gap: 8px;
+  padding: 4px 8px 4px 2px; border: 0; border-radius: 6px; background: none; cursor: pointer;
+  font: 400 12.5px var(--modern-font); color: var(--tsm-muted); text-align: left; white-space: nowrap;
+}
+#timesheets-panel .ts-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+#timesheets-panel .ts-group-chevron {
+  display: inline-flex; flex: none; width: 18px; justify-content: center; color: var(--tsm-faint);
+  transition: transform 0.15s ease, color 0.15s;
+}
+#timesheets-panel .ts-group-toggle:hover .ts-group-chevron,
+#timesheets-panel .ts-project-header:hover .ts-group-chevron { color: var(--accent); }
+#timesheets-panel .ts-group-toggle[aria-expanded="true"] .ts-group-chevron { transform: rotate(180deg); }
+#timesheets-panel .ts-group-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ts-group, var(--tsm-faint)); }
+#timesheets-panel .ts-group-toggle strong {
+  font: 600 14px var(--modern-font); color: var(--tsm-text); overflow: hidden; text-overflow: ellipsis;
+}
+#timesheets-panel .ts-group-count:empty,
+#timesheets-panel .ts-group-id:empty { display: none; }
+#timesheets-panel .ts-group-count::before { content: "· "; }
+
+/* Entry rows */
+#timesheets-panel #timesheetWeeklyView .ts-entry-row td { height: 38px; padding: 1px 2px !important; vertical-align: middle; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row td:first-child { box-shadow: none !important; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row input {
+  width: 100%; height: 34px; margin: 0; padding: 0 8px;
+  border: 0 !important; border-radius: 6px !important; outline: 0 !important;
+  background: transparent !important; box-shadow: none !important; color: var(--tsm-text) !important;
+  font: 400 14px var(--modern-font); transition: background 0.15s;
+}
+#timesheets-panel #timesheetWeeklyView .ts-entry-row input:hover { background: var(--tsm-lift) !important; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row input:focus {
+  background: var(--tsm-focus) !important; box-shadow: inset 0 -2px 0 var(--accent) !important;
+}
+#timesheets-panel #timesheetWeeklyView .ts-entry-row input::placeholder { color: transparent; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row:is(:hover, :focus-within) input::placeholder { color: var(--tsm-faint); }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row .ts-desc-col input { padding-left: 10px; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row .ts-task-col input {
+  padding: 0 4px; text-align: center; color: var(--tsm-faint) !important;
+  font: 400 11.5px Consolas, "Cascadia Mono", monospace;
+}
+#timesheets-panel #timesheetWeeklyView .ts-entry-row .ts-task-col input:focus { color: var(--tsm-text) !important; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row td.ts-hour-cell input {
+  padding: 0; text-align: center; font-weight: 500 !important; margin: 0 !important;
+}
+#timesheets-panel #timesheetWeeklyView .ts-entry-row td.ts-row-total {
+  padding-right: 10px !important; text-align: right; color: var(--tsm-muted); font: 400 13.5px var(--modern-font);
+}
+
+/* Row tools show on hover or keyboard focus. */
+#timesheets-panel #timesheetWeeklyView .ts-drag-handle {
+  opacity: 0; width: 18px; padding: 0; border: 0; background: none; color: var(--tsm-faint);
+  font-size: 10px; letter-spacing: -1px; cursor: grab; transition: opacity 0.15s;
+}
+#timesheets-panel #timesheetWeeklyView .ts-row-actions { display: flex; justify-content: flex-end; gap: 2px; opacity: 0; transition: opacity 0.15s; }
+#timesheets-panel #timesheetWeeklyView .ts-entry-row:is(:hover, :focus-within) :is(.ts-drag-handle, .ts-row-actions) { opacity: 1; }
+#timesheets-panel #timesheetWeeklyView .ts-row-actions button {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: 6px; background: none; box-shadow: none; color: var(--tsm-faint); cursor: pointer;
+}
+#timesheets-panel #timesheetWeeklyView .ts-row-actions button:hover { background: var(--tsm-hover); color: var(--tsm-text); }
+#timesheets-panel #timesheetWeeklyView .ts-row-actions .ts-remove-btn:hover { color: #c0392b; }
+
+/* Totals: one hairline, quiet numbers. */
+#timesheets-panel #timesheetWeeklyView .timesheet-table .totals-row { background: none; }
+#timesheets-panel #timesheetWeeklyView .totals-row td {
+  height: auto; padding: 12px 2px 0 !important; border-top: 1px solid var(--tsm-hair) !important;
+  text-align: center; font: 400 13px var(--modern-font); color: var(--tsm-muted);
+}
+#timesheets-panel #timesheetWeeklyView .totals-row .totals-label { text-align: left !important; padding-left: 10px !important; font-size: 12px; font-weight: 400; }
+#timesheets-panel #timesheetWeeklyView .totals-row td.is-empty { color: var(--tsm-faint); }
+#timesheets-panel #timesheetWeeklyView .totals-row td.is-short { color: var(--tsm-warn); font-weight: 500; }
+#timesheets-panel #timesheetWeeklyView .totals-row #totalWeek {
+  padding-right: 10px !important; text-align: right; color: var(--tsm-text) !important; font-weight: 600;
+}
+
+/* Weekends hidden by preference come back once they hold hours. */
+#timesheets-panel[data-hide-weekends="true"][data-weekend-hours="true"] #timesheetWeeklyView .ts-weekend:not([hidden]) {
+  display: table-cell;
+}
+
+/* ---- Focused day --------------------------------------------------------- */
+#timesheets-panel .ts-day-bar { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; margin: -14px 0 22px; }
+#timesheets-panel .ts-day-bar[hidden] { display: none; }
+#timesheets-panel #tsDayPicker { display: flex; flex-wrap: wrap; gap: 2px; overflow: visible; }
+#timesheets-panel #tsDayPicker button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 66px;
+  padding: 6px 10px; border: 0; border-radius: 6px; background: none; box-shadow: none;
+  color: var(--tsm-muted); font: 400 12px var(--modern-font); text-transform: none; cursor: pointer;
+}
+#timesheets-panel #tsDayPicker button:hover { background: var(--tsm-hover); }
+#timesheets-panel #tsDayPicker button[aria-pressed="true"] { background: var(--tsm-hover); color: var(--tsm-text); }
+#timesheets-panel #tsDayPicker strong { margin: 0; font: 600 13px var(--modern-font); color: var(--tsm-text); }
+#timesheets-panel #tsDayPicker .ts-meter { width: 100%; height: 2px; background: var(--tsm-hair); }
+#timesheets-panel #tsDayPicker .ts-meter i,
+#timesheets-panel #tsDayPicker [aria-pressed="true"] .ts-meter i { background: var(--accent); }
+#timesheets-panel #tsDayPicker [aria-pressed="true"] .ts-meter { background: var(--tsm-hair); }
+#timesheets-panel #tsBreakdown {
+  max-height: none; padding: 0 0 0 24px; border: 0; border-left: 1px solid var(--tsm-hair);
+  border-radius: 0; background: none; box-shadow: none;
+}
+#timesheets-panel #tsBreakdown h3 { font: 400 12.5px var(--modern-font); color: var(--tsm-muted); }
+#timesheets-panel #tsBreakdown strong { margin: 2px 0 12px; font: 600 22px var(--modern-font); color: var(--tsm-text); }
+#timesheets-panel #tsBreakdown .ts-meter { height: 4px; margin-bottom: 8px; background: var(--tsm-hair); }
+#timesheets-panel #tsBreakdown p { color: var(--tsm-muted); font-size: 13px; }
+#timesheets-panel .ts-share { padding: 7px 0; border-bottom: 0; font-size: 13px; }
+#timesheets-panel .ts-share::before { flex-basis: 7px; height: 7px; border-radius: 50%; }
+#timesheets-panel .ts-share b { font-weight: 500; }
+
+/* ---- Below the ledger ---------------------------------------------------- */
+#timesheets-panel #timesheetEmptyState {
+  margin: 0; padding: 0; border: 0; background: none; text-align: left; color: var(--tsm-muted);
+}
+#timesheets-panel #timesheetEmptyState p { margin: 0; font-size: 14px; }
+#timesheets-panel #timesheetWeeklyView .ts-add-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; margin: 26px 0 0; padding: 0;
+  border: 0; background: none;
+}
+#timesheets-panel .ts-add-spacer { flex: 1; }
+#timesheets-panel #timesheetWeeklyView .ts-link-btn {
+  height: auto; min-height: 28px; padding: 3px 0; border: 0; border-radius: 0; background: none; box-shadow: none;
+  color: var(--tsm-muted); font: 400 13.5px var(--modern-font); text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+#timesheets-panel #timesheetWeeklyView .ts-link-btn:hover { color: var(--tsm-text); background: none; border: 0; }
+#timesheets-panel #timesheetWeeklyView .ts-link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+#timesheets-panel #timesheetWeeklyView .ts-link-primary { color: var(--accent); font-weight: 500; }
+#timesheets-panel #timesheetWeeklyView .ts-link-primary:hover { color: var(--accent); text-decoration: underline; }
+#timesheets-panel #timesheetWeeklyView .ts-link-btn[aria-expanded="true"],
+#timesheets-panel #timesheetWeeklyView #tsSuggestionsToggle.has-pending { color: var(--tsm-text); }
+#timesheets-panel #timesheetWeeklyView #tsExpenseAmount { color: inherit; }
+
+/* ---- Custom entry menu --------------------------------------------------- */
+#timesheets-panel .ts-custom-menu > summary.ts-link-btn { display: inline-flex; align-items: center; }
+#timesheets-panel .ts-custom-menu[open] > summary.ts-link-btn { color: var(--tsm-text); background: none; }
+#timesheets-panel .ts-custom-menu .ts-more-panel { left: 0; right: auto; width: 280px; }
+#timesheets-panel #tsCustomEntryMenu .ts-more-panel button {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  width: 100%; height: auto; min-height: 34px; padding: 7px 10px; border: 0; border-radius: 6px;
+  background: none; box-shadow: none; color: var(--tsm-text);
+  font: 400 13px var(--modern-font); text-align: left; text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+#timesheets-panel #tsCustomEntryMenu .ts-more-panel button:hover { background: var(--tsm-hover); border: 0; }
+#timesheets-panel #tsCustomEntryMenu .ts-more-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#timesheets-panel .ts-custom-item { display: flex; align-items: center; gap: 2px; }
+#timesheets-panel #tsCustomEntryMenu .ts-custom-item .ts-custom-add { flex: 1; min-width: 0; }
+#timesheets-panel .ts-custom-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: capitalize; }
+#timesheets-panel #tsCustomEntryMenu .ts-custom-item .ts-custom-remove {
+  flex: 0 0 auto; width: 28px; min-height: 28px; padding: 0; justify-content: center;
+  color: var(--tsm-muted); font-size: 16px; opacity: 0; transition: opacity 0.15s ease;
+}
+#timesheets-panel .ts-custom-item:hover .ts-custom-remove,
+#timesheets-panel #tsCustomEntryMenu .ts-custom-item .ts-custom-remove:focus-visible { opacity: 1; }
+#timesheets-panel #tsCustomEntryMenu .ts-custom-item .ts-custom-remove:hover { color: var(--danger, #c0392b); }
+#timesheets-panel .ts-custom-empty { margin: 6px 10px; }
+/* In the ledger, the menu follows the "Custom" group name. */
+#timesheets-panel .ts-custom-menu.in-group { display: inline-block; margin-left: 14px; vertical-align: middle; }
+#timesheets-panel .ts-custom-menu.in-group > summary.ts-link-btn { min-height: 24px; font-size: 12.5px; color: var(--accent); }
+#timesheets-panel .ts-custom-menu.in-group > summary.ts-link-btn:hover { text-decoration: underline; }
+#timesheets-panel .ts-custom-menu.in-group .ts-more-panel { z-index: 70; }
+
+#timesheets-panel #timesheetWeeklyView :is(.timesheet-suggestions, .expense-sheet-section) {
+  margin: 28px 0 0; padding: 24px 0 0; border: 0; border-top: 1px solid var(--tsm-hair);
+  border-radius: 0; background: none; box-shadow: none;
+}
+#timesheets-panel #timesheetWeeklyView :is(.timesheet-suggestions, .expense-sheet-section)[hidden] { display: none; }
+#timesheets-panel #timesheetWeeklyView :is(.timesheet-suggestions, .expense-sheet-section) .section-title {
+  font: 600 15px var(--modern-font); margin: 0;
+}
+
+/* ---- Workload Bank header ----------------------------------------------- */
+#timesheets-panel .ts-bank-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 12px; }
+#timesheets-panel .ts-bank-head .ts-quiet-btn { margin-left: -8px; }
+#timesheets-panel .ts-bank-head h2 { margin: 0; font: 600 22px/1.25 var(--modern-font); letter-spacing: -0.02em; }
+
+@media (max-width: 900px) {
+  #timesheets-panel > .panel.stack { padding: 24px 20px 32px; }
+  #timesheets-panel #tsPageHeader { margin-bottom: 24px; }
+  #timesheets-panel #tsBreakdown { padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--tsm-hair); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #timesheets-panel .ts-group-chevron,
+  #timesheets-panel .ts-progress i,
+  #timesheets-panel #timesheetWeeklyView .ts-entry-row input,
+  #timesheets-panel #timesheetWeeklyView :is(.ts-drag-handle, .ts-row-actions) { transition: none; }
+}

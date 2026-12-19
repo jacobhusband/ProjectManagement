@@ -10,7 +10,34 @@ build_config_dir = os.path.join(project_root, 'build-config')
 if build_config_dir not in sys.path:
     sys.path.insert(0, build_config_dir)
 
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 from version_info import build_version_info
+
+
+def _collect_acies_pdf_editor_datas(project_root):
+    """Bundle AciesPdfEditor Release output (win-x64 only, no PDB/XML docs)."""
+    override = os.environ.get('ACIES_PDF_EDITOR_DIR')
+    editor_dir = override or os.path.join(
+        os.path.dirname(project_root),
+        'AciesPDFEditor', 'src', 'AciesPdfEditor.App', 'bin', 'Release', 'net8.0-windows10.0.19041.0',
+    )
+    if not os.path.isfile(os.path.join(editor_dir, 'AciesPdfEditor.App.exe')):
+        return []
+    out = []
+    for root, dirs, files in os.walk(editor_dir):
+        rel_dir = os.path.relpath(root, editor_dir)
+        norm_rel = rel_dir.replace('\\', '/').lower()
+        if norm_rel == 'runtimes':
+            dirs[:] = [d for d in dirs if d.lower() not in ('win-x86', 'win-arm64')]
+        dest_dir = 'AciesPdfEditor' if rel_dir == '.' else os.path.join('AciesPdfEditor', rel_dir)
+        for fname in files:
+            low = fname.lower()
+            if low.endswith('.pdb'):
+                continue
+            if low.startswith('microsoft.web.webview2.') and low.endswith('.xml'):
+                continue
+            out.append((os.path.join(root, fname), dest_dir))
+    return out
 
 main_version_info = build_version_info(
     project_root,
@@ -45,11 +72,39 @@ MAIN_EXCLUDES = [
     'pywin',
     'pythonwin',
     'win32ui',
+    'onnxruntime',
+    'tokenizers',
+    'numpy',
+    'pillow_heif',
+    '_pillow_heif',
+    'cryptography',
+    'aiohttp',
+    'yarl',
+    'multidict',
+    'frozenlist',
+    'propcache',
+    'aiohappyeyeballs',
+    'aiosignal',
+    'google',
+    'google.genai',
+    'google.auth',
+    'pydantic',
+    'pydantic_core',
+    'httpx',
+    'httpcore',
+    'websockets',
+    'anyio',
+    'sniffio',
+    'h11',
+    'tenacity',
+    'distro',
+    'pyasn1',
+    'pymupdf',
+    'fitz',
 ]
 
 HELPER_EXCLUDES = MAIN_EXCLUDES + [
     'numpy',
-    'PIL',
     'onnxruntime',
     'tokenizers',
     'scipy',
@@ -72,12 +127,14 @@ HELPER_EXCLUDES = MAIN_EXCLUDES + [
     'pythoncom',
     'pywintypes',
     'pillow_heif',
+    'pypdfium2',
+    'pypdfium2_raw',
 ]
 
 a = Analysis(
     [os.path.join(project_root, 'main.py')],
     pathex=[project_root],
-    binaries=[],
+    binaries=collect_dynamic_libs('pypdfium2_raw'),
     datas=[
         (os.path.join(project_root, 'VERSION'), '.'),
         (os.path.join(project_root, 'index.html'), '.'),
@@ -85,14 +142,14 @@ a = Analysis(
         (os.path.join(project_root, 'styles.css'), '.'),
         (os.path.join(project_root, 'industry.css'), '.'),
         (os.path.join(project_root, 'modern-workspace.css'), '.'),
+        (os.path.join(project_root, 'timesheet-minimal.css'), '.'),
+        (os.path.join(project_root, 'projects-minimal.css'), '.'),
         (os.path.join(project_root, 'deliverables-workspace.css'), '.'),
         (os.path.join(project_root, 'industry-projects.js'), '.'),
         (os.path.join(project_root, 'industry-shell.js'), '.'),
         (os.path.join(project_root, 'script.js'), '.'),
-        (os.path.join(project_root, 'symbol_counter.css'), '.'),
-        (os.path.join(project_root, 'symbol_counter_ui.js'), '.'),
-        (os.path.join(project_root, 'panel_schedule_export.css'), '.'),
-        (os.path.join(project_root, 'panel_schedule_export_ui.js'), '.'),
+        (os.path.join(project_root, 'project_setup_ui.js'), '.'),
+        (os.path.join(project_root, 'project_setup.css'), '.'),
         (os.path.join(project_root, 'intake_proposals.css'), '.'),
         (os.path.join(project_root, 'intake_proposals_ui.js'), '.'),
         (os.path.join(project_root, 'ai_assistant.css'), '.'),
@@ -102,9 +159,7 @@ a = Analysis(
         (os.environ.get('ACIES_BUILD_ENV_FILE') or os.path.join(project_root, '.env'), '.'),
         (os.path.join(project_root, 'assets', 'acies.png'), 'assets'),
         (os.path.join(project_root, 'assets', 'acies.ico'), 'assets'),
-        (os.path.join(project_root, 'assets', 'acies-modern-logo.png'), 'assets'),
-        (os.path.join(project_root, 'assets', 'lighting'), os.path.join('assets', 'lighting')),
-        (os.path.join(project_root, 'assets', 'title24'), os.path.join('assets', 'title24')),
+        (os.path.join(project_root, 'assets', 'acies-engineering.png'), 'assets'),
         (os.path.join(project_root, 'scripts', 'merge_pdfs.py'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'shrink_pdf.py'), 'scripts'),
         (os.path.join(project_root, 'scripts', 'strip_pdf_layers.py'), 'scripts'),
@@ -123,14 +178,9 @@ a = Analysis(
         # Clean Drawings worker, fetched by build-config/fetch_clean_cad_worker.py.
         (os.path.join(project_root, 'scripts', 'CleanCAD-bin'), 'scripts/CleanCAD-bin'),
         (os.path.join(project_root, 'templates'), 'templates'),
-        (
-            os.path.join(project_root, 'CircuitBreakerAI', 'ElectricalPanels', 'Template.xlsx'),
-            os.path.join('CircuitBreakerAI', 'ElectricalPanels'),
-        ),
         (os.path.join(project_root, 'WireSizerApplication', 'dist'), 'WireSizerApplication\\dist'),
-        (os.path.join(project_root, 'project-pages-editor', 'dist'), 'project-pages-editor\\dist')
-    ],
-    hiddenimports=['pillow_heif', '_pillow_heif'],
+    ] + collect_data_files('pypdfium2', includes=['*.json']) + collect_data_files('pypdfium2_raw', includes=['*.json']) + _collect_acies_pdf_editor_datas(project_root),
+    hiddenimports=['pypdfium2', 'pypdfium2_raw'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -173,7 +223,7 @@ helper_a = Analysis(
     pathex=[os.path.join(project_root, 'scripts')],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=['pypdf', 'PIL', 'PIL.Image', 'PIL.ImageOps'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -181,6 +231,11 @@ helper_a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# Drop unused Pillow AVIF native extension (7.5 MB) if pulled in by a hook.
+helper_a.binaries = [
+    entry for entry in helper_a.binaries
+    if not os.path.basename(entry[0]).lower().startswith('_avif')
+]
 helper_pyz = PYZ(helper_a.pure)
 helper_exe = EXE(
     helper_pyz,

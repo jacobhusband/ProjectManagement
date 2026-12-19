@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import time
+from dataclasses import dataclass, asdict
 from typing import Literal
 import uuid
 
@@ -17,34 +18,102 @@ from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.table import _Row
 from docx.text.paragraph import Paragraph
-from pydantic import BaseModel, ValidationError
-
 import review_mcp
 
 
-class Change(BaseModel):
-    discipline: Literal["Mechanical", "Electrical", "Plumbing"]
+@dataclass
+class Change:
+    discipline: str
     sheet: str
     change: str
 
+    def model_dump(self):
+        return asdict(self)
 
-class Comment(BaseModel):
+
+@dataclass
+class Comment:
     sheet: str
     comment: str
     response: str
 
+    def model_dump(self):
+        return asdict(self)
 
-class Narrative(BaseModel):
-    items: list[Change]
+
+@dataclass
+class Narrative:
+    items: list
+
+    def model_dump(self):
+        return {"items": [item.model_dump() for item in self.items]}
+
+    @classmethod
+    def model_json_schema(cls):
+        return {
+            "type": "object",
+            "required": ["items"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["discipline", "sheet", "change"],
+                        "properties": {
+                            "discipline": {"type": "string", "enum": ["Mechanical", "Electrical", "Plumbing"]},
+                            "sheet": {"type": "string"},
+                            "change": {"type": "string"},
+                        },
+                    },
+                }
+            },
+        }
 
 
-class PlanCheck(BaseModel):
-    items: list[Comment]
+@dataclass
+class PlanCheck:
+    items: list
     review_number: str
     reviewer: str
     address: str
     phone: str
     email: str
+
+    def model_dump(self):
+        return {
+            "items": [item.model_dump() for item in self.items],
+            "review_number": self.review_number,
+            "reviewer": self.reviewer,
+            "address": self.address,
+            "phone": self.phone,
+            "email": self.email,
+        }
+
+    @classmethod
+    def model_json_schema(cls):
+        return {
+            "type": "object",
+            "required": ["items", "review_number", "reviewer", "address", "phone", "email"],
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["sheet", "comment", "response"],
+                        "properties": {
+                            "sheet": {"type": "string"},
+                            "comment": {"type": "string"},
+                            "response": {"type": "string"},
+                        },
+                    },
+                },
+                "review_number": {"type": "string"},
+                "reviewer": {"type": "string"},
+                "address": {"type": "string"},
+                "phone": {"type": "string"},
+                "email": {"type": "string"},
+            },
+        }
 
 
 SCHEMAS = {"Narrative": Narrative, "Plan Check": PlanCheck}
@@ -87,11 +156,48 @@ DISCIPLINE_INSTRUCTIONS = {
 }
 
 
+def _require_str(obj, key):
+    if not isinstance(obj, dict) or key not in obj or not isinstance(obj[key], str):
+        raise ValueError("Invalid draft format. Retry with a more specific scope.")
+    return obj[key]
+
+
 def validate(kind, data):
-    try:
-        result = SCHEMAS[kind].model_validate(data)
-    except (ValidationError, KeyError):
-        raise ValueError("Invalid draft format. Retry with a more specific scope.") from None
+    if kind not in SCHEMAS or not isinstance(data, dict):
+        raise ValueError("Invalid draft format. Retry with a more specific scope.")
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list):
+        raise ValueError("Invalid draft format. Retry with a more specific scope.")
+    if kind == "Narrative":
+        valid_disc = ("Mechanical", "Electrical", "Plumbing")
+        items = []
+        for entry in raw_items:
+            disc = _require_str(entry, "discipline")
+            if disc not in valid_disc:
+                raise ValueError("Invalid draft format. Retry with a more specific scope.")
+            items.append(Change(
+                discipline=disc,
+                sheet=_require_str(entry, "sheet"),
+                change=_require_str(entry, "change"),
+            ))
+        result = Narrative(items=items)
+    else:
+        items = [
+            Comment(
+                sheet=_require_str(entry, "sheet"),
+                comment=_require_str(entry, "comment"),
+                response=_require_str(entry, "response"),
+            )
+            for entry in raw_items
+        ]
+        result = PlanCheck(
+            items=items,
+            review_number=_require_str(data, "review_number"),
+            reviewer=_require_str(data, "reviewer"),
+            address=_require_str(data, "address"),
+            phone=_require_str(data, "phone"),
+            email=_require_str(data, "email"),
+        )
     if not result.items or any(not v.strip() for item in result.items for v in item.model_dump().values()):
         raise ValueError("No complete draft items found. Provide the changes or plan check comments and try again.")
     return result
@@ -145,16 +251,18 @@ def _parse_json_payload(raw: str):
     raise ValueError("Invalid JSON")
 
 
-def _thumbnail_diff_ratio(page_a, page_b) -> float:
+def _thumbnail_diff_ratio(prev_path, prev_idx, curr_path, curr_idx) -> float:
     """Fast grayscale pixel difference score between two PDF pages (0.0 identical -> 1.0 completely different)."""
-    import pymupdf
+    import pdf_engine
     target = 160.0
-    pix_a = page_a.get_pixmap(matrix=pymupdf.Matrix(target / max(page_a.rect.width, 1), target / max(page_a.rect.height, 1)),
-                              colorspace=pymupdf.csGRAY, alpha=False)
-    pix_b = page_b.get_pixmap(matrix=pymupdf.Matrix(target / max(page_b.rect.width, 1), target / max(page_b.rect.height, 1)),
-                              colorspace=pymupdf.csGRAY, alpha=False)
-    ba, bb = pix_a.samples, pix_b.samples
-    if len(ba) != len(bb) or not ba:
+    pw, ph = pdf_engine.get_page_dimensions(prev_path, prev_idx)
+    cw, ch = pdf_engine.get_page_dimensions(curr_path, curr_idx)
+    img_a = pdf_engine.render_page_pil(prev_path, prev_idx, scale=target / max(pw, ph, 1.0), grayscale=True)
+    img_b = pdf_engine.render_page_pil(curr_path, curr_idx, scale=target / max(cw, ch, 1.0), grayscale=True)
+    if img_a.size != img_b.size:
+        return 1.0
+    ba, bb = img_a.tobytes(), img_b.tobytes()
+    if not ba:
         return 1.0
     changed = sum(1 for a, b in zip(ba, bb) if abs(a - b) > 18)
     return changed / len(ba)
@@ -162,85 +270,80 @@ def _thumbnail_diff_ratio(page_a, page_b) -> float:
 
 def compare_pdf_sets(previous_pdf, current_pdf, max_visual_pages: int = 60) -> dict:
     """Fast sheet-level text and visual pre-diff between a previous and current PDF issue."""
-    import pymupdf
+    import pdf_engine
     prev_path, curr_path = Path(previous_pdf), Path(current_pdf)
-    with pymupdf.open(prev_path) as prev_doc, pymupdf.open(curr_path) as curr_doc:
-        prev_pages = []
-        for idx, page in enumerate(prev_doc, 1):
-            text = page.get_text() or ""
-            prev_pages.append((idx, review_mcp._detect_sheet_id(text), text))
-        curr_pages = []
-        for idx, page in enumerate(curr_doc, 1):
-            text = page.get_text() or ""
-            curr_pages.append((idx, review_mcp._detect_sheet_id(text), text))
+    prev_texts = pdf_engine.extract_all_pages_text(prev_path)
+    curr_texts = pdf_engine.extract_all_pages_text(curr_path)
+    prev_pages = [(idx, review_mcp._detect_sheet_id(t or ""), t or "") for idx, t in enumerate(prev_texts, 1)]
+    curr_pages = [(idx, review_mcp._detect_sheet_id(t or ""), t or "") for idx, t in enumerate(curr_texts, 1)]
 
-        prev_by_sheet = {}
-        for idx, sheet, text in prev_pages:
-            key = sheet.upper() if sheet else f"PAGE_{idx}"
-            if key not in prev_by_sheet:
-                prev_by_sheet[key] = (idx, sheet or f"Page {idx}", text)
-        curr_by_sheet = {}
-        for idx, sheet, text in curr_pages:
-            key = sheet.upper() if sheet else f"PAGE_{idx}"
-            if key not in curr_by_sheet:
-                curr_by_sheet[key] = (idx, sheet or f"Page {idx}", text)
+    prev_by_sheet = {}
+    for idx, sheet, text in prev_pages:
+        key = sheet.upper() if sheet else f"PAGE_{idx}"
+        if key not in prev_by_sheet:
+            prev_by_sheet[key] = (idx, sheet or f"Page {idx}", text)
+    curr_by_sheet = {}
+    for idx, sheet, text in curr_pages:
+        key = sheet.upper() if sheet else f"PAGE_{idx}"
+        if key not in curr_by_sheet:
+            curr_by_sheet[key] = (idx, sheet or f"Page {idx}", text)
 
-        added = []
-        removed = []
-        changed = []
-        unchanged = 0
-        visual_checked = 0
+    added = []
+    removed = []
+    changed = []
+    unchanged = 0
+    visual_checked = 0
 
-        for key, (c_idx, label, c_text) in curr_by_sheet.items():
-            if key not in prev_by_sheet:
-                added.append({"sheet": label, "currentPage": c_idx})
-                continue
-            p_idx, _p_label, p_text = prev_by_sheet[key]
-            p_lines = [ln.strip() for ln in p_text.splitlines() if ln.strip()]
-            c_lines = [ln.strip() for ln in c_text.splitlines() if ln.strip()]
-            text_changed = p_lines != c_lines
-            visual_delta = 0.0
-            if not text_changed and visual_checked < max_visual_pages:
-                visual_checked += 1
-                try:
-                    visual_delta = _thumbnail_diff_ratio(prev_doc[p_idx - 1], curr_doc[c_idx - 1])
-                except Exception:
-                    visual_delta = 0.0
-            if text_changed or visual_delta >= 0.004:
-                added_lines = []
-                removed_lines = []
-                if text_changed:
-                    diff = difflib.unified_diff(p_lines, c_lines, n=0, lineterm="")
-                    for ln in diff:
-                        if ln.startswith("+") and not ln.startswith("+++"):
-                            added_lines.append(ln[1:][:90])
-                        elif ln.startswith("-") and not ln.startswith("---"):
-                            removed_lines.append(ln[1:][:90])
-                changed.append({
-                    "sheet": label,
-                    "previousPage": p_idx,
-                    "currentPage": c_idx,
-                    "reason": "text" if text_changed else f"visual ({visual_delta:.1%} pixels changed)",
-                    "addedSample": added_lines[:8],
-                    "removedSample": removed_lines[:8],
-                })
-            else:
-                unchanged += 1
+    for key, (c_idx, label, c_text) in curr_by_sheet.items():
+        if key not in prev_by_sheet:
+            added.append({"sheet": label, "currentPage": c_idx})
+            continue
+        p_idx, _p_label, p_text = prev_by_sheet[key]
+        p_lines = [ln.strip() for ln in p_text.splitlines() if ln.strip()]
+        c_lines = [ln.strip() for ln in c_text.splitlines() if ln.strip()]
+        text_changed = p_lines != c_lines
+        visual_delta = 0.0
+        if not text_changed and visual_checked < max_visual_pages:
+            visual_checked += 1
+            try:
+                visual_delta = _thumbnail_diff_ratio(prev_path, p_idx - 1, curr_path, c_idx - 1)
+            except Exception:
+                visual_delta = 0.0
+        if text_changed or visual_delta >= 0.004:
+            added_lines = []
+            removed_lines = []
+            if text_changed:
+                diff = difflib.unified_diff(p_lines, c_lines, n=0, lineterm="")
+                for ln in diff:
+                    if ln.startswith("+") and not ln.startswith("+++"):
+                        added_lines.append(ln[1:][:90])
+                    elif ln.startswith("-") and not ln.startswith("---"):
+                        removed_lines.append(ln[1:][:90])
+            changed.append({
+                "sheet": label,
+                "previousPage": p_idx,
+                "currentPage": c_idx,
+                "reason": "text" if text_changed else f"visual ({visual_delta:.1%} pixels changed)",
+                "addedSample": added_lines[:8],
+                "removedSample": removed_lines[:8],
+            })
+        else:
+            unchanged += 1
 
-        for key, (p_idx, label, _p_text) in prev_by_sheet.items():
-            if key not in curr_by_sheet:
-                removed.append({"sheet": label, "previousPage": p_idx})
+    for key, (p_idx, label, _p_text) in prev_by_sheet.items():
+        if key not in curr_by_sheet:
+            removed.append({"sheet": label, "previousPage": p_idx})
 
-        return {
-            "previousFile": prev_path.name,
-            "currentFile": curr_path.name,
-            "previousPages": len(prev_doc),
-            "currentPages": len(curr_doc),
-            "addedSheets": added[:30],
-            "removedSheets": removed[:30],
-            "changedSheets": changed[:40],
-            "unchangedCount": unchanged,
-        }
+    return {
+        "previousFile": prev_path.name,
+        "currentFile": curr_path.name,
+        "previousPages": len(prev_texts),
+        "currentPages": len(curr_texts),
+        "addedSheets": added[:30],
+        "removedSheets": removed[:30],
+        "changedSheets": changed[:40],
+        "unchangedCount": unchanged,
+    }
 
 
 def _count_verify_flags(kind: str, data: dict) -> int:
@@ -266,7 +369,7 @@ def generate(
     progress_callback=None,
     cancel_event=None,
 ):
-    import pymupdf
+    import pdf_engine
     if kind not in SCHEMAS or provider not in ("codex", "claude", "antigravity"):
         raise ValueError("Select a document type and a supported provider.")
     if discipline not in DISCIPLINES:
@@ -301,10 +404,11 @@ Return ONLY JSON matching this schema with every field present, no code fences o
             if not path.is_absolute() or not path.is_file() or path.suffix.lower() not in review_mcp.SUPPORTED_EXTENSIONS:
                 raise ValueError("Unavailable or unsupported reference: " + path.name)
             if path.suffix.lower() == ".pdf":
-                with pymupdf.open(path) as doc:
-                    if doc.needs_pass or not len(doc):
-                        raise ValueError("Unlock or replace " + path.name)
-                    pages = len(doc)
+                if pdf_engine.is_encrypted(path):
+                    raise ValueError("Unlock or replace " + path.name)
+                pages = pdf_engine.page_count(path)
+                if not pages:
+                    raise ValueError("Unlock or replace " + path.name)
             else:
                 pages = review_mcp.page_count(path)
             if pdf and path == Path(pdf):

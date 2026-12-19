@@ -1253,13 +1253,14 @@
    1c — Command dock: one command line for the whole application
    ========================================================================== */
 body[data-active-tab="projects"] {
-  padding-bottom: 54px;
+  padding-bottom: var(--command-bar-space);
 }
 
 body[data-active-tab="projects"][data-projects-view-mode="card"] main {
-  height: calc(100vh - var(--header-height) - 54px);
+  height: calc(100vh - var(--header-height) - var(--command-bar-space));
 }
 
+:root { --command-bar-space: 62px; }
 .cmd-dock {
   position: fixed;
   left: 0;
@@ -2564,8 +2565,10 @@ body.scratchpad-open .cmd-dock {
 }
 
 /* — 04 AutoCAD plugins: versions stated in a ruled table — */
-#tools-panel #commands-container.tools-grid {
+#commands-container.tools-grid {
   display: block;
+  container-type: inline-size;
+  overflow-x: auto;
   border: 1px solid var(--ind-line-strong);
   background: transparent;
   padding: 0;
@@ -2574,7 +2577,7 @@ body.scratchpad-open .cmd-dock {
 
 .tl-plugin-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 96px 96px 196px;
+  grid-template-columns: minmax(0, 1fr) 96px 96px 228px;
   gap: 14px;
   align-items: center;
   padding: 9px 13px;
@@ -2619,7 +2622,25 @@ body.scratchpad-open .cmd-dock {
 
 .tl-plugin-action {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+@container (max-width: 639px) {
+  .tl-plugin-row {
+    grid-template-columns: minmax(120px, 1fr) 82px 82px;
+    gap: 8px;
+    min-width: 332px;
+  }
+
+  .tl-plugin-action-head {
+    display: none;
+  }
+
+  .tl-plugin-action {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
 }
 
 .tl-plugin-action .btn {
@@ -2667,8 +2688,8 @@ body.scratchpad-open .cmd-dock {
   opacity: 1;
 }
 
-#tools-panel #commands-container .spinner,
-#tools-panel #commands-container .error-message {
+#commands-container .spinner,
+#commands-container .error-message {
   padding: 12px 13px;
   font: 400 12.5px var(--font-main);
   color: var(--ind-ink-60);
@@ -3198,237 +3219,226 @@ body.scratchpad-open .cmd-dock {
   letter-spacing: 0.04em;
 }
 
-/* ==========================================================================
-   THE HEADER — the drawing's title block.
-
-   From the same turn-2 sheet: the shell's nav redrawn on the Industry
-   grammar. Brand at the left margin, the four screens as condensed plates
-   with one filled for the sheet you are on, and the instrument cluster at the
-   right — version, marks, account, discipline.
-
-   The nav was centred absolutely, which let it slide under the version chip
-   once the right-hand cluster grew. It flows now, so the three groups share
-   the rule instead of stacking on it.
-   ========================================================================== */
-
+/* Main navigation. Keep the header in normal flex flow when a drawer opens.
+   The measured --header-height is consumed by sticky content below the bar. */
+:root { --acies-ink: var(--accent); }
+[data-theme="light"] { --acies-ink: #007e50; }
+.app-header, .cmd-dock {
+  --header-bg: var(--modern-ground);
+  --header-ink: var(--text);
+  --header-muted: var(--modern-muted);
+  --header-line: var(--modern-line);
+  --header-green: var(--accent);
+  --header-hover: var(--modern-hover);
+  --header-active: var(--accent-dim);
+  --header-rule: var(--accent);
+}
 .app-header {
+  --header-gap: 6px;
+  --header-row: 72px;
+  --header-icon: 36px;
   height: auto;
-  min-height: var(--header-height);
-  padding: 12px 20px;
-  gap: 20px;
+  min-height: var(--header-row);
+  gap: clamp(36px, 4vw, 74px);
+  padding: 0 clamp(20px, 3.15vw, 64px);
   justify-content: flex-start;
-  background: var(--ind-paper);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-bottom: 1px solid var(--ind-line);
-  box-shadow: none;
-}
-
-/* The nav joins the flow rather than floating over it, and the two flanking
-   groups take equal shares so the tabs sit on the true centre of the bar —
-   an absolute centre could slide under the cluster once it grew. */
-/* The two flanks take equal shares, so the tabs sit on the true centre of the
-   bar. min-content is the floor: a flank never shrinks below its own content,
-   so when the right-hand cluster outgrows its half the tabs slide across
-   rather than being overrun — which is what the old absolute centring did.
-   (display stays flex: showMainApp/hideMainApp set it inline, so a grid here
-   would either lose to that or, forced, break hiding.) */
-.app-header .header-start {
-  flex: 1 1 0;
-  min-width: min-content;
-  justify-content: flex-start;
-}
-
-.app-header .header-center {
-  position: static;
-  top: auto;
-  left: auto;
-  transform: none;
-  flex: 0 0 auto;
-  gap: 0;
-}
-
-.app-header .header-actions {
-  flex: 1 1 0;
-  min-width: min-content;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-}
-
-/* the mark is printed, not lit */
-.app-header .logo-img {
-  filter: none;
-}
-
-.app-header .logo-img:hover {
-  transform: none;
-}
-
-/* — the four screens — */
-.app-header .main-nav {
-  display: flex;
-  gap: 2px;
-  padding: 0;
+  background: var(--header-bg);
   border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  box-shadow: 0 1px var(--header-line);
+  font: 500 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
-
+[data-theme="light"] .app-header, [data-theme="light"] .cmd-dock {
+  --header-bg: #fff;
+  --header-ink: #1c302b;
+  --header-muted: #526561;
+  --header-line: #e0e9e4;
+  --header-green: #00774e;
+  --header-hover: #edf6f1;
+  --header-active: #e7f7ef;
+  --header-rule: #079963;
+}
+.app-header .brand-mark.supplied-logo { width: 97px; aspect-ratio: 484 / 221; }
+.app-header .brand-mark.supplied-logo img { filter: url(#acies-header-ink); }
+.app-header .header-center { position: static; transform: none; flex: none; }
+.app-header .main-nav { gap: clamp(24px, 2.35vw, 42px); }
 .app-header .main-nav .main-tab-btn {
-  padding: 6px 13px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  font-family: var(--font-heading);
-  font-weight: 400;
-  font-size: 13.5px;
-  line-height: 1.2;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ind-ink-60);
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.app-header .main-nav .main-tab-btn:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  color: var(--text);
-  transform: none;
-}
-
-/* the sheet you are on is the one filled plate in the bar */
-.app-header .main-nav .main-tab-btn.active {
-  font-weight: 600;
-  background: var(--ind-plate);
-  border: 0;
-  color: var(--ind-plate-text);
-  box-shadow: none;
-}
-
-/* — the instrument cluster — */
-.app-header .header-actions {
-  gap: 10px;
-}
-
-/* the version is stated, not badged */
-.app-header .version-chip {
+  height: var(--header-row);
+  min-width: 0;
   padding: 0;
-  gap: 7px;
-  border: 0;
-  border-radius: 0;
+  font: 600 15px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  text-transform: none;
+  letter-spacing: -.15px;
   background: transparent;
-  box-shadow: none;
-  font-family: var(--font-heading);
-  font-weight: 600;
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-variant-numeric: tabular-nums;
-  color: var(--ind-ink-72);
-}
-
-.app-header .version-chip .version-dot,
-.app-header .version-chip.header-version-corner .version-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 0;
-  background: var(--accent);
-  box-shadow: none;
-}
-
-.app-header .version-chip.has-update {
-  color: var(--text);
+  color: var(--header-muted);
   border: 0;
-}
-
-.app-header .version-chip.has-update .version-dot {
-  background: var(--warning);
   box-shadow: none;
+  transition: color .15s;
 }
-
-/* every mark in the cluster is a drawn square */
-.app-header .icon-btn,
-.app-header .icon-btn.mini,
-.app-header .header-version-corner .icon-btn.mini {
-  width: 28px;
-  height: 28px;
-  border-radius: 0;
-  border: 1px solid var(--ind-line);
-  background: transparent;
-  color: var(--ind-ink-60);
-  box-shadow: none;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+.app-header .main-nav .main-tab-btn:hover { color: var(--header-ink); }
+.app-header .main-nav .main-tab-btn.active { color: var(--header-green); }
+/* ::after remains available for the duplicate-project warning. */
+.app-header .main-tab-btn.active::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  background: var(--header-rule);
+  border-radius: 3px 3px 0 0;
 }
-
-.app-header .header-version-corner .icon-btn.mini {
-  width: 22px;
-  height: 22px;
-  border-color: transparent;
+.app-header .main-tab-btn.has-duplicate-project-id::after {
+  top: calc(50% - 11px);
+  right: -9px;
+  box-shadow: 0 0 0 2px var(--header-bg);
 }
-
-.app-header .icon-btn:hover {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  border-color: var(--ind-line-strong);
-  color: var(--text);
-  transform: none;
-  box-shadow: none;
-}
-
-.app-header #appUpdateBtn {
-  height: 28px;
-  padding: 4px 11px;
-  border-radius: 0;
-  border: 1px solid var(--accent);
-  background: var(--ind-plate);
-  color: var(--ind-plate-text);
-  font-family: var(--font-heading);
-  font-weight: 600;
-  font-size: 12.5px;
-  letter-spacing: 0.02em;
-  box-shadow: none;
-}
-
-/* Header discipline filter. */
-.app-header .header-discipline-switcher {
+.app-header .header-actions, #headerUtilityActions {
   display: flex;
-  align-items: stretch;
-  width: auto;
-  min-height: 0;
-  margin-top: 0;
+  align-items: center;
+  gap: var(--header-gap);
+}
+.app-header .header-actions { margin-left: auto; }
+.header-divider { height: 21px; width: 1px; background: var(--header-line); margin: 0 13px; }
+.header-dropdown { position: relative; }
+.app-header .icon-btn, .app-header .discipline-trigger, .app-header .header-discipline-toggle {
+  background: transparent;
+  color: var(--header-muted);
+  border: none;
+  box-shadow: none;
   padding: 0;
+  height: var(--header-icon);
+  border-radius: 8px;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transform: none;
+  transition: background .15s, color .15s;
+}
+.app-header .icon-btn { width: var(--header-icon); }
+.app-header .header-actions .intake-proposals-btn.has-pending { background: transparent; color: var(--header-muted); }
+.app-header .header-actions .intake-proposals-btn.has-pending:hover { background: var(--header-hover); color: var(--header-ink); }
+.app-header .icon-btn svg { width: 19px; height: 19px; stroke-width: 1.65; }
+.app-header .discipline-trigger { padding: 0 8px; color: var(--header-ink); }
+.header-dropdown :is(.discipline-trigger, .header-discipline-toggle) svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.discipline-trigger svg:first-child { color: var(--header-green); }
+.header-dropdown .discipline-trigger svg:last-child { width: 14px; height: 14px; color: var(--header-muted); }
+.app-header :is(.icon-btn, .discipline-trigger, .header-discipline-toggle):hover {
+  background: var(--header-hover);
+  color: var(--header-ink);
+}
+.app-header #scratchpadBtn.is-active,
+.app-header button:is(.is-open, [aria-expanded="true"], [aria-checked="true"]) {
+  background: var(--header-active);
+  color: var(--header-green);
+}
+.app-header button:focus-visible { outline: 2px solid var(--header-green); outline-offset: 2px; }
+.app-header .main-tab-btn:focus-visible { outline-offset: -2px; }
+.app-header .intake-proposals-badge, .app-header .ai-assistant-count-badge {
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  line-height: 15px;
+  background: #008453;
+  box-shadow: 0 0 0 2px var(--header-bg);
+  color: white;
+}
+.app-header .ai-assistant-running-dot { background: var(--header-rule); }
+.app-header #appUpdateBtn {
   border: 0;
-  border-radius: 0;
-  background: transparent;
+  border-radius: 6px;
+  white-space: nowrap;
+  font: inherit;
+  font-size: 12px;
+  background: #00774e;
+  color: #fff;
   box-shadow: none;
 }
+.app-header #appUpdateBtn:hover { background: #006441; }
+#settingsDlg .version-chip { margin-left: auto; margin-right: 12px; }
 
-.app-header .header-discipline-toggle {
-  width: 22px;
-  height: auto;
-  align-self: stretch;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ind-ink-55);
-  font-family: var(--font-heading);
-  font-weight: 600;
-  font-size: 10px;
-  letter-spacing: 0.06em;
+.app-header #headerMoreBtn { display: none; }
+.header-menu, #headerMoreBtn[aria-expanded="true"] + #headerUtilityActions {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 208px;
+  background: var(--header-bg);
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--header-line);
+  box-shadow: 0 8px 30px #152c4c16, 0 2px 5px #152c4c09;
 }
-
-.app-header .header-discipline-toggle + .header-discipline-toggle {
-  border-left: 1px solid var(--ind-line);
+.discipline-trigger[aria-expanded="false"] + .header-menu { display: none; }
+.app-header .header-discipline-toggle { width: 100%; padding: 0 10px; justify-content: start; }
+.header-discipline-toggle[aria-checked="true"]::after {
+  content: "";
+  margin: 0 4px 3px auto;
+  width: 5px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
 }
-
-.app-header .header-discipline-toggle:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  color: var(--text);
+@media (max-width: 1080px) {
+  .app-header { --header-gap: 2px; gap: 28px; padding-inline: 24px; }
+  .header-divider { margin: 0 8px; }
 }
-
-.app-header .header-discipline-toggle[aria-checked="true"] {
-  background: var(--ind-plate);
-  color: var(--ind-plate-text);
-  box-shadow: none;
+@media (max-width: 970px) {
+  .app-header { gap: 24px; padding-inline: 20px; --header-row: 62px; }
+  .app-header .brand-mark.supplied-logo { width: 88px; }
+  .app-header .main-nav { gap: 20px; }
+  .app-header .main-nav .main-tab-btn { font-size: 14px; }
+  .header-divider { margin: 0 5px; }
+}
+@media (max-width: 910px), (max-width: 1020px) and (pointer: coarse) {
+  .app-header #headerMoreBtn { display: inline-flex; position: relative; }
+  #headerMoreBtn[aria-expanded="false"] + #headerUtilityActions { display: none; }
+  #headerUtilityActions { flex-direction: column; align-items: stretch; }
+  #headerUtilityActions .icon-btn { width: 100%; justify-content: start; padding: 0 10px; }
+  #headerUtilityActions .icon-btn::after { content: attr(aria-label); }
+  .header-utilities:has(.update-available) #headerMoreBtn::before {
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 7px;
+    height: 7px;
+    background: var(--header-rule);
+    border-radius: 50%;
+  }
+}
+@media (max-width: 740px) {
+  .app-header { gap: 18px; padding-inline: 16px; }
+  .app-header .brand-mark.supplied-logo { width: 78px; }
+  .app-header .main-nav { gap: 16px; }
+  .header-divider, .discipline-trigger svg:first-child { display: none; }
+}
+@media (max-width: 625px), (max-width: 690px) and (pointer: coarse) {
+  .app-header { flex-wrap: wrap; gap: 0; --header-row: 40px; }
+  .app-header .header-start { height: 54px; }
+  .app-header .header-center { order: 1; flex-basis: 100%; justify-content: flex-start; }
+  .app-header .main-nav { gap: 28px; }
+  .app-header .header-dropdown:first-child { position: static; }
+  .app-header .header-menu { top: 48px; right: 12px; }
+}
+@media (pointer: coarse) {
+  .app-header { --header-icon: 44px; }
+}
+@media (max-width: 400px) {
+  .app-header { --header-gap: 0px; padding-inline: 10px; }
+  .app-header .brand-mark.supplied-logo { width: 65px; }
+  .app-header .discipline-trigger { padding-inline: 4px; gap: 4px; }
 }
 
 /* the account popover sits on the same plate as the rest of the system */
@@ -3508,127 +3518,6 @@ body.scratchpad-open .cmd-dock {
   height: 2px;
 }
 
-/* Modernist application header. A natural minimum height lets the existing
-   sticky-offset measurement grow AND shrink when the controls wrap. */
-.app-header {
-  --font-main: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-heading: var(--font-main);
-  --header-muted: color-mix(in srgb, var(--text) 65%, var(--header-bg));
-  min-height: 76px;
-  height: auto;
-  padding: 14px 28px;
-  gap: 20px;
-  flex-wrap: wrap;
-  background: var(--header-bg);
-  font-family: var(--font-main);
-}
-
-.app-header .header-start { flex: 0 0 auto; }
-.app-header .header-center { flex: 0 1 auto; min-width: 0; }
-.app-header .header-actions {
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.app-header .brand-word {
-  font: 500 22px/1.1 var(--font-main);
-  letter-spacing: 0.22em;
-  padding-right: 0;
-  color: var(--text);
-}
-.app-header .brand-rule { display: none; }
-.app-header .brand-sub {
-  font: 500 8px/1.4 var(--font-main);
-  letter-spacing: 0.22em;
-  padding: 0;
-  margin-top: 6px;
-  color: var(--header-muted);
-}
-.app-header .main-nav { gap: 22px; flex-wrap: wrap; }
-.app-header .main-nav .main-tab-btn {
-  position: relative;
-  min-width: 0;
-  padding: 12px 2px;
-  border-radius: 4px;
-  font: 500 13px/1.4 var(--font-main);
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--header-muted);
-}
-.app-header .main-nav .main-tab-btn.active {
-  background: transparent;
-  color: var(--text);
-  font-weight: 500;
-}
-/* Use before: after is reserved for the duplicate-project warning dot. */
-.app-header .main-nav .main-tab-btn.active::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  right: 2px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--accent);
-}
-.app-header .main-nav .main-tab-btn:hover {
-  color: var(--text);
-  background: var(--hover-overlay);
-}
-.app-header .version-chip {
-  font: 400 11px/1.4 var(--font-main);
-  letter-spacing: 0;
-  text-transform: none;
-  color: var(--header-muted);
-  gap: 6px;
-}
-.app-header .version-chip .version-dot,
-.app-header .version-chip.header-version-corner .version-dot { border-radius: 50%; }
-.app-header .icon-btn,
-.app-header .icon-btn.mini,
-.app-header .header-version-corner .icon-btn.mini {
-  width: 32px;
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  color: var(--header-muted);
-}
-.app-header .icon-btn:hover {
-  border-color: transparent;
-  background: var(--hover-overlay);
-  color: var(--text);
-}
-.app-header #appUpdateBtn {
-  border-radius: 6px;
-  font: 500 12px/1.4 var(--font-main);
-}
-.app-header .header-discipline-switcher {
-  padding: 3px;
-  gap: 2px;
-  border: 1px solid var(--ind-line-soft);
-  border-radius: 7px;
-  background: var(--bg-secondary);
-}
-.app-header .header-discipline-toggle,
-.app-header .header-discipline-toggle + .header-discipline-toggle {
-  width: 27px;
-  height: 26px;
-  border: 0;
-  border-radius: 4px;
-  font: 500 11px/1 var(--font-main);
-  color: var(--header-muted);
-}
-.app-header .header-discipline-toggle[aria-checked="true"] {
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 20%, var(--bg-secondary));
-  box-shadow: inset 0 -2px var(--accent);
-}
-.app-header button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-}
 .header-account-popover {
   border-radius: 10px;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -3636,24 +3525,6 @@ body.scratchpad-open .cmd-dock {
 }
 .header-account-popover .header-account-avatar { border-radius: 50%; font-family: inherit; }
 .header-account-popover .header-account-name { font-family: inherit; font-weight: 500; }
-
-@media (max-width: 1120px) {
-  .app-header { gap: 12px 24px; padding: 12px 20px; }
-  .app-header .header-center { flex: 1 1 auto; justify-content: flex-end; }
-  .app-header .header-actions { flex-basis: 100%; }
-}
-@media (max-width: 480px) {
-  .app-header { padding: 12px 16px; gap: 8px 16px; }
-  .app-header .header-center { flex-basis: 100%; justify-content: flex-start; }
-  .app-header .main-nav { width: 100%; justify-content: space-between; gap: 8px; }
-  .app-header .header-actions { justify-content: flex-start; gap: 6px; }
-}
-@media (pointer: coarse) {
-  .app-header .icon-btn,
-  .app-header .icon-btn.mini,
-  .app-header .header-version-corner .icon-btn.mini,
-  .app-header .header-discipline-toggle { min-width: 44px; min-height: 44px; }
-}
 
 /* Modernist Projects board. Keep the existing board geometry and interaction
    hooks; scope the new surfaces and type to board mode so the register and
@@ -3885,4 +3756,12 @@ body[data-projects-view-mode="card"] #projects-panel .plate-card.kanban-drop-aft
   }
   body[data-projects-view-mode="card"] #projects-panel .plate-card { padding: 16px; }
   body[data-projects-view-mode="card"] .projects-week-nav__label { min-width: 130px; }
+}
+
+/* Start Project has only Electrical templates; Mechanical/Plumbing see it muted. */
+#tools-panel .tool-card.is-discipline-blocked {
+  opacity: 0.55;
+}
+#tools-panel .tool-card.is-discipline-blocked:hover {
+  opacity: 0.7;
 }

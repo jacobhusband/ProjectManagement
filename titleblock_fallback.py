@@ -3,7 +3,7 @@ import math
 import re
 from pathlib import Path
 
-import pymupdf
+import pdf_engine
 import project_setup
 
 
@@ -22,14 +22,16 @@ def project_fields(label, project_id):
 def complete_set(path):
     """Require distinct electrical index entries, in sheet order, on every page."""
     try:
-        with pymupdf.open(path) as doc:
-            if doc.needs_pass or not 2 <= len(doc) <= 100:
-                return False
-            code = re.compile(r"(?im)^[ \t]*(E-?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?)[ \t]*$")
-            index = list(dict.fromkeys(code.findall(doc[0].get_text().upper())))
-            if len(index) != len(doc):
-                return False
-            return all(index[n] in code.findall(doc[n].get_text().upper()) for n in range(1, len(doc)))
+        if pdf_engine.is_encrypted(path):
+            return False
+        texts = pdf_engine.extract_all_pages_text(path)
+        if not 2 <= len(texts) <= 100:
+            return False
+        code = re.compile(r"(?im)^[ \t]*(E-?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?)[ \t]*$")
+        index = list(dict.fromkeys(code.findall(texts[0].upper())))
+        if len(index) != len(texts):
+            return False
+        return all(index[n] in code.findall(texts[n].upper()) for n in range(1, len(texts)))
     except (RuntimeError, OSError, ValueError, IndexError):
         return False
 
@@ -106,28 +108,7 @@ def previous_borders(root, projects, project_id):
 
 def pdf_lines(path, page_number):
     """Convert vector strokes into inches from the displayed lower-left corner."""
-    lines = []
-    try:
-        with pymupdf.open(path) as doc:
-            page = doc[page_number-1]
-            matrix = page.rotation_matrix
-            height = page.rect.height
-            def segment(a, b):
-                a, b = pymupdf.Point(a)*matrix, pymupdf.Point(b)*matrix
-                if max(abs(a.x-b.x), abs(a.y-b.y)) >= 72:
-                    lines.append([a.x/72, (height-a.y)/72, b.x/72, (height-b.y)/72])
-            for drawing in page.get_cdrawings():
-                for item in drawing["items"]:
-                    if item[0] == "l":
-                        segment(item[1], item[2])
-                    elif item[0] == "re":
-                        rect = pymupdf.Rect(item[1])
-                        for a, b in ((rect.tl, rect.tr), (rect.tr, rect.br),
-                                     (rect.br, rect.bl), (rect.bl, rect.tl)):
-                            segment(a, b)
-    except (RuntimeError, OSError, ValueError, IndexError):
-        return []
-    return lines
+    return pdf_engine.extract_vector_lines_inches(path, page_number - 1)
 
 
 def closed_sheet_box(lines, sizes):
@@ -156,33 +137,21 @@ def pdf_strip_anchors(path, page_number, width, height):
     if not path or not page_number:
         return anchors
     try:
-        with pymupdf.open(path) as doc:
-            page = doc[page_number - 1]
-            r = page.rect
-            pw, ph = r.width / 72.0, r.height / 72.0
-            if abs(pw - width) > 0.35 or abs(ph - height) > 0.35:
-                return anchors
-            rot = page.rotation_matrix
-            strip_x0 = max(0.0, r.width - 5.2 * 72.0)
-            clip = pymupdf.Rect(strip_x0, 0, r.width, r.height) * page.derotation_matrix
-            lines = []
-            for b in page.get_text("dict", clip=clip).get("blocks", []):
-                for ln in b.get("lines", []):
-                    text = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
-                    if not text:
-                        continue
-                    bbox = pymupdf.Rect(ln["bbox"]) * rot
-                    cx = ((bbox.x0 + bbox.x1) / 2.0) / 72.0
-                    cy = (r.height - (bbox.y0 + bbox.y1) / 2.0) / 72.0
-                    dx, dy = ln.get("dir", (1, 0))
-                    # Transform the baseline into displayed paper space, with CAD Y up.
-                    x, y = dx*rot.a + dy*rot.c, -(dx*rot.b + dy*rot.d)
-                    angle = math.copysign(math.pi/2, y) if abs(y) > .999 else 0.
-                    h_in = max(
-                        (bbox.width if angle else bbox.height) / 72.0,
-                        max((s.get("size", 0) for s in ln.get("spans", [])), default=0) / 72.0,
-                    )
-                    lines.append((text, cx, cy, h_in, angle, bbox.height / 72.0))
+        pw_pt, ph_pt = pdf_engine.get_page_dimensions(path, page_number - 1)
+        pw, ph = pw_pt / 72.0, ph_pt / 72.0
+        if abs(pw - width) > 0.35 or abs(ph - height) > 0.35:
+            return anchors
+        strip_x0 = max(0.0, pw_pt - 5.2 * 72.0)
+        clip = (strip_x0, 0.0, pw_pt, ph_pt)
+        lines = []
+        for entry in pdf_engine.extract_text_lines_with_boxes(path, page_number - 1, clip_box=clip):
+            text = entry["text"]
+            bx0, by0, bx1, by1 = entry["bbox"]
+            cx = ((bx0 + bx1) / 2.0) / 72.0
+            cy = (ph_pt - (by0 + by1) / 2.0) / 72.0
+            angle = math.pi / 2 if entry["is_vertical"] else 0.0
+            h_in = max(0.0, float(entry["font_size"]) / 72.0)
+            lines.append((text, cx, cy, h_in, angle, (by1 - by0) / 72.0))
             code_re = re.compile(r"^(?:[A-Z]{1,2}|AD|AI|ID)-?\d{1,4}(?:[.-]\d{1,3})?[A-Z]?$", re.IGNORECASE)
             no_cands = [item for item in lines if code_re.fullmatch(item[0]) and 0.25 <= item[2] <= 6.5 and item[3] >= 0.12]
             if no_cands:

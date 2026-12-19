@@ -117,7 +117,7 @@ namespace Acies.PrepareXrefs
                             try
                             {
                                 var btr = tr.GetObject(btrId, OpenMode.ForRead) as BlockTableRecord;
-                                if (btr == null || !btr.IsFromExternalReference) continue;
+                                if (btr == null || (!btr.IsFromExternalReference && !btr.IsFromOverlayReference) || btr.IsDependent) continue;
                                 var current = btr.PathName;
                                 if (!NeedsStrip(current, out var fileName)) continue;
                                 btr.UpgradeOpen();

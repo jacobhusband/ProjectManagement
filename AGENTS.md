@@ -9,7 +9,7 @@ Only edit `tasks.json` directly when the user explicitly asks to bypass the revi
 - **Read active projects (read-only)** from `%USERPROFILE%\Documents\ProjectManagementApp\tasks.json` to match existing project `id`, `name`, `path`, and existing deliverable names.
 - **Write a new JSON file** (for example `YYYY-MM-DD-outlook-intake.json`) into `%USERPROFILE%\Documents\ProjectManagementApp\intake_queue\`.
   - This is safe while the desktop app is running — the app auto-detects dropped `.json` files in `intake_queue/`, moves processed files to `intake_queue/processed/`, lights up the header **AI Intake Proposals** inbox badge, and only writes to `tasks.json` after the user clicks **Confirm** in the Review dialog.
-  - If the AI model does not have local filesystem access (e.g., web chat), return the exact JSON block below so the user can paste it into **AI Intake Proposals → Paste / Import JSON**.
+  - If the AI model does not have local filesystem access (e.g., web chat), return the exact JSON block below so the user can save it as a `.json` file in `intake_queue\`. (The inbox has no paste box; its only action is **Review Outlook with Codex**.)
 - **Supported proposal types**:
   - `"new_deliverable"` — add a deliverable to an existing project
   - `"new_project"` — create a new project (with optional initial deliverable(s))

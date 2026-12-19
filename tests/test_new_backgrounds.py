@@ -113,6 +113,9 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
                 self.assertNotIn(str(project), serialized)
 
                 q = json["questions"]
+                # Blind noul questions must no longer be sent.
+                self.assertNotIn("newer_0", q)
+                self.assertNotIn("renamed_0", q)
                 # Find candidate IDs dynamically from criteria
                 plan_cand = next(
                     cid for cid, desc in q["match_0"]["criteria"].items()
@@ -140,24 +143,18 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
                             "confidence": 0.93,
                             "probabilities": {plan_cand: 0.93},
                         },
-                        "newer_0": {"type": "noul", "noul": 0.95, "confidence": 0.94},
-                        "renamed_0": {"type": "noul", "noul": 0.91, "confidence": 0.89},
                         "match_1": {
                             "type": "choice",
                             "choice": "skip_non_arch",
                             "confidence": 0.98,
                             "probabilities": {"skip_non_arch": 0.98},
                         },
-                        "newer_1": {"type": "noul", "noul": 0.02, "confidence": 0.97},
-                        "renamed_1": {"type": "noul", "noul": 0.03, "confidence": 0.95},
                         "match_2": {
                             "type": "choice",
                             "choice": rcp_cand,
                             "confidence": 0.94,
                             "probabilities": {rcp_cand: 0.94},
                         },
-                        "newer_2": {"type": "noul", "noul": 0.88, "confidence": 0.85},
-                        "renamed_2": {"type": "noul", "noul": 0.12, "confidence": 0.88},
                     }
                 })
 
@@ -184,6 +181,7 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
             self.assertEqual("gemini-decision-2", preview["decisionEngine"])
             self.assertEqual(1, len(captured_payloads))
             self.assertEqual(False, preview["cleanOptions"]["hatchColor"])
+            self.assertEqual(True, preview["cleanOptions"]["matchLayerState"])
 
             items_by_name = {item["xrefName"]: item for item in preview["items"]}
             self.assertEqual({"A02-01 (E)", "x-TB", "A04-01 (E)"}, set(items_by_name))
@@ -202,11 +200,13 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
             self.assertFalse(tb_row["checkedByDefault"])
             self.assertEqual(["paper"], tb_row["spaces"])
 
-            # Identical RCP bytes: caught by SHA-256 check and unchecked by default
+            # Identical RCP bytes: caught by SHA-256 check, unchecked, and NOT flagged as renamed/low-conf
             rcp_row = items_by_name["A04-01 (E)"]
             self.assertEqual("skip_not_newer", rcp_row["recommendedAction"])
             self.assertTrue(rcp_row["isIdentical"])
+            self.assertFalse(rcp_row["isRenamed"])
             self.assertFalse(rcp_row["checkedByDefault"])
+            self.assertEqual(0, preview["summary"]["lowConfidence"])
 
             # Assumptions clearly explain decisions
             assumption_text = " ".join(a["text"] for a in preview["assumptions"])
@@ -244,6 +244,32 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
             self.assertEqual("replace", items_by_name["A02-01 (E)"]["recommendedAction"])
             self.assertTrue(items_by_name["A02-01 (E)"]["checkedByDefault"])
             self.assertEqual("skip_non_arch", items_by_name["x-TB"]["recommendedAction"])
+
+    def test_arch_additions_available_without_existing_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "260101 New"
+            (project / "Arch").mkdir(parents=True)
+            (project / "Arch" / "A01-01 Plan.dwg").write_bytes(b"arch")
+            (project / "Electrical").mkdir()
+            api = Api.__new__(Api)
+            api.test_mode = False
+            with patch.object(api, "get_user_settings", return_value={"autocadPath": sys.executable}), \
+                    patch.object(api, "_notify_tool_status"), \
+                    patch.object(api, "_read_workflow_xref_scan_results", return_value=[]) as scan:
+                context = {"source": "workroom", "projectPath": str(project), "discipline": "Electrical"}
+                preview = api.preview_new_backgrounds(context)
+                scan.assert_not_called()
+                self.assertEqual("success", preview["status"], preview)
+                self.assertEqual([], preview["items"])
+                self.assertEqual("A01-01 (E)", preview["candidates"][0]["targetBaseName"])
+                (project / "Electrical" / "E01.dwg").write_bytes(b"sheet")
+                (project / "Xrefs").mkdir(exist_ok=True)
+                (project / "Xrefs" / "Other.dwg").write_bytes(b"existing")
+                preview = api.preview_new_backgrounds(context)
+                scan.assert_called_once()
+                self.assertEqual(["Other.dwg"], preview["existingXrefNames"])
+                source = dict(preview["candidates"][0]["source"], addOnly=True)
+                self.assertTrue(api._normalize_dwg_file_sources([source])[0]["addOnly"])
 
     def test_preview_falls_back_to_manual_when_project_has_no_arch_folder(self):
         with tempfile.TemporaryDirectory(prefix="acies-nbg-noarch-") as temp_dir:
@@ -393,6 +419,122 @@ class NewBackgroundsDecisionEngineTests(unittest.TestCase):
             self.assertFalse(row["checkedByDefault"])
             self.assertEqual("", row["selectedCandidateId"])
             self.assertEqual([], row["newerCandidateIds"])
+
+    def test_sheet_signatures_do_not_collide_or_match_revision_tokens(self):
+        a1_201 = new_backgrounds._extract_sheet_signatures("A1-201 1st Floor Plan")
+        a3_01 = new_backgrounds._extract_sheet_signatures("A3-01 Exterior Elevations")
+        a301 = new_backgrounds._extract_sheet_signatures("A301 Exterior Elevations")
+        self.assertFalse(a1_201 & a3_01)
+        self.assertFalse(a1_201 & a301)
+
+        a1_101 = new_backgrounds._extract_sheet_signatures("A1-101")
+        a2_01 = new_backgrounds._extract_sheet_signatures("A2-01")
+        self.assertFalse(a1_101 & a2_01)
+        self.assertTrue(a1_201 & new_backgrounds._extract_sheet_signatures("A1201"))
+
+        rev_a = new_backgrounds._extract_sheet_signatures("A01-01 Rev 2")
+        rev_m = new_backgrounds._extract_sheet_signatures("M01-01 Rev 2")
+        self.assertFalse(rev_a & rev_m)
+
+    def test_parse_date_ignores_dotted_numeric_version_strings(self):
+        self.assertEqual((0.0, ""), new_backgrounds.parse_date_from_text("Detail 01.10.20 Plan"))
+        self.assertEqual("2026-12-01", new_backgrounds.parse_date_from_text("12-01-26 Permit Set")[1])
+        self.assertEqual("2026-12-01", new_backgrounds.parse_date_from_text("12/01/2026 Permit Set")[1])
+        self.assertEqual("2026-12-01", new_backgrounds.parse_date_from_text("2026-12-01 CD")[1])
+
+    def test_none_suitable_package_does_not_silently_recommend_first_package(self):
+        with tempfile.TemporaryDirectory(prefix="acies-nbg-none-") as temp_dir:
+            project = Path(temp_dir) / "260202 NoneSuitable"
+            elec = project / "Electrical"
+            pkg1 = project / "Arch" / "2026-12-10 FF&E"
+            pkg2 = project / "Arch" / "2026-11-10 Survey"
+            for folder in (elec, pkg1, pkg2):
+                folder.mkdir(parents=True)
+            e_dwg = elec / "E1.0.dwg"
+            e_dwg.write_text("e", encoding="utf-8")
+            (pkg1 / "Furniture.dwg").write_text("f", encoding="utf-8")
+            (pkg2 / "Survey.dwg").write_text("s", encoding="utf-8")
+
+            api = Api.__new__(Api)
+            api.test_mode = False
+            scan_results = [{"sourceDwg": str(e_dwg), "references": [{"name": "A1-01", "path": "A1-01.dwg", "space": "model"}]}]
+
+            def fake_post(url, headers=None, json=None, timeout=None, allow_redirects=None):
+                return _FakeResponse({
+                    "answers": {
+                        "latest_arch_package": {"type": "choice", "choice": "none_suitable", "confidence": 0.92, "probabilities": {"none_suitable": 0.92}},
+                        "match_0": {"type": "choice", "choice": "no_replacement_found", "confidence": 0.95, "probabilities": {"no_replacement_found": 0.95}},
+                    }
+                })
+
+            with patch.object(api, "get_user_settings", return_value={"autocadPath": sys.executable, "cleanDwgOptions": {}}), \
+                    patch.object(api, "_read_workflow_xref_scan_results", return_value=scan_results), \
+                    patch.object(api, "_resolve_panel_schedule_api_key", return_value="fake-key"), \
+                    patch.object(api, "_notify_tool_status"), \
+                    patch.object(new_backgrounds.requests, "post", side_effect=fake_post):
+                preview = api.preview_new_backgrounds(
+                    {"source": "workroom", "projectPath": str(project), "discipline": "Electrical"},
+                    "act-none",
+                )
+
+            self.assertEqual("", preview["recommendedPackageId"])
+            self.assertFalse(any(p["isRecommended"] for p in preview["packages"]))
+            self.assertIn("No Arch subfolder clearly matched", " ".join(a["text"] for a in preview["assumptions"]))
+
+    def test_block_space_xref_is_not_auto_skipped_as_paper_space(self):
+        xrefs = new_backgrounds.extract_xref_inventory(
+            [{"sourceDwg": "E01.00.dwg", "references": [{"name": "A01-01", "path": "A01-01.dwg", "space": "block"}]}],
+            "",
+        )
+        is_non_arch, _reason = new_backgrounds._looks_non_arch_xref(xrefs[0], "E")
+        self.assertFalse(is_non_arch)
+
+    def test_missing_zip_entry_is_detected_and_preview_honors_cancel(self):
+        with tempfile.TemporaryDirectory(prefix="acies-nbg-cancel-") as temp_dir:
+            project = Path(temp_dir) / "260203 CancelZip"
+            (project / "Electrical").mkdir(parents=True)
+            (project / "Arch").mkdir(parents=True)
+            (project / "Electrical" / "E1.0.dwg").write_text("e", encoding="utf-8")
+            zip_path = project / "Arch" / "CAD.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("Present.dwg", "ok")
+
+            api = Api.__new__(Api)
+            api.test_mode = False
+            missing = api._find_missing_dwg_file_sources([
+                {"kind": "zipEntry", "zipPath": str(zip_path), "entryName": "Deleted.dwg", "projectRoot": str(project)}
+            ])
+            self.assertEqual(["CAD.zip::Deleted.dwg"], missing)
+
+            api._ensure_script_worker_state()
+            with patch.object(api, "get_user_settings", return_value={"autocadPath": sys.executable}), \
+                    patch.object(api, "_is_activity_cancel_requested", return_value=True), \
+                    patch.object(api, "_notify_tool_status"):
+                cancelled = api.preview_new_backgrounds(
+                    {"source": "projects-tab", "projectPath": str(project), "discipline": "Electrical"},
+                    "act-cancelled",
+                )
+            self.assertEqual("cancelled", cancelled["status"])
+
+    def test_zip_entry_mtime_prefers_entry_timestamp_over_copied_zip_mtime(self):
+        import datetime as dt
+
+        with tempfile.TemporaryDirectory(prefix="acies-nbg-zipts-") as temp_dir:
+            project = Path(temp_dir) / "260204 ZipTs"
+            arch = project / "Arch" / "Undated CAD"
+            arch.mkdir(parents=True)
+            zip_path = arch / "OldSet.zip"
+            info = zipfile.ZipInfo("A01-01.dwg", date_time=(2026, 3, 10, 12, 0, 0))
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr(info, "old-dwg")
+            future_ts = dt.datetime(2026, 12, 18, 9, 0, 0).timestamp()
+            os.utime(zip_path, (future_ts, future_ts))
+
+            api = Api.__new__(Api)
+            cands = api._iter_arch_dwg_source_candidates(str(project / "Arch"), str(project), include_zips=True)
+            self.assertEqual(1, len(cands))
+            expected_ts = dt.datetime(2026, 3, 10, 12, 0, 0).timestamp()
+            self.assertAlmostEqual(expected_ts, cands[0]["fileMtime"], delta=2.0)
 
 
 @unittest.skipUnless(sys.platform == "win32", "removeXREFPaths.ps1 is Windows-only")

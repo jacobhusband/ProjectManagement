@@ -1,0 +1,609 @@
+/* Minimal Projects register: the Timesheets ledger, in the Tools palette.
+   One quiet sheet (--modern-ground), hairlines from --modern-line, labels in
+   --modern-muted, the theme --accent, and Tools' hover lift onto a card.
+   Presentation only: every id, handler and renderer class used by script.js,
+   industry-projects.js and industry-shell.js is kept. Loaded last. */
+
+#projects-panel {
+  --pm-text: var(--text);
+  --pm-muted: var(--modern-muted);
+  --pm-faint: color-mix(in srgb, var(--modern-muted) 55%, transparent);
+  --pm-hair: var(--modern-line);
+  --pm-hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --pm-lift: var(--modern-hover);
+  --pm-focus: color-mix(in srgb, var(--accent) 10%, var(--modern-ground));
+  --pm-late: color-mix(in srgb, var(--danger) 72%, var(--text));
+  --pm-inset: 12px;
+}
+[data-theme="dark"] #projects-panel { --pm-faint: var(--muted); }
+/* Long deliverable names get more of the row than the address-length project names. */
+body[data-projects-view-mode="list"] #projects-panel { --reg-cols: minmax(220px, 1.4fr) minmax(160px, 1.2fr) 112px 150px 40px; --reg-gap: 20px; }
+@media (max-width: 1100px) {
+  body[data-projects-view-mode="list"] #projects-panel { --reg-cols: minmax(170px, 1.3fr) minmax(120px, 1fr) 100px 128px 36px; --reg-gap: 12px; }
+}
+
+/* ---- The sheet ----------------------------------------------------------- */
+body[data-projects-view-mode="list"] #projects-panel > .panel.stack {
+  gap: 0;
+  padding: 32px calc(48px - var(--pm-inset)) 40px;
+  background: var(--modern-ground);
+  border: 0;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+/* ---- Toolbar: title, search, view, Â·Â·Â· and New on one line; filters below - */
+#projects-panel .projects-filter-controls.projects-toolbar,
+body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls.projects-toolbar {
+  flex-wrap: wrap;
+  gap: 14px 12px;
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-filter-controls.projects-toolbar {
+  padding: 0 var(--pm-inset) 26px;
+  border: 0;
+  background: none;
+}
+#projects-panel .projects-toolbar > #projectsWorkspaceTitle {
+  margin: 0 6px 0 0;
+  font: 600 22px/1.25 var(--modern-font);
+  letter-spacing: -0.02em;
+  color: var(--pm-text);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-toolbar > .projects-filter-row {
+  order: 5;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-left: -9px;
+}
+
+/* Search: a quiet field that shows its edge only on hover and focus. */
+#projects-panel .projects-toolbar > .nav-search,
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar > .nav-search {
+  flex: 0 1 340px;
+  min-width: 180px;
+}
+#projects-panel .projects-toolbar .nav-search .search-icon { color: var(--pm-faint); }
+body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search input {
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pm-text);
+  font: 400 13.5px var(--modern-font);
+  transition: background 0.15s ease;
+}
+body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search input::placeholder { color: var(--pm-faint); }
+body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search input:hover { background: var(--pm-hover); }
+body[data-projects-view-mode] #projects-panel .projects-toolbar .nav-search input:focus {
+  outline: 0;
+  background: var(--pm-focus);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+/* Date shortcuts read as text with quiet counts, like Timesheets' day picker. */
+#projects-panel .deadline-shortcuts:not([hidden]) { gap: 2px; padding: 0; border: 0; background: none; }
+#projects-panel .deadline-shortcuts button {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--pm-muted);
+  font: 400 13px var(--modern-font);
+}
+#projects-panel .deadline-shortcuts button span {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-faint);
+  font: 400 12px var(--modern-font);
+  font-variant-numeric: tabular-nums;
+}
+#projects-panel .deadline-shortcuts [data-period="overdue"] span { color: var(--pm-late); }
+#projects-panel .deadline-shortcuts button:hover { background: var(--pm-hover); color: var(--pm-text); }
+#projects-panel .deadline-shortcuts button[aria-pressed="true"] {
+  background: var(--pm-hover);
+  border: 0;
+  box-shadow: none;
+  color: var(--pm-text);
+  font-weight: 500;
+}
+
+/* Timeframe and Status: quiet text menus; a chosen filter turns accent. */
+#projects-panel .projects-toolbar .projects-filter-dropdown { min-width: 0; }
+#projects-panel .projects-toolbar .projects-filter-trigger {
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--pm-muted);
+  font: 400 13px var(--modern-font);
+}
+#projects-panel .projects-toolbar .projects-filter-trigger:hover,
+#projects-panel .projects-toolbar .projects-filter-trigger[aria-expanded="true"] { background: var(--pm-hover); color: var(--pm-text); }
+#projects-panel .projects-toolbar .projects-filter-dropdown.is-filtered .projects-filter-trigger {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 500;
+}
+#projects-panel .projects-toolbar .projects-filter-chevron { width: 14px; height: 14px; color: var(--pm-faint); }
+#projects-panel .projects-toolbar .projects-clear-filters {
+  height: 30px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: 400 13px var(--modern-font);
+}
+#projects-panel .projects-toolbar .projects-clear-filters:hover { text-decoration: underline; }
+
+/* Right side: Needs attention, List/Board, Â·Â·Â·, New project. */
+#projects-panel .projects-filter-controls.projects-toolbar > .toolbar-actions { gap: 4px; }
+#projects-panel .projects-toolbar .projects-attention-btn,
+#projects-panel .projects-toolbar .view-toggle-btn {
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--pm-muted);
+  font: 500 13px var(--modern-font);
+}
+#projects-panel .projects-toolbar .projects-attention-btn:hover,
+#projects-panel .projects-toolbar .view-toggle-btn:hover { background: var(--pm-hover); color: var(--pm-text); }
+#projects-panel .projects-toolbar .projects-attention-btn[aria-pressed="true"] {
+  border: 0;
+  background: var(--pm-focus);
+  color: var(--accent);
+}
+#projects-panel .projects-toolbar .projects-view-toggle,
+body[data-projects-view-mode="list"] #projects-panel .projects-toolbar .projects-view-toggle {
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+#projects-panel .projects-toolbar .view-toggle-btn.is-active,
+body[data-projects-view-mode="list"] #projects-panel .projects-toolbar .view-toggle-btn.is-active {
+  background: var(--pm-hover);
+  color: var(--pm-text);
+}
+
+/* Â·Â·Â· menu: same disclosure as Board settings, drawn as a quiet button. */
+#projectsMoreMenu > summary {
+  width: 30px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  color: var(--pm-muted);
+}
+#projectsMoreMenu > summary::after { content: none; }
+#projectsMoreMenu > summary:hover,
+#projectsMoreMenu[open] > summary { background: var(--pm-hover); color: var(--pm-text); border: 0; }
+#projectsMoreMenu .modern-menu-panel { width: 220px; }
+#projects-panel #projectsMoreMenu .modern-menu-panel > button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pm-text);
+  font: 400 13px/1.4 var(--modern-font);
+  text-align: left;
+}
+#projects-panel #projectsMoreMenu .modern-menu-panel > button:hover { background: var(--pm-hover); transform: none; }
+#projects-panel #projectsMoreMenu .modern-menu-panel > button svg { color: var(--pm-muted); }
+#projects-panel #projectsMoreMenu .modern-menu-panel > button.is-active svg { color: var(--accent); }
+
+/* New project: the accent text action Timesheets uses for "+ Add work". */
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-new-btn {
+  height: 30px;
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font: 500 13.5px/1 var(--modern-font);
+}
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-new-btn:hover {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#projects-panel .projects-toolbar .toolbar-actions .icon-btn.projects-new-btn svg { width: 14px; height: 14px; }
+
+#projects-panel .projects-attention-hint {
+  padding: 0 var(--pm-inset) 18px;
+  color: var(--pm-muted);
+  font: 400 13px var(--modern-font);
+}
+
+/* ---- The ledger ---------------------------------------------------------- */
+body[data-projects-view-mode="list"] #projects-panel .projects-table { border: 0; background: none; }
+body[data-projects-view-mode="list"] #projects-panel .projects-table thead tr {
+  padding: 0 var(--pm-inset) 10px;
+  border: 0;
+  background: var(--modern-ground);
+  box-shadow: none;
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table thead th,
+body[data-projects-view-mode="list"] #projects-panel .projects-table th.reg-th {
+  font: 400 12px/1.35 var(--modern-font);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--pm-muted);
+}
+/* Notes is a hover tool, not a column worth a heading. */
+body[data-projects-view-mode="list"] #projects-panel .projects-table th.reg-th--right { visibility: hidden; }
+
+/* Rows sit on the sheet and lift onto a card on hover, as on Tools. */
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row {
+  padding: 9px var(--pm-inset);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  outline: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row:hover {
+  background: var(--pm-lift);
+  border-color: var(--pm-hair);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row.is-selected {
+  background: var(--pm-focus);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--pm-hair));
+  outline: 0;
+  box-shadow: none;
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row.is-pinned {
+  background: transparent;
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row.is-pinned:hover {
+  background: var(--pm-lift);
+  box-shadow: inset 2px 0 0 var(--accent), 0 1px 2px rgb(0 0 0 / 0.06);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row--done { opacity: 0.72; }
+
+/* A project's later rows in the same week show only their deliverable. */
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row--continued { padding-block: 3px; }
+body[data-projects-view-mode="list"] #projects-panel .projects-table tr.reg-row--continued .project-details-header { visibility: hidden; height: 0; overflow: hidden; }
+
+/* Project: name, then number and account in one muted line. */
+#projects-panel .reg-row .reg-pname {
+  font: 500 14px/1.35 var(--modern-font);
+  color: var(--pm-text);
+}
+#projects-panel .reg-row .path-link.reg-pname:hover { color: var(--accent); }
+#projects-panel .reg-row .reg-client {
+  margin-top: 2px;
+  gap: 4px;
+  color: var(--pm-muted);
+  font: 400 12.5px/1.4 var(--modern-font);
+}
+#projects-panel .reg-row .reg-client .id-badge {
+  color: var(--pm-muted);
+  font: 400 12.5px/1.4 var(--modern-font);
+  letter-spacing: 0;
+}
+
+/* Deliverable */
+#projects-panel .reg-row .reg-code,
+[data-theme="light"] #projects-panel .reg-row .reg-code {
+  font: 400 14px/1.4 var(--modern-font);
+  letter-spacing: 0;
+  color: var(--pm-text);
+}
+#projects-panel .reg-row--done .reg-code { color: var(--pm-muted); }
+
+/* Due: a plain date; late work turns red with its count beneath. */
+#projects-panel .reg-row .reg-field {
+  min-height: 0;
+  padding: 3px 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+#projects-panel .reg-row .reg-field:hover { background: var(--pm-hover); }
+#projects-panel .reg-row .reg-val {
+  font: 400 13.5px/1.4 var(--modern-font);
+  font-variant-numeric: tabular-nums;
+  color: var(--pm-text);
+}
+#projects-panel .reg-row .reg-val.is-empty { color: var(--pm-faint); }
+#projects-panel .reg-row .reg-field.is-late .reg-val { color: var(--pm-late); font-weight: 500; }
+#projects-panel .reg-row .reg-date-context {
+  margin-top: 1px;
+  color: var(--pm-muted);
+  font: 400 12px/1.35 var(--modern-font);
+}
+#projects-panel .reg-row .reg-date-context.is-late { color: var(--pm-late); }
+
+/* Status: a dot and a word, not a pill. */
+#projects-panel .reg-row .reg-stamp,
+#projects-panel .reg-row .reg-stamp[data-status] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 6px;
+  margin-left: -6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--pm-muted);
+  font: 400 13px/1.4 var(--modern-font);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+#projects-panel .reg-row .reg-stamp::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pm-status, var(--pm-faint));
+}
+#projects-panel .reg-row .reg-stamp:hover { background: var(--pm-hover); color: var(--pm-text); }
+#projects-panel .reg-row .reg-stamp[data-status="inProgress"] { --pm-status: var(--accent); }
+#projects-panel .reg-row .reg-stamp[data-status="waiting"] { --pm-status: var(--warning); }
+#projects-panel .reg-row .reg-stamp[data-status="pendingReview"] { --pm-status: var(--info, var(--accent)); }
+#projects-panel .reg-row .reg-stamp[data-status="onHold"] { --pm-status: var(--pm-faint); }
+#projects-panel .reg-row .reg-stamp:is([data-status="complete"], [data-status="completed-by-others"], [data-status="delivered"]) {
+  --pm-status: var(--success, var(--accent));
+}
+
+/* Row tools appear on hover or focus; notes that exist stay faintly visible. */
+#projects-panel .reg-row .reg-actions { justify-content: flex-end; }
+#projects-panel .reg-row .reg-ico {
+  min-width: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--pm-faint);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+#projects-panel .reg-row .reg-ico.has-count { color: var(--pm-faint); opacity: 1; }
+#projects-panel .reg-row:is(:hover, :focus-within, .is-selected) .reg-ico { opacity: 1; }
+#projects-panel .reg-row .reg-ico:hover { background: var(--pm-hover); color: var(--pm-text); }
+#projects-panel .reg-row .reg-ico:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* ---- Week sections: quiet labels with air above, no rules --------------- */
+body[data-projects-view-mode="list"] #projects-panel .week-separator-row td { padding: 0; border: 0; background: none; }
+body[data-projects-view-mode="list"] #projects-panel .week-separator {
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 26px var(--pm-inset) 6px;
+  border: 0;
+  background: none;
+}
+body[data-projects-view-mode="list"] #projects-panel #tbody > .week-separator-row:first-child .week-separator { padding-top: 6px; }
+body[data-projects-view-mode="list"] #projects-panel .week-separator::before,
+body[data-projects-view-mode="list"] #projects-panel .week-separator::after { content: none; display: none; }
+body[data-projects-view-mode="list"] #projects-panel .week-separator-label,
+body[data-projects-view-mode="list"] #projects-panel tbody > tr.week-separator-row:first-child .week-separator-label,
+[data-theme="light"] body[data-projects-view-mode="list"] #projects-panel tbody > tr.week-separator-row:first-child .week-separator-label {
+  padding: 0;
+  background: none;
+  color: var(--pm-text);
+  font: 600 13px/1.4 var(--modern-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+body[data-projects-view-mode="list"] #projects-panel .reg-sep-count {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pm-muted);
+  font: 400 12.5px/1.4 var(--modern-font);
+}
+body[data-projects-view-mode="list"] #projects-panel .reg-sep-count::before { content: "\00b7\00a0"; }
+
+/* Search matches under a project */
+body[data-projects-view-mode="list"] #projects-panel .search-context {
+  margin: 0 var(--pm-inset) 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-left: 2px solid var(--pm-hair);
+  border-radius: 0;
+  background: none;
+  color: var(--pm-muted);
+  font: 400 12.5px/1.5 var(--modern-font);
+}
+
+/* ---- Below the ledger ---------------------------------------------------- */
+body[data-projects-view-mode="list"] #projects-panel .register-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 20px;
+  margin: 18px 0 0;
+  padding: 14px var(--pm-inset) 0;
+  border: 0;
+  border-top: 1px solid var(--pm-hair);
+  background: none;
+  color: var(--pm-muted);
+  font: 400 12.5px/1.5 var(--modern-font);
+}
+body[data-projects-view-mode="list"] #projects-panel .register-footer .reg-kick { order: 2; color: var(--pm-muted); font: 400 12.5px/1.5 var(--modern-font); }
+body[data-projects-view-mode="list"] #projects-panel .register-legend { color: var(--pm-faint); font-size: 12.5px; }
+
+body[data-projects-view-mode="list"] #projects-panel .projects-pagination {
+  margin: 10px 0 0;
+  padding: 0 var(--pm-inset);
+  border: 0;
+  background: none;
+  color: var(--pm-muted);
+  font: 400 12.5px var(--modern-font);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-pagination-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  box-shadow: none;
+  color: var(--pm-muted);
+  font: 400 12.5px var(--modern-font);
+}
+body[data-projects-view-mode="list"] #projects-panel .projects-pagination-btn:hover:not(:disabled) { background: var(--pm-hover); color: var(--pm-text); }
+body[data-projects-view-mode="list"] #projects-panel .projects-pagination-btn:disabled { color: var(--pm-faint); opacity: 1; }
+body[data-projects-view-mode="list"] #projects-panel .projects-pagination-size select {
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--pm-hover);
+  color: var(--pm-text);
+  font: 400 12.5px var(--modern-font);
+}
+
+body[data-projects-view-mode="list"] #projects-panel #emptyState {
+  margin: 8px 0 0;
+  padding: 24px var(--pm-inset);
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--pm-muted);
+}
+body[data-projects-view-mode="list"] #projects-panel #emptyState .empty-icon { display: none; }
+body[data-projects-view-mode="list"] #projects-panel #emptyState h3 { margin: 0 0 4px; font: 500 14px var(--modern-font); color: var(--pm-text); }
+body[data-projects-view-mode="list"] #projects-panel #emptyState p { margin: 0; font-size: 13.5px; }
+
+/* The selected-row pane shares the sheet instead of drawing a second panel. */
+body[data-projects-view-mode="list"] #projects-panel .projects-row-detail { background: var(--modern-ground); border-left-color: var(--pm-hair); }
+
+#projects-panel :is(.projects-toolbar button, .projects-toolbar summary, .reg-row button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (max-width: 900px) {
+  body[data-projects-view-mode="list"] #projects-panel > .panel.stack { padding: 24px calc(20px - var(--pm-inset)) 32px; }
+  body[data-projects-view-mode="list"] #projects-panel .projects-toolbar > .projects-filter-row { margin-left: 0; }
+  #projects-panel .projects-filter-controls.projects-toolbar > .toolbar-actions { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #projects-panel .reg-row,
+  #projects-panel .reg-row .reg-ico,
+  #projects-panel .projects-toolbar .nav-search input { transition: none; }
+}
+
+/* Board uses the Tools sheet and theme tokens. Keep white cards on light
+   paper and the Tools raised surface in dark mode. */
+body[data-projects-view-mode="card"] #projects-panel > .panel.stack {
+  --modern-ground: var(--board-ground);
+  --board-card: var(--modern-card);
+  --board-muted: color-mix(in srgb, var(--modern-muted) 90%, var(--accent));
+  --board-inset: clamp(16px, 2vw, 36px);
+  border: 0;
+  background: var(--modern-ground);
+  box-shadow: none;
+}
+[data-theme="light"] body[data-projects-view-mode="card"] #projects-panel > .panel.stack {
+  --board-card: white;
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-filter-controls.projects-toolbar {
+  padding: 25px var(--board-inset) 12px;
+  border: 0;
+}
+body[data-projects-view-mode="card"] #projects-panel #projectsWorkspaceTitle {
+  font: 600 30px/1.25 var(--modern-font);
+  letter-spacing: -.035em;
+}
+@media (min-width: 1050px) {
+  body[data-projects-view-mode="card"] #projects-panel .projects-toolbar > .toolbar-actions { display: contents; }
+  body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .projects-view-toggle { order: -1; }
+  body[data-projects-view-mode="card"] #projects-panel .projects-toolbar > .nav-search {
+    margin-left: auto;
+    flex-basis: clamp(260px, 22vw, 340px);
+  }
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .nav-search input:not(:focus) {
+  background: color-mix(in srgb, var(--board-card) 70%, transparent);
+  height: 36px;
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .nav-search input:focus { height: 36px; }
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .nav-search input::placeholder {
+  color: var(--pm-muted);
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .projects-view-toggle {
+  background: var(--pm-hover);
+  border-radius: 9px;
+  padding: 3px;
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .view-toggle-btn.is-active {
+  background: var(--board-card);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .icon-btn.projects-new-btn {
+  background: var(--accent);
+  color: var(--btn-text-on-accent);
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-weight: 600;
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-toolbar .icon-btn.projects-new-btn:hover {
+  background: var(--accent-hover);
+  text-decoration: none;
+}
+body[data-projects-view-mode="card"] #projects-panel .projects-card-controls {
+  padding: 10px var(--board-inset) 18px;
+}
+#projectsCardControls .projects-week-nav__label {
+  order: -1;
+  min-width: 0;
+  font: 600 15px/1.4 var(--modern-font);
+}
+#projectsCardControls :is(.week-nav-btn,.week-nav-today,#boardDensity,.modern-action-menu > summary) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+#projectsCardControls :is(.week-nav-btn,.week-nav-today,#boardDensity,.modern-action-menu > summary):hover {
+  background: var(--pm-hover);
+}
+#projectsCardControls #boardDensity option { background: var(--board-card); color: var(--text); }
+#projects-panel #projectsCardView { padding-inline: calc(var(--board-inset) - 2px); }

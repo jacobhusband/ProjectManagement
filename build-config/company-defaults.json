@@ -1,0 +1,24 @@
+{
+  "discipline": ["Electrical"],
+  "activeDiscipline": "Electrical",
+  "showSetupHelp": true,
+  "showPluginSetupPrompt": true,
+  "cleanDwgOptions": {
+    "stripXrefs": true,
+    "setByLayer": true,
+    "purge": true,
+    "audit": true,
+    "hatchColor": true,
+    "matchLayerState": true
+  },
+  "publishDwgOptions": {
+    "automateProjectDisciplinePublish": true,
+    "autoDetectPaperSize": true,
+    "paperSize": "",
+    "shrinkPercent": 100,
+    "stripPdfLayers": true,
+    "refreshExcelOleLinks": true
+  },
+  "separateDeliverableCompletionGroups": true,
+  "autoPdfExpenseReport": true
+}

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import clean_drawings as clean
-from clean_cache import StageCache
+from clean_cache import StageCache, _find_plot_style_files
 
 
 class CleanStageCacheTests(unittest.TestCase):
@@ -186,6 +186,94 @@ class CleanStageCacheTests(unittest.TestCase):
         self.assertFalse((self.cache_dir / 'sheet' / 'aa' / ('a' * 64)).exists())
         self.assertFalse((self.cache_dir / 'sheet' / 'bb' / ('b' * 64)).exists())
         self.assertTrue((self.cache_dir / 'sheet' / 'cc' / ('c' * 64)).exists())
+
+    def test_evicted_meta_cache_runs_prepare_before_worker(self):
+        xref = self.root / 'Xrefs' / 'logo.dwg'
+        xref.write_bytes(b'nested xref v1')
+        img = self.root / 'Xrefs' / 'logo.png'
+        img.write_bytes(b'png v1')
+
+        def make_media_worker(calls):
+            def worker(acad, dll, drawing, job, workspace):
+                op = job['Operation']
+                out = job.get('Output', '')
+                calls.append((op, Path(drawing).name))
+                if op == 'scan':
+                    return {
+                        'files': [str(self.tb), str(self.e1), str(self.e2), str(xref)],
+                        'references': [
+                            {'Owner': str(self.e1), 'Name': 'x-TB', 'Path': '..\\Xrefs\\x-TB.dwg', 'Resolved': str(self.tb)},
+                            {'Owner': str(self.e2), 'Name': 'x-TB', 'Path': '..\\Xrefs\\x-TB.dwg', 'Resolved': str(self.tb)},
+                            {'Owner': str(self.tb), 'Name': 'logo', 'Path': 'logo.dwg', 'Resolved': str(xref)},
+                        ],
+                        'media': [],
+                        'pdfs': [],
+                        'images': [{'Owner': str(self.tb), 'Handle': '1A', 'Path': 'logo.png', 'Resolved': str(img)}],
+                        'proxies': [],
+                    }
+                if op == 'embed-media':
+                    Path(out).write_bytes(Path(drawing).read_bytes() + b' embedded')
+                    return {'reopenVerified': True, 'validation': {'entities': 1, 'solids': 1, 'externalMedia': 0}}
+                if op == 'plot-review':
+                    out_dir = Path(out)
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    pdf = out_dir / '0000.pdf'
+                    pdf.write_bytes(b'%PDF-' + Path(drawing).read_bytes() + out_dir.name.encode())
+                    layout = 'E01' if out_dir.name.endswith('-1') else 'E02'
+                    return {'pages': [{'layout': layout, 'file': str(pdf)}], 'profile': 'test'}
+                if op == 'remove-titleblock-marks':
+                    Path(out).write_bytes(Path(drawing).read_bytes() + b' unmarked')
+                    return {'removed': []}
+                if op in ('titleblock', 'sheet'):
+                    Path(out).write_bytes(Path(drawing).read_bytes() + b' cleaned')
+                    return {'reopenVerified': True, 'validation': {'modelEntities': 1, 'paperEntities': 1, 'externalReferences': 0}}
+                return {}
+            return worker
+
+        # Populate all caches, including titleblock media + mark-removal metadata.
+        clean.run(self.root, self.selection, 'acad.exe', worker=make_media_worker([]),
+                  dll='test.dll', max_workers=1, cache_dir=self.cache_dir)
+
+        # Normal rerun with all caches warm skips prepare and embed-media completely,
+        # even though the titleblock owns an image and has an outgoing XREF.
+        warm_calls = []
+        clean.run(self.root, self.selection, 'acad.exe', worker=make_media_worker(warm_calls),
+                  dll='test.dll', max_workers=1, cache_dir=self.cache_dir)
+        self.assertEqual(['validate-titleblock', 'scan'], [op for op, _ in warm_calls])
+
+        # Evict only titleblock-marks-meta and embed-media-meta while leaving all DWG/plot
+        # caches intact. `prepare` must run before either worker touches a staged copy.
+        import shutil
+        shutil.rmtree(self.cache_dir / 'embed-media-meta')
+        evicted_calls = []
+        clean.run(self.root, self.selection, 'acad.exe', worker=make_media_worker(evicted_calls),
+                  dll='test.dll', max_workers=1, cache_dir=self.cache_dir)
+        ops = [op for op, _ in evicted_calls]
+        self.assertIn('prepare', ops)
+        self.assertIn('embed-media', ops)
+        self.assertLess(ops.index('prepare'), ops.index('embed-media'))
+
+        shutil.rmtree(self.cache_dir / 'titleblock-marks-meta')
+        evicted_marks_calls = []
+        clean.run(self.root, self.selection, 'acad.exe', worker=make_media_worker(evicted_marks_calls),
+                  dll='test.dll', max_workers=1, cache_dir=self.cache_dir)
+        ops2 = [op for op, _ in evicted_marks_calls]
+        self.assertIn('prepare', ops2)
+        self.assertIn('remove-titleblock-marks', ops2)
+        self.assertLess(ops2.index('prepare'), ops2.index('remove-titleblock-marks'))
+
+    def test_find_plot_style_files_covers_non_enu_and_profile_dirs(self):
+        base = Path(self.temp.name) / 'appdata'
+        non_enu = base / 'Autodesk' / 'AutoCAD 2025' / 'R25.0' / 'fra' / 'Plotters' / 'Plot Styles' / '510-monochrome.ctb'
+        roamed = base / 'Autodesk' / 'AutoCAD 2025' / 'R25.0' / 'fra' / 'CustomStyles' / '510-monochrome.ctb'
+        shared = Path(self.temp.name) / 'shared_styles' / '510-monochrome.ctb'
+        for path in (non_enu, roamed, shared):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'ctb')
+        entries = [('2025', 'R25.0', [rf'%RoamableRootFolder%\CustomStyles;{shared.parent}'])]
+        _, found = _find_plot_style_files(Path(r'C:\AutoCAD 2025\accoreconsole.exe'), appdata=str(base), profile_entries=entries)
+        resolved = {p.resolve() for p in found}
+        self.assertEqual({non_enu.resolve(), roamed.resolve(), shared.resolve()}, resolved)
 
 
 if __name__ == '__main__':

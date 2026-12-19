@@ -1,6 +1,6 @@
 """The combined AutoCAD plugin bundle and its command switches.
 
-Plugin releases after v0.3.0 ship one ElectricalCommands.bundle. Installing it removes
+Plugin releases after v0.3.0 ship one AciesRibbon.bundle. Installing it removes
 the per-plugin bundles it replaces, and its commands.json lists the commands a user
 may switch off; the choice is saved as a plain list the plugin reads in AutoCAD.
 """
@@ -15,26 +15,15 @@ from unittest.mock import patch
 import main as main_module
 from main import Api
 
-COMBINED = "ElectricalCommands.bundle"
+COMBINED = "AciesRibbon.bundle"
 LEGACY_CLEAN = "ElectricalCommands.CleanCADCommands.bundle"
 
 
 def combined_release(tag="v0.4.0"):
     return {
         "tag": tag,
-        "assets": [{"name": f"ElectricalCommands-{tag}.zip",
-                    "browser_download_url": "https://example.com/all.zip"}],
-        "release_notes": "",
-        "html_url": "",
+        "assets": [{"name": f"AciesRibbon-{tag}.zip"}],
     }
-
-
-class FakeResponse:
-    def __init__(self, content):
-        self.content = content
-
-    def raise_for_status(self):
-        return None
 
 
 class CombinedPluginBundleTests(unittest.TestCase):
@@ -46,7 +35,6 @@ class CombinedPluginBundleTests(unittest.TestCase):
         self.api = Api.__new__(Api)
         self.api.app_plugins_folder = str(self.plugins)
         self.api.plugin_settings_folder = str(Path(self.temp.name) / "settings")
-        self.api.release_tag = None
         self.api._is_autocad_running = lambda: False
 
     def statuses(self, release):
@@ -60,8 +48,10 @@ class CombinedPluginBundleTests(unittest.TestCase):
         with zipfile.ZipFile(archive, "w") as bundle_zip:
             for name, text in files.items():
                 bundle_zip.writestr(name, text)
-        self.api.release_tag = "v0.4.0"
-        with patch("main.requests.get", return_value=FakeResponse(archive.getvalue())):
+        # The server copy of a v0.4.0 ribbon, already past its checksum check.
+        with patch.object(main_module, "OFFICE_RIBBON_TAG", "v0.4.0"), \
+                patch.object(main_module, "OFFICE_RIBBON_FILE", "AciesRibbon-v0.4.0.zip"), \
+                patch.object(main_module, "_read_office_ribbon_package", return_value=archive.getvalue()):
             return self.api.install_single_bundle(combined_release()["assets"][0])
 
     def write_catalog(self, modules):
@@ -98,13 +88,41 @@ class CombinedPluginBundleTests(unittest.TestCase):
         (self.plugins / LEGACY_CLEAN).mkdir()
         (self.plugins / "Vendor.Tools.bundle").mkdir()
 
-        result = self.install({"PackageContents.xml": "<ApplicationPackage />"})
+        files = {"PackageContents.xml": '<ApplicationPackage Name="AciesRibbon" />', "commands.json": "{}",
+                 "version.txt": "v0.4.0", "Contents/lisp/AciesRibbon.AutoLispCommands.lsp": "lisp"}
+        for fw in ("net48", "net8.0-windows"):
+            for module in ("AciesRibbon", "AciesRibbon.Tools", "AciesRibbon.PublishWorker",
+                           "AutoCADCommands.GeneralCommands", "AutoCADCommands.Loader",
+                           "AutoCADCommands.CleanCADCommands", "AutoCADCommands.LFSCommands"):
+                files[f"Contents/{fw}/{module}.dll"] = "dll"
+        result = self.install({f"{COMBINED}/{name}": data for name, data in files.items()})
 
         self.assertEqual("success", result["status"])
         self.assertEqual([LEGACY_CLEAN], result["removedLegacyBundles"])
         self.assertTrue((self.plugins / COMBINED / "PackageContents.xml").exists())
         self.assertFalse((self.plugins / LEGACY_CLEAN).exists())
         self.assertTrue((self.plugins / "Vendor.Tools.bundle").exists())
+
+    def test_office_launcher_uses_mirror_and_rejects_corrupt_copy(self):
+        folder = Path(self.temp.name)
+        (folder / main_module.OFFICE_RIBBON_FILE).write_bytes(b"corrupt")
+        with patch.dict("os.environ", {"ACIES_SERVER_PAYLOAD_DIR": str(folder)}), \
+                patch("main.requests.get") as network:
+            main_module.os.environ.pop("ACIES_UPDATE_SERVER_DIR", None)
+            bundle = self.api.get_bundle_statuses()["data"][0]
+            self.assertEqual({"name": main_module.OFFICE_RIBBON_FILE}, bundle["asset"])
+            result = self.api.install_single_bundle(bundle["asset"])
+            self.assertEqual("error", result["status"])
+            self.assertIn("checksum", result["message"])
+            self.assertFalse((self.plugins / COMBINED).exists())
+            network.assert_not_called()
+
+    def test_incomplete_release_preserves_existing_commands(self):
+        legacy = self.plugins / "ElectricalCommands.bundle"
+        legacy.mkdir()
+        result = self.install({"AciesRibbon.bundle/version.txt": "v0.4.0"})
+        self.assertEqual("error", result["status"])
+        self.assertTrue(legacy.is_dir())
 
     def test_command_list_is_empty_until_the_combined_bundle_is_installed(self):
         result = self.api.get_plugin_command_settings()
@@ -138,7 +156,7 @@ class CombinedPluginBundleTests(unittest.TestCase):
         self.api.save_plugin_command_settings(["TA"])
 
         self.install({
-            "PackageContents.xml": "<ApplicationPackage />",
+            "PackageContents.xml": '<ApplicationPackage Name="AciesRibbon" />',
             "commands.json": json.dumps({"modules": [
                 {"id": "TextCommands", "commands": [{"name": "TA"}, {"name": "TZ"}]}]}),
         })

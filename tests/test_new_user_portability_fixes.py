@@ -195,7 +195,7 @@ class CadAndPdfScriptPortabilityTests(unittest.TestCase):
         text = (REPO_ROOT / "scripts" / "PlotDWGs.ps1").read_text(encoding="utf-8")
         self.assertIn("acies-pdf-tools.exe", text)
         self.assertIn(r"*\Microsoft\WindowsApps\*", text)
-        self.assertIn("Push-Location -LiteralPath $env:TEMP", text)
+        self.assertIn("$psi.WorkingDirectory = $env:TEMP", text)
         self.assertNotIn("Tee-Object -FilePath $LogFile", text)
         self.assertNotIn("| Out-File $logFile", text)
         self.assertIn('(if (/= 0 (getvar "DBMOD")) (command "_.QUIT" "_Y") (command "_.QUIT"))', text)
